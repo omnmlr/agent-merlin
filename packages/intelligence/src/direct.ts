@@ -149,6 +149,21 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
       s.resumeSession = p.sessionId ?? null;
       s.paused = false;
       break;
+    case 'rebind': {
+      const j = goal(s, p.jobId);
+      const current = surface(s, p.surfaceId);
+      check(!s.pending && !s.uncertain && j.phase === 'queued' && j.request.kind === 'work' &&
+        j.target?.surfaceId === p.surfaceId && !j.intentId && current?.revision === p.revision &&
+        j.target.revision < p.revision, 'unsafe_rebind');
+      if (j.target.objectId) {
+        const objects = parseJsonRecord(current.state.objects);
+        check(Object.hasOwn(objects, j.target.objectId), 'missing_object');
+      }
+      check(!conflicts(s, j.expected, j.id).length, 'conflicting_direction');
+      j.target.revision = p.revision;
+      j.attempt++;
+      break;
+    }
     case 'retry': {
       const j = goal(s, p.jobId);
       check(!s.uncertain && !s.pending && ['failed', 'blocked'].includes(j.phase) &&

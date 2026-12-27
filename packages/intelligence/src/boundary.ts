@@ -53,6 +53,7 @@ const control = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('stop'), jobId: id.optional() }),
   z.strictObject({ kind: z.literal('resume'), sessionId: id.optional() }),
   z.strictObject({ kind: z.literal('retry'), jobId: id }),
+  z.strictObject({ kind: z.literal('rebind'), jobId: id, surfaceId: id, revision: rev }),
   z.strictObject({ kind: z.literal('status') }),
   z.strictObject({ kind: z.literal('choose'), questionId: id, choice: rev }),
   z.strictObject({ kind: z.literal('text'), text: line }),

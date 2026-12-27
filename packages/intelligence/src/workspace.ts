@@ -198,6 +198,7 @@ export function reconcile(s: State, w: Workspace) {
     if (valueAt(s, g) !== g.value) flag(s, 'protected_regression:' + name(g));
   }
   for (const j of s.jobs) {
+    if (s.pending?.jobId === j.id || s.uncertain?.jobId === j.id) continue;
     if (j.phase === 'running' || j.phase === 'stopping') readTurn(s, j);
     if (['waiting', 'regressed', 'verified', 'review'].includes(j.phase) || j.reason === 'missing_evidence') {
       observeEffect(s, j);

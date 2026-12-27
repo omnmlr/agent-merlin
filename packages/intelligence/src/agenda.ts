@@ -47,6 +47,7 @@ function missing(j: Job): ToolProposal {
 }
 
 function control(s: State, j: Job, kind: 'interrupt' | 'steer'): Next {
+  if (j.reason?.startsWith('control_')) return blocked(j.reason, j);
   const a = agent(s, j.sessionId);
   if (!a || a.connection !== 'attached' || a.threadId !== j.threadId) return blocked('detached', j);
   if (a.phase === 'cancel-requested' || j.interruptRequested) return quiet('awaiting_terminal');
