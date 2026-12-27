@@ -92,13 +92,14 @@ passed [37/37 natural PR steps](https://github.com/omnmlr/agent-merlin/actions/r
 Its merge [7b7c560](https://github.com/omnmlr/agent-merlin/commit/7b7c56042206a4ec439461d6f28f640bff95f5fb)
 was verified with zero-file source diff and passed
 [37/37 natural main steps](https://github.com/omnmlr/agent-merlin/actions/runs/52142148446).
-[PR 10](https://github.com/omnmlr/agent-merlin/pull/10) passed [37/37 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52143335601); its merge [9bc17ae3](https://github.com/omnmlr/agent-merlin/commit/9bc17ae3e16670f96c02452ea77490d900cb0e98) has zero-file source diff. It adds recovered Astra orchestration contracts and synthetic managed-worker tests, not live agent execution. The combined review candidate adds an isolated scheduled fixture host and a local-only preview archive fixture host; neither is in the last qualified main reference, and combined browser qualification is pending.
+[PR 10](https://github.com/omnmlr/agent-merlin/pull/10) passed [37/37 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52143335601); its merge [9bc17ae3](https://github.com/omnmlr/agent-merlin/commit/9bc17ae3e16670f96c02452ea77490d900cb0e98) has zero-file source diff. It adds recovered Astra orchestration contracts and synthetic managed-worker tests, not live agent execution. [PR 11](https://github.com/omnmlr/agent-merlin/pull/11) passed [37/37 natural PR steps](https://github.com/omnmlr/agent-merlin/actions/runs/52146263135); its exact zero-file-diff merge [779ad16](https://github.com/omnmlr/agent-merlin/commit/779ad168c2dc076b007b5af5741a6c979fb08030) passed [37/37 natural main steps](https://github.com/omnmlr/agent-merlin/actions/runs/52149541074). It adds an isolated scheduled checkpoint fixture host and a local-only preview archive fixture host. The protected browser archive cases exercised current verified HTML bytes, independently approved synthetic Box archive/readback across restart, and durable uncertain-effect fencing. The scheduled host exercised a fixed synthetic checkpoint task and exact durable receipt recovery without replay; it is not mounted in Core. These are local fixture tests, not live providers.
 
-The earlier 7b7c560 main CI static build produced exactly **23 files,
-2,999,890 bytes** with SHA-256 tree digest:
+[PR 12](https://github.com/omnmlr/agent-merlin/pull/12) passed [38/38 natural PR steps](https://github.com/omnmlr/agent-merlin/actions/runs/52149871123); exact merge [6987c99](https://github.com/omnmlr/agent-merlin/commit/6987c991e6a3bea3b6ff80f03c503503025dda5a) passed [38/38 natural main steps](https://github.com/omnmlr/agent-merlin/actions/runs/52153123570). The scoped voice browser gate used actual loopback sockets and measured Web Audio silent PCM scheduling/stops, with explicit consent, mute, drain acknowledgment, interruption, disconnect and project switch. It prevents an unarmed socket and excludes entry in public/signed-out staging builds. No microphone, Core, provider or external request was exercised by this gate.
+
+The earlier 7b7c560 CI static build produced 23 files and 2,999,890 bytes (digest `af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c`). The latest exact 6987c99 main CI static build produced **23 files, 3,000,994 bytes** with SHA-256 tree digest:
 
 ```text
-af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c
+96a549a52666165d14daaab597fe94e1c71445f3bd6ebb5c0d78bf231c4ff611
 ```
 
 This is CI evidence for the exact source and build output, not a live endpoint,
@@ -146,7 +147,7 @@ synthetic app-server subprocess, not a one-command production launcher.
   separately tests the synthetic relay, local SQLite admission and browser
   silent PCM scheduling/drain/interruption. These tests do not prove a single
   integrated call, real microphone recording, upstream transport or production
-  agent workflow. The browser module is not connected to App or Core.
+  agent workflow. That earlier standalone browser module was not connected to App or Core. The later scoped workspace voice browser gate described above demonstrates a separate loopback-only interaction, not a Core/provider call.
 - The message-service replay deliberately catches a known cancellation defect
   (4/5 behavior groups pass). Its successful harness exit records the
   mismatch, not an agent repair. For persistent Core state and reconnect,
@@ -216,7 +217,7 @@ tests or private fixture deployment alone.
 | Integration | Evidence available | Live qualification still missing |
 | --- | --- | --- |
 | Fly Sprites | Actual private fixture release build, 11 integration checks and private ingress, plus native short speech operations observed separately | Actual model/managed-agent run combining a scoped connector with persistent agent work after observed wake |
-| Box | Scoped synthetic upload/readback, immutable hash pin, bounded checkpoint/handoff and preview archive contract proof. Provider UI authorization was approved, but Fly connector exchange failed | Usable dedicated connector/folder authorization and actual artifact archive with verified hash readback; no native Box connector is established |
+| Box | Scoped synthetic upload/readback, immutable hash pin, bounded checkpoint/handoff and actual protected-browser local Core preview archive proof using synthetic Box transport. Provider UI authorization was approved, but Fly connector exchange failed | Usable dedicated connector/folder authorization and actual artifact archive with verified hash readback; no native Box connector is established |
 | Pinecone | Canonical approved-requirement synthetic index/search workflow, scope filtering and separately authorized fixture readback; exact identities and revisions checked | Real scoped upsert, readback and retrieval matching the approved revision; no hosted embedding or actual provider result established |
 | Deepgram | Consented local WAV/word-timing and buffered speech tests; synthetic voice relay/admission and local silent-PCM playback; separately operator-observed actual native STT (2.355s synthetic sentence) and finite Draco TTS on a private Fly Sprite | Full model-driven agent call, actual continuous duplex provider voice, and integration into the qualified live workflow; isolated native receipts are not a public demonstration |
 | WorkOS | Local signed-token/session tests over HTTPS, ACL and revocation | Actual isolated staging sign-in, tenant/role enforcement and real provider revocation |
