@@ -4,7 +4,7 @@
 
 Imagine pointing at something an agent is building, explaining what should change, and watching the next version take shape. Merlin is an open-source project that brings an agent's work, your instructions and the evidence of what changed onto one shared visual canvas.
 
-[**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Qualified source tests](https://github.com/omnmlr/agent-merlin/actions/runs/52143335601)
+[**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Qualified source tests](https://github.com/omnmlr/agent-merlin/actions/runs/52153123570)
 
 The public preview is the **older v2 static, browser-local fixture**. Try selecting an object, making an actual visual change and inspecting its revision without signing in. It does not connect to a model, Sprite, provider account or private Core. The newer source-only features described below are not deployed to that preview.
 
@@ -54,8 +54,10 @@ controls but no microphone, live audio or connected agent.
 | Historical integrated candidate | [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848) · [all six hosted qualification lanes passed](https://github.com/omnmlr/agent-merlin/actions/runs/52125641296): 434 root tests, strict builds, sandboxed browser evidence and both unchanged owner-design tests | Source qualification at that checkpoint; no deployment or live provider proof |
 | Earlier qualified merged source | [7882156](https://github.com/omnmlr/agent-merlin/commit/78821561056268a3aa62d81f2990d900fd57e259) · [PR 6: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52132567820) · [main: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52134607285) | Exact PR/merged source match; protected fixture click/tap and explicit selection, build inventory, owner review and offline tests. Not deployed; no real WorkOS sign-in, live model or full-call proof |
 | Earlier qualified merged source | [7b7c560](https://github.com/omnmlr/agent-merlin/commit/7b7c56042206a4ec439461d6f28f640bff95f5fb) · [PR 9: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52140730334) · [main: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52142148446) | Exact PR/merged source match; bounded offline voice components, scoped fixture memory readback and preview archive contract proof. Source qualification only, not deployed or a real provider workflow |
-| Latest merged source | [9bc17ae3](https://github.com/omnmlr/agent-merlin/commit/9bc17ae3e16670f96c02452ea77490d900cb0e98) · [PR 10: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52143335601) | Exact zero-file PR/merge diff; recovered Astra orchestration contracts and synthetic managed-worker tests. Not a production agent or live provider run. |
+| Earlier qualified merged source | [9bc17ae3](https://github.com/omnmlr/agent-merlin/commit/9bc17ae3e16670f96c02452ea77490d900cb0e98) · [PR 10: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52143335601) | Exact zero-file PR/merge diff; recovered Astra orchestration contracts and synthetic managed-worker tests. Not a production agent or live provider run. |
 
+| Qualified merged source | [779ad16](https://github.com/omnmlr/agent-merlin/commit/779ad168c2dc076b007b5af5741a6c979fb08030) · [PR 11: 37/37](https://github.com/omnmlr/agent-merlin/actions/runs/52146263135) · [main: 37/37](https://github.com/omnmlr/agent-merlin/actions/runs/52149541074) | Actual protected browser evidence for the local owner-only preview archive with synthetic Box transport; isolated scheduled checkpoint host, synthetic work only. |
+| Latest qualified merged source | [6987c99](https://github.com/omnmlr/agent-merlin/commit/6987c991e6a3bea3b6ff80f03c503503025dda5a) · [PR 12: 38/38](https://github.com/omnmlr/agent-merlin/actions/runs/52149871123) · [main: 38/38](https://github.com/omnmlr/agent-merlin/actions/runs/52153123570) | Exact PR/merge source match; scoped loopback voice browser evidence, no microphone, live agent or provider operation. Source qualification, not deployment. |
 
 The qualified source includes a private owner structured-design flow: create a bounded
 document, select its actual button, specify a dimension change, review the
@@ -74,7 +76,7 @@ historical candidate evidence. The newer offline voice components are
 local protocol, admission and browser playback boundaries, not wired into a
 live call. The current sponsor work includes independently exercised fixture
 memory readback and a Box checkpoint/preview archive contract; these are not
-native account operations. The separate combined review candidate adds an owner-only local preview archive fixture host and an isolated scheduled checkpoint fixture host. They are not part of the last qualified main reference; combined browser qualification is pending, and neither is connected to live providers or production agent execution.
+native account operations. The merged source separately qualifies an owner-only local preview archive fixture host with actual Core/Chromium evidence and synthetic Box transport, plus an isolated scheduled checkpoint fixture host. Neither is connected to live providers or production agent execution. The scoped voice gate uses actual loopback sockets and browser silent PCM scheduling, with consent, mute, drain, interruption and project-switch checks. It proves neither real microphone capture nor a Core/provider call.
 
 ## Verify the real local workflow
 
