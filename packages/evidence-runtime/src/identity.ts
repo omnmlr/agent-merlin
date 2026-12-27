@@ -1,14 +1,15 @@
 import type { Scalar } from '@merlin/intent';
+import { parseId, safeParse } from '@merlin/protocol';
 
 export interface Fingerprint {stableId:string|null; tag:string; role:string; name:string; context:string[]; href:string|null}
 export interface MeasuredObject {index:number; fingerprint:Fingerprint; properties:Record<string,Scalar>}
 export interface ObjectAnchor {objectId:string; fingerprint:Fingerprint}
 export type Resolution = {status:'matched';method:'semantic-id'|'correspondence';candidate:MeasuredObject}
   | {status:'blocked';reason:'missing'|'ambiguous'|'insufficient-context'|'identity-conflict'};
-const validId=(s:string)=> /^[A-Za-z0-9][A-Za-z0-9_:.@/-]{0,159}$/.test(s)&&!['constructor','prototype','__proto__'].includes(s);
+const validId=(s:string)=>safeParse(parseId,s).success;
 export function validateAnchor(anchor:ObjectAnchor):void {
   const f=anchor.fingerprint;
-  if(!validId(anchor.objectId)||!f||typeof f.tag!=='string'||f.tag.length>128||typeof f.role!=='string'||f.role.length>128||typeof f.name!=='string'||f.name.length>512
+  if(!validId(anchor.objectId)||/^(?:reasoning|rawReasoning|chain[_-]?of[_-]?thought|api[_-]?key|access[_-]?token|refresh[_-]?token|password|authorization|secret|credentials)$/i.test(anchor.objectId)||!f||typeof f.tag!=='string'||f.tag.length>128||typeof f.role!=='string'||f.role.length>128||typeof f.name!=='string'||f.name.length>512
     ||!Array.isArray(f.context)||f.context.length>16||f.context.some(c=>typeof c!=='string'||c.length>512)
     ||(f.stableId!==null&&(typeof f.stableId!=='string'||!validId(f.stableId)))
     ||(f.href!==null&&(typeof f.href!=='string'||f.href.length>512))) throw Error('Invalid object anchor');

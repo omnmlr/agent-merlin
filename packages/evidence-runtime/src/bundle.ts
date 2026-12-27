@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ArtifactRef } from '@merlin/intent';
+import { parseArtifactRef } from '@merlin/protocol';
 
 export const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const mediaTypes: Record<string,string> = {
@@ -17,7 +18,11 @@ export class PinnedBundle {
   readonly digest:string;
   readonly entry:string;
   #files = new Map<string, Resource>();
+  static assertNative(value:unknown):asserts value is PinnedBundle {
+    if(typeof value!=='object'||value===null||!(#files in value)||Object.getPrototypeOf(value)!==PinnedBundle.prototype)throw Error('Expected native pinned bundle');
+  }
   constructor(entry:string, files:readonly Asset[]) {
+    if(new.target!==PinnedBundle)throw Error('Expected native pinned bundle');
     const [entryPath,query,...extra]=entry.split('?');
     if (!entryPath||!validPath(entryPath)||!entryPath.endsWith('.html')||extra.length||query!==undefined&&!/^[a-zA-Z0-9_-]+=[a-zA-Z0-9_-]+(?:&[a-zA-Z0-9_-]+=[a-zA-Z0-9_-]+)*$/.test(query)||files.length<1||files.length>512) throw Error('Invalid bundle entry or size');
     let total=0;
@@ -41,9 +46,13 @@ export class PinnedBundle {
     return file && {bytes:Buffer.from(file.bytes),contentType:file.contentType};
   }
   artifact(id:string,revision:number):ArtifactRef {
-    return {id,kind:'browser-bundle',revision,uri:'merlin-bundle:'+this.digest,sha256:this.digest};
+    return parseArtifactRef({id,kind:'browser-bundle',revision,uri:'merlin://bundle/'+this.digest,sha256:this.digest});
   }
   assertPin(artifact:ArtifactRef):void {
-    if(artifact.kind!=='browser-bundle'||artifact.sha256!==this.digest||artifact.uri!=='merlin-bundle:'+this.digest) throw Error('Artifact bytes do not match pin');
+    parseArtifactRef(artifact);
+    if(artifact.kind!=='browser-bundle'||artifact.sha256!==this.digest||artifact.uri!=='merlin://bundle/'+this.digest) throw Error('Artifact bytes do not match pin');
   }
 }
+
+Object.freeze(PinnedBundle.prototype);
+Object.freeze(PinnedBundle);

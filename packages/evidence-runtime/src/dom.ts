@@ -7,7 +7,7 @@ export function measureDOM(point?:{x:number;y:number}):{objects:MeasuredObject[]
   const plain=(v:string|null|undefined)=> (v??'').replace(/\s+/g,' ').trim();
   const safe=(v:string|null|undefined)=>{const s=plain(v);return s.length>512||/[\u0000-\u001f]|<\/?[a-z][^>]*>|^\s*(?:javascript|vbscript|data):/i.test(s)?null:s;};
   const norm=(x:string|null)=>x??'';
-  const stable=(e:Element)=>{const s=e.getAttribute('data-merlin-id');return s&&/^[A-Za-z0-9][A-Za-z0-9_:.@/-]{0,159}$/.test(s)&&!['constructor','prototype','__proto__'].includes(s)?s:null;};
+  const stable=(e:Element)=>{const s=e.getAttribute('data-merlin-id');return s&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(s)&&!['constructor','prototype','__proto__'].includes(s)?s:null;};
   const role=(e:Element)=>plain(e.getAttribute('role'))||({BUTTON:'button',A:e.hasAttribute('href')?'link':'',INPUT:({checkbox:'checkbox',radio:'radio',button:'button',submit:'button',range:'slider'}[e.getAttribute('type')??'text']??'textbox'),TEXTAREA:'textbox',SELECT:'combobox',MAIN:'main',NAV:'navigation',ASIDE:'complementary',ARTICLE:'article',SECTION:'region',HEADER:'banner',FOOTER:'contentinfo',FORM:'form',H1:'heading',H2:'heading',H3:'heading',H4:'heading',H5:'heading',H6:'heading',IMG:'img'} as Record<string,string>)[e.tagName]||'';
   const label=(e:Element)=>{
     const refs=plain(e.getAttribute('aria-labelledby')).split(' ').filter(Boolean);

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {compileIntent,verifyRequirement} from '@merlin/intent';
+import {parseArtifactRef,parseSurface,parseSelection,parseEvent,validateActionRequest} from '@merlin/protocol';
+import {artifactRef as coreArtifact,surface as coreSurface,actionRequest as coreAction,eventPayload as coreEventPayload} from '../../../apps/server/src/validation.ts';
 import {ChromiumEvidenceRuntime,PinnedBundle} from '@merlin/evidence-runtime';
 const project={id:'test-project',revision:1,title:'Fixture project'};
 const viewport={width:768,height:480};
@@ -70,9 +72,21 @@ test('registered action replay actually clicks; broken protected behavior fails'
  const page=(fixed,broken)=>asset(source('<button data-merlin-id="open" id="open">Open</button><aside data-merlin-id="receipt" id="receipt">Closed</aside><p data-merlin-id="status" id="status">Healthy</p>','',`document.getElementById('open').onclick=()=>{ document.getElementById('receipt').style.width='${fixed?210:200}px';document.getElementById('receipt').textContent='${broken?'Error':'Opened'}';document.getElementById('status').textContent='${broken?'Broken':'Healthy'}';};`));
  const baseline=await use(page(false,false),1,[],actions,viewport,async driver=>{
    await driver.captureSemantic('open-button','open');await driver.captureSemantic('receipt','receipt');await driver.captureSemantic('health','status');
-   const receipt=await driver.act({id:'click-1',projectId:project.id,surfaceId:'preview',expectedRevision:1,actionId:'open',input:{}});
+   const before=await driver.observe();
+   const request={id:'click-1',projectId:project.id,surfaceId:'preview',expectedRevision:1,actionId:'open',input:{}};
+   assert.equal(validateActionRequest(before,request).action.id,'open');
+   assert.deepEqual(coreAction(request,project.id),request);
+   const receipt=await driver.act(request);
    assert.equal(receipt.status,'completed');
    const capture=await driver.captureObservation('receipt');assert.equal(capture.selection.properties.text,'Opened');
+   assert.deepEqual(parseSurface(capture.surface),capture.surface);
+   assert.deepEqual(parseSelection(capture.selection),capture.selection);
+   assert.deepEqual(parseEvent(capture.observation),capture.observation);
+   assert.deepEqual(parseArtifactRef(capture.surface.artifact),capture.surface.artifact);
+   assert.equal(capture.surface.artifact.uri,'merlin://bundle/'+capture.surface.artifact.sha256);
+   assert.deepEqual(coreArtifact(capture.surface.artifact),capture.surface.artifact);
+   assert.deepEqual(coreSurface(capture.surface,project.id),capture.surface);
+   assert.deepEqual(coreEventPayload(capture.observation.source,capture.observation.type,capture.observation.payload),capture.observation.payload);
    return {anchors:driver.anchors(),req:approved(capture,'Set width to 210px',[{objectId:'receipt',property:'text'},{objectId:'health',property:'text'}])};
  });
  for(const [rev,fixed,broken,expected] of [[2,true,false,'passed'],[3,true,true,'failed']]){
@@ -104,8 +118,12 @@ test('bounded fill verifies actual focused value; unknown/cross-project input ta
  const anchors=await use(bundle,1,[],actions,viewport,async driver=>{
   await driver.captureSemantic('message','message');
   const request={id:'fill-1',projectId:project.id,surfaceId:'preview',expectedRevision:1,actionId:'fill',input:{value:'New'}};
-  assert.equal((await driver.act(request)).status,'completed');
-  assert.equal((await driver.observe()).state.objects.message.value,'New');
+  const pending=driver.act(request);
+  request.input.value='THIS_EXCEEDS_REGISTERED_MAX_LENGTH';request.projectId='other-project';request.id='mutated';request.expectedRevision=99;
+  assert.deepEqual(await pending,{status:'completed',requestId:'fill-1',resultRevision:2});
+  const capture=await driver.captureObservation('message');
+  assert.equal(capture.selection.properties.value,'New');
+  assert.deepEqual(capture.observation.payload.steps[0].request,{id:'fill-1',projectId:project.id,surfaceId:'preview',expectedRevision:1,actionId:'fill',input:{value:'New'}});
   return driver.anchors();
  });
  for(const invalid of [{projectId:'other-project'},{actionId:'unknown'},{input:{value:'Too long for this field'}},{input:{unexpected:'x'}}]){

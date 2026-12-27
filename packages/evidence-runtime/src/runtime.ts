@@ -1,6 +1,7 @@
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright-core';
 import { randomUUID } from 'node:crypto';
 import type { ActionDescriptor, ActionReceipt, ActionRequest, Candidate, Event, Objects, ObservationPayload, ReplayDriver, Selection, Surface } from '@merlin/intent';
+import { parseId, parseRevision, parseSurface, parseSelection, parseEvent, parseActionRequest, validateActionRequest, nextRevision, safeParse } from '@merlin/protocol';
 import { PinnedBundle, sha256 } from './bundle.js';
 import { measureDOM } from './dom.js';
 import { resolveAnchor, validateAnchor, type MeasuredObject, type ObjectAnchor, type Resolution } from './identity.js';
@@ -23,9 +24,11 @@ const CSP="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'sel
 const invariant: (ok:unknown,message:string)=>asserts ok = (ok,message)=>{if(!ok)throw Error(message);};
 function canonical(v:unknown):unknown {return Array.isArray(v)?v.map(canonical):v!==null&&typeof v==='object'?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>[k,canonical(x)])):v;}
 const exact=(a:unknown,b:unknown)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
-const plainId=(s:string)=>/^[A-Za-z0-9][A-Za-z0-9_:.@/-]{0,159}$/.test(s)&&!['constructor','prototype','__proto__'].includes(s);
+const plainId=(s:string)=>safeParse(parseId,s).success;
 const alive=(signal?:AbortSignal)=>{if(signal?.aborted)throw Error('Interrupted');};
 const timeout=8000;
+// Leave room for Core's HTTP/event envelope under its 128 KiB body limit.
+function coreWire<T>(value:T):T {invariant(Buffer.byteLength(JSON.stringify(value),'utf8')<=120*1024,'Evidence exceeds Core wire byte budget');return value;}
 function descriptor(action:BrowserAction):ActionDescriptor {
   return {id:action.id,label:action.label,mutates:true,inputSchema:action.kind==='click'
     ? {type:'object',properties:{},required:[],additionalProperties:false}
@@ -55,6 +58,9 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
     const {width,height}=setup.viewport;
     invariant(Number.isSafeInteger(width)&&width>=240&&width<=1920&&Number.isSafeInteger(height)&&height>=240&&height<=1440,'Invalid viewport');
     invariant([setup.setupId,setup.projectId,setup.surfaceId].every(plainId)&&setup.pin.projectId===setup.projectId&&setup.pin.surfaceId===setup.surfaceId&&Number.isSafeInteger(setup.pin.initialRevision)&&setup.pin.initialRevision>=0,'Invalid setup scope');
+    parseRevision(setup.pin.projectRevision);
+    invariant(typeof setup.title==='string'&&setup.title.length<=140,'Invalid Core surface title');
+    PinnedBundle.assertNative(setup.bundle);
     setup.bundle.assertPin(setup.pin.artifact);
     this.#config={...setup,viewport:structuredClone(setup.viewport),pin:structuredClone(setup.pin)};
     for(const a of setup.anchors??[])this.#addAnchor(a);
@@ -64,6 +70,7 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       invariant(plainId(a.id)&&plainId(a.objectId)&&typeof a.label==='string'&&a.label.length<=128&&['click','fill'].includes(a.kind),'Invalid registered action');
       if(a.kind==='fill')invariant(Number.isSafeInteger(a.maxLength)&&a.maxLength>=1&&a.maxLength<=512,'Invalid fill limit');
     }
+    parseSurface({id:setup.surfaceId,projectId:setup.projectId,kind:'preview',title:setup.title,revision:setup.pin.initialRevision,state:{objects:{}},actions:this.#actions.map(descriptor),artifact:setup.pin.artifact});
     this.setupId='browser-setup:'+sha256(JSON.stringify(canonical({id:setup.setupId,projectId:setup.projectId,surfaceId:setup.surfaceId,viewport:setup.viewport,actions:this.#actions})));
   }
   #addAnchor(anchor:ObjectAnchor):void {
@@ -84,7 +91,7 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       invariant(setupId===this.setupId&&exact(pin,this.#config.pin),'Unregistered setup or stale candidate');
       this.#config.bundle.assertPin(pin.artifact);
       await this.close();
-      this.#blocked=false;this.#revision=pin.initialRevision;this.#trace=[];this.#seen.clear();
+      this.#blocked=false;this.#revision=this.#config.pin.initialRevision;this.#trace=[];this.#seen.clear();
       this.#browser=await chromium.launch({executablePath:this.#config.chromiumPath??process.env.CHROMIUM_PATH??'/usr/bin/chromium',chromiumSandbox:true,headless:true,timeout:15000,
         env:{PATH:process.env.PATH??'/usr/bin:/bin',HOME:'/tmp',LANG:'C.UTF-8'},
         args:['--disable-background-networking','--disable-sync','--no-first-run','--force-webrtc-ip-handling-policy=disable_non_proxied_udp','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
@@ -149,6 +156,7 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
   /** A trusted host supplies a click in viewport CSS pixels and a canonical logical ID. */
   async captureAt(objectId:string,point:{x:number;y:number},signal?:AbortSignal):Promise<Selection>{
     invariant(!this.#busy&&plainId(objectId)&&Number.isFinite(point.x)&&Number.isFinite(point.y)&&point.x>=0&&point.y>=0&&point.x<this.#config.viewport.width&&point.y<this.#config.viewport.height,'Invalid selection');
+    point={x:point.x,y:point.y};
     const measurement=await this.#measure(point,signal);
     const candidate=measurement.hit===null?undefined:measurement.objects[measurement.hit];
     invariant(candidate&&candidate.properties.visible,'No visible object at point');
@@ -177,12 +185,15 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       const prior=resolveAnchor(a,m.objects);
       invariant(prior.status!=='matched'||prior.candidate.index!==candidate.index,'Object already bound');
     }
+    const selection=parseSelection({projectId:this.#config.projectId,surfaceId:this.#config.surfaceId,objectId,surfaceRevision:this.#revision,properties:structuredClone(candidate.properties)});
     this.#addAnchor(anchor);
-    return {projectId:this.#config.projectId,surfaceId:this.#config.surfaceId,objectId,surfaceRevision:this.#revision,properties:structuredClone(candidate.properties)};
+    return selection;
   }
   async observe(signal?:AbortSignal):Promise<Surface>{
     invariant(!this.#busy,'Replay busy');
-    const m=await this.#settled(signal);
+    return this.#surface(await this.#settled(signal));
+  }
+  #surface(m:Measurement):Surface{
     const objects:Objects=Object.create(null);const identity:Record<string,unknown>=Object.create(null);
     for(const [id,r] of this.#resolved(m)){
       if(r.status==='matched'){
@@ -190,11 +201,15 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
         identity[id]={status:r.status,method:r.method};
       }else identity[id]=r;
     }
-    return {id:this.#config.surfaceId,projectId:this.#config.projectId,kind:'preview',title:this.#config.title,
+    return coreWire(parseSurface({id:this.#config.surfaceId,projectId:this.#config.projectId,kind:'preview',title:this.#config.title,
       revision:this.#revision,artifact:structuredClone(this.#config.pin.artifact),actions:this.#actions.map(descriptor),
-      state:{objects,identity,viewport:structuredClone(this.#config.viewport),bundleDigest:this.#config.bundle.digest}};
+      state:{objects,identity,viewport:structuredClone(this.#config.viewport),bundleDigest:this.#config.bundle.digest}}));
   }
   async act(request:ActionRequest,signal?:AbortSignal):Promise<ActionReceipt>{
+    // Snapshot and validate own plain JSON at entry; no use of mutable caller data after await.
+    const parsed=safeParse(parseActionRequest,request);
+    if(!parsed.success){if(!this.#busy)this.#blocked=true;return {status:'failed',requestId:'invalid-request'};}
+    request=parsed.data;
     const id=request.id;
     if(signal?.aborted)return {status:'interrupted',requestId:id};
     if(this.#busy)return {status:'failed',requestId:id};
@@ -207,7 +222,10 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       if(action.kind==='click')invariant(keys.length===0,'Unexpected click input');
       else invariant(keys.length===1&&keys[0]==='value'&&typeof request.input.value==='string'&&[...request.input.value].length<=action.maxLength&&!/[\u0000-\u001f]/.test(request.input.value),'Invalid fill input');
       this.#seen.add(id);
-      const m=await this.#measure(undefined,signal);const r=this.#resolved(m).get(action.objectId);
+      const m=await this.#measure(undefined,signal);
+      validateActionRequest(this.#surface(m),request);
+      const resultRevision=nextRevision(this.#revision);
+      const r=this.#resolved(m).get(action.objectId);
       invariant(r?.status==='matched'&&r.candidate.properties.visible&&r.candidate.properties.enabled,'Unresolved action object');
       const p=r.candidate.properties;
       invariant(typeof p.x==='number'&&typeof p.y==='number'&&typeof p.width==='number'&&typeof p.height==='number','Invalid action geometry');
@@ -226,7 +244,7 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       }
       this.#healthy();alive(signal);
       await this.#settled(signal);
-      this.#revision++;
+      this.#revision=resultRevision;
       this.#trace.push({request:structuredClone(request),status:'completed',resultRevision:this.#revision});
       return {status:'completed',requestId:id,resultRevision:this.#revision};
     }catch{
@@ -240,9 +258,9 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
     const surface=await this.observe(signal);
     const objects=surface.state.objects as Objects;
     invariant(Object.hasOwn(objects,objectId),'Selected object missing or ambiguous');
-    const selection={projectId:surface.projectId,surfaceId:surface.id,objectId,surfaceRevision:surface.revision,properties:structuredClone(objects[objectId]!)};
+    const selection=parseSelection({projectId:surface.projectId,surfaceId:surface.id,objectId,surfaceRevision:surface.revision,properties:structuredClone(objects[objectId]!)});
     const payload:ObservationPayload={objectId,projectRevision:this.#config.pin.projectRevision,surfaceId:surface.id,surfaceRevision:surface.revision,artifact:structuredClone(this.#config.pin.artifact),objects,setupId:this.setupId,initialRevision:this.#config.pin.initialRevision,status:'completed',steps:structuredClone(this.#trace)};
-    return {surface,selection,observation:{id:randomUUID(),projectId:surface.projectId,source:'system',type:'intent.observed',timestamp:new Date().toISOString(),payload}};
+    return {surface,selection,observation:coreWire(parseEvent({id:randomUUID(),projectId:surface.projectId,source:'system',type:'intent.observed',timestamp:new Date().toISOString(),payload}))};
   }
   async snapshot(includePng=false,signal?:AbortSignal):Promise<EvidenceSnapshot>{
     const surface=await this.observe(signal);

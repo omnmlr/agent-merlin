@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {parseArtifactRef} from '@merlin/protocol';
 import {PinnedBundle,resolveAnchor} from '@merlin/evidence-runtime';
 const f={stableId:null,tag:'button',role:'button',name:'Continue',context:['landmark:region:Checkout','landmark:main:Store'],href:null};
 const a={objectId:'cta',fingerprint:f};
@@ -25,6 +26,14 @@ test('byte pin is immutable, order-independent and rejects path tricks',()=>{
  const bundle=new PinnedBundle('/index.html',[a,b]);
  assert.equal(bundle.digest,new PinnedBundle('/index.html',[b,a]).digest);
  const pin=bundle.artifact('build',1);
+ class FakeBundle extends PinnedBundle{resource(){return {bytes:Buffer.from('forged'),contentType:'text/html'};}}
+ assert.throws(()=>new FakeBundle('/index.html',[a,b]),/native pinned bundle/);
+ assert.throws(()=>PinnedBundle.assertNative(Object.create(PinnedBundle.prototype)),/native pinned bundle/);
+ assert.throws(()=>PinnedBundle.assertNative(new Proxy(bundle,{})),/native pinned bundle/);
+ assert.ok(Object.isFrozen(PinnedBundle.prototype));
+ assert.deepEqual(parseArtifactRef(pin),pin);
+ for(const id of ['bad/id','bad@id','a'.repeat(129),'constructor'])assert.throws(()=>bundle.artifact(id,1));
+ assert.throws(()=>bundle.assertPin({...pin,uri:'merlin-bundle:'+pin.sha256}));
  bytes[0]=0;bundle.resource('/index.html').bytes[0]=0;
  assert.equal(bundle.resource('/index.html').bytes.toString(),'<button>one</button>');
  assert.throws(()=>new PinnedBundle('/index.html',[a,b]).assertPin(pin),/match pin/);
