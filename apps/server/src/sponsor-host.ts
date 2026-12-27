@@ -10,6 +10,7 @@ import { asObject,id,onlyKeys,revision,str } from './validation.ts';
 import { hasOperatorFixtureReplyCapability } from './sponsor-operator.ts';
 import { FIXTURE_REPLY_AUDIO_BYTES,FIXTURE_REPLY_AUDIO_MS } from './sponsor-operator-fixture.ts';
 import { decodeVoiceCapture,voiceCaptureJsonLimit,VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts';
+import type { SponsorPreviewFixtureConfig,SponsorPreviewAdmission,PreviewArchiveInput } from './sponsor-preview-source.ts';
 
 const HTTP_BYTES=80*1024;
 const sha=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -21,6 +22,8 @@ export interface SponsorHostProject {
   connectors:SponsorWorkflowsConfig['connectors'];
   limits:Readonly<Record<Providers,SponsorLimit>>;
   caps?:SponsorWorkflowsConfig['caps'];
+  /** Trusted programmatic fixture only; never parsed from an HTTP body. */
+  previewArchive?:SponsorPreviewFixtureConfig;
 }
 export interface SponsorHostConfig {
   mode:'fixture'|'live';
@@ -30,12 +33,12 @@ export interface SponsorHostConfig {
   authorize:SponsorPolicy;
   now?:()=>number;
 }
-interface HostProject {binding:SponsorBinding;connectors:SponsorWorkflowsConfig['connectors'];limits:Readonly<Record<Providers,SponsorLimit>>;caps:NonNullable<SponsorWorkflowsConfig['caps']>;fixtureReply:boolean}
+interface HostProject {binding:SponsorBinding;connectors:SponsorWorkflowsConfig['connectors'];limits:Readonly<Record<Providers,SponsorLimit>>;caps:NonNullable<SponsorWorkflowsConfig['caps']>;fixtureReply:boolean;previewArchive?:Readonly<SponsorPreviewFixtureConfig>}
 
 class DurableBudget extends SponsorBudget {
-  private readonly state:SponsorState;private readonly binding:SponsorBinding;private readonly limits:Readonly<Record<Providers,SponsorLimit>>;
-  constructor(state:SponsorState,binding:SponsorBinding,limits:Readonly<Record<Providers,SponsorLimit>>){super(limits);this.state=state;this.binding=binding;this.limits=limits;}
-  override reserve(provider:Providers,usage:SponsorUsage):void{this.state.reserve(this.binding,provider,usage,this.limits[provider]);}
+  private readonly state:SponsorState;private readonly binding:SponsorBinding;private readonly limits:Readonly<Record<Providers,SponsorLimit>>;private readonly preview?:SponsorPreviewAdmission;
+  constructor(state:SponsorState,binding:SponsorBinding,limits:Readonly<Record<Providers,SponsorLimit>>,preview?:SponsorPreviewAdmission){super(limits);this.state=state;this.binding=binding;this.limits=limits;this.preview=preview;}
+  override reserve(provider:Providers,usage:SponsorUsage):void{this.state.reserve(this.binding,provider,usage,this.limits[provider],this.preview);}
   override usage():Record<Providers,SponsorUsage>{return {box:this.state.usage(this.binding,'box'),pinecone:this.state.usage(this.binding,'pinecone'),deepgram:this.state.usage(this.binding,'deepgram')};}
 }
 function bytes(value:unknown,max=HTTP_BYTES):Buffer{
@@ -95,7 +98,14 @@ export class SponsorHost {
       const connectors=copyConnectors(item.connectors);
       const limits=Object.freeze(Object.fromEntries(providers.map(p=>[p,Object.freeze({...item.limits[p]})])) as Record<Providers,SponsorLimit>);
       const caps=Object.freeze({...item.caps,artifactBytes:Math.min(HTTP_BYTES,item.caps?.artifactBytes??HTTP_BYTES),audioBytes:Math.min(VOICE_CAPTURE_MAX_BYTES,item.caps?.audioBytes??VOICE_CAPTURE_MAX_BYTES),audioMs:Math.min(VOICE_CAPTURE_MAX_MS,item.caps?.audioMs??VOICE_CAPTURE_MAX_MS)});
-      const project={binding,connectors,limits,caps,fixtureReply:mode==='fixture'&&hasOperatorFixtureReplyCapability(config,projectId,core)};
+      let previewArchive:Readonly<SponsorPreviewFixtureConfig>|undefined;
+      if(item.previewArchive!==undefined){
+        const source=item.previewArchive;
+        if(mode!=='fixture'||!connectors.box||!source||!Array.isArray(source.approvedHtmlSha256)||source.approvedHtmlSha256.length<1||source.approvedHtmlSha256.length>16)
+          throw new Error('Preview archive requires an exact configured local fixture Box connector');
+        previewArchive=Object.freeze({workerId:id(source.workerId,'fixture worker'),approvedHtmlSha256:Object.freeze(source.approvedHtmlSha256.map(digest))});
+      }
+      const project={binding,connectors,limits,caps,fixtureReply:mode==='fixture'&&hasOperatorFixtureReplyCapability(config,projectId,core),previewArchive};
       // Construction validates exact mode/connector type and numeric policy,
       // without calling any provider or exposing a raw gateway.
       new SponsorWorkflows({scope:binding,mode:this.mode,connectors,budget:new SponsorBudget(limits),journal:{claim:()=>false},records:this.#state.records(binding),policy:()=>false,caps});
@@ -119,7 +129,7 @@ export class SponsorHost {
     if(!p)return {enabled:false,mode:'disabled',box:false,pinecone:false,deepgram:false};
     this.#requireProject(projectId,who);
     return {enabled:true,mode:this.mode,box:!!p.connectors.box,pinecone:!!p.connectors.pinecone,deepgram:!!p.connectors.deepgram,
-      streamingSpeech:false,voiceCapture:{maxBytes:p.caps.audioBytes,maxDurationMs:p.caps.audioMs,maxJsonBytes:voiceCaptureJsonLimit(p.caps.audioBytes)},
+      streamingSpeech:false,previewArchive:!!p.previewArchive,voiceCapture:{maxBytes:p.caps.audioBytes,maxDurationMs:p.caps.audioMs,maxJsonBytes:voiceCaptureJsonLimit(p.caps.audioBytes)},
       usage:new DurableBudget(this.#state,p.binding,p.limits).usage(),limits:p.limits};
   }
   /** A narrow, read-only snapshot of the actual finite operator fixture. It
@@ -144,28 +154,30 @@ export class SponsorHost {
       limits:{maxChars:configuredMaxChars,maxAudioBytes:FIXTURE_REPLY_AUDIO_BYTES,maxAudioMs:FIXTURE_REPLY_AUDIO_MS},
       configuredMaxChars,maxSubmitChars,submitAvailable:maxSubmitChars>0,remaining};
   }
-  async #run<T extends {evidence:SponsorEvidence}>(p:HostProject,who:Principal,reauthorize:Reauthorize,requestId:string,operation:(workflows:SponsorWorkflows,ctx:{projectId:string;tenantId:string;actorId:string;requestId:string})=>Promise<T>):Promise<T>{
+  async #run<T extends {evidence:SponsorEvidence}>(p:HostProject,who:Principal,reauthorize:Reauthorize,requestId:string,operation:(workflows:SponsorWorkflows,ctx:{projectId:string;tenantId:string;actorId:string;requestId:string})=>Promise<T>,preview?:SponsorPreviewAdmission):Promise<T>{
     const b=p.binding,ctx={projectId:b.projectId,tenantId:b.tenantId,actorId:b.ownerId,requestId};let claimed=false;
     const check=async()=>this.#fresh(p,who,reauthorize);
     const journal={claim:async(a:Readonly<WorkflowAdmission>)=>{
       await check();
       if(a.requestId!==requestId||a.actorId!==who.id)return false;
-      claimed=this.#state.claim(b,a,this.mode);return claimed;
+      claimed=this.#state.claim(b,a,this.mode,preview);return claimed;
     }};
     const policy=async(a:Readonly<SponsorAuthorization>)=>{
       if(a.requestId!==requestId||a.actorId!==who.id||a.projectId!==b.projectId||a.tenantId!==b.tenantId)return false;
       await check();
+      if(preview)this.#state.approvedPreview(b,preview);
       const allowed=await this.#policy(a);
       if(allowed!==true)return false;
       await check();
+      if(preview)this.#state.approvedPreview(b,preview);
       return true;
     };
-    const workflows=new SponsorWorkflows({scope:b,mode:this.mode,connectors:p.connectors,records:this.#state.records(b),budget:new DurableBudget(this.#state,b,p.limits),journal,policy,caps:p.caps,now:this.#now});
+    const workflows=new SponsorWorkflows({scope:b,mode:this.mode,connectors:p.connectors,records:preview?this.#state.previewRecords(b,preview):this.#state.records(b),budget:new DurableBudget(this.#state,b,p.limits,preview),journal,policy,caps:p.caps,now:this.#now});
     try{
       const output=await operation(workflows,ctx);
       await check();
       if(!claimed)fail(409,'sponsor_outcome_uncertain','Missing sponsor admission');
-      this.#state.complete(b,requestId,output.evidence);
+      this.#state.complete(b,requestId,output.evidence,preview);
       return output;
     }catch(error){if(claimed)this.#state.uncertain(b,requestId);mapped(error);}
   }
@@ -187,6 +199,32 @@ export class SponsorHost {
     const expected=()=>revision(body.expectedRevision,'expectedRevision');
     try{
       switch(path){
+        case 'artifacts/preview/prepare':
+        case 'artifacts/preview/approve':{
+          const config=p.previewArchive;
+          if(this.mode!=='fixture'||!config)fail(403,'sponsor_preview_unavailable','No authorized fixture preview archive configured');
+          const selectors:PreviewArchiveInput={expectedProjectRevision:revision(body.expectedProjectRevision,'expectedProjectRevision'),expectedSurfaceRevision:revision(body.expectedSurfaceRevision,'expectedSurfaceRevision'),manifestSha256:digest(body.manifestSha256),verificationId:id(body.verificationId,'verificationId')};
+          if(path==='artifacts/preview/prepare'){
+            onlyKeys(body,['expectedProjectRevision','expectedSurfaceRevision','manifestSha256','verificationId']);
+            return ok({candidate:this.#state.preparePreview(b,config,selectors,p.caps.artifactBytes!)});
+          }
+          onlyKeys(body,['expectedProjectRevision','expectedSurfaceRevision','manifestSha256','verificationId','sourceFingerprint','confirm']);
+          if(body.confirm!==true)fail(403,'sponsor_approval_required','Explicit owner approval of the exact preview descriptor required');
+          return ok({artifact:this.#state.approvePreview(b,config,selectors,digest(body.sourceFingerprint),p.caps.artifactBytes!)},201);
+        }
+        case 'artifacts/preview/archive':
+        case 'artifacts/preview/retrieve':
+        case 'artifacts/preview/revoke':{
+          const config=p.previewArchive;
+          if(this.mode!=='fixture'||!config)fail(403,'sponsor_preview_unavailable','No authorized fixture preview archive configured');
+          onlyKeys(body,path==='artifacts/preview/revoke'?['artifactId','expectedRevision','approvalId']:['requestId','artifactId','expectedRevision','approvalId']);
+          const preview:SponsorPreviewAdmission={artifactId:id(body.artifactId,'artifactId'),revision:expected(),approvalId:id(body.approvalId,'approvalId'),config,maxBytes:p.caps.artifactBytes!};
+          if(path==='artifacts/preview/revoke'){this.#state.revokePreview(b,preview);return ok({status:'revoked'});}
+          const source=this.#state.approvedPreview(b,preview),input={artifactId:preview.artifactId,expectedRevision:preview.revision};
+          if(path==='artifacts/preview/archive')return ok(await this.#run(p,who,reauthorize,requestId(),(w,c)=>w.archiveArtifact(c,{...input,bytes:source.bytes}),preview));
+          const out=await this.#run(p,who,reauthorize,requestId(),(w,c)=>w.retrieveArtifact(c,input),preview);
+          return ok({bytesBase64:out.bytes.toString('base64'),evidence:out.evidence});
+        }
         case 'artifacts/approve':{
           onlyKeys(body,['surfaceId','expectedSurfaceRevision','filename','mimeType','bytesBase64']);
           const bts=bytes(body.bytesBase64,p.caps.artifactBytes);

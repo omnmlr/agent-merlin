@@ -59,30 +59,18 @@ function request(r:PreviewArchiveInput):Readonly<PreviewArchiveInput>{
   if(!r||Object.keys(r).some(k=>!['expectedProjectRevision','expectedSurfaceRevision','manifestSha256','verificationId'].includes(k)))invalid('box','Only fixed preview archive selectors are allowed.');
   return Object.freeze({expectedProjectRevision:rev(r.expectedProjectRevision),expectedSurfaceRevision:rev(r.expectedSurfaceRevision),manifestSha256:digest(r.manifestSha256),verificationId:id(r.verificationId)});
 }
-export class PreviewArchiveFixture {
-  readonly #scope:Readonly<ProjectScope>;readonly #owner:string;readonly #worker:string;readonly #allowed:Set<string>;
-  readonly #authorize:PreviewArchiveFixtureConfig['authorize'];readonly #read:PreviewArchiveFixtureConfig['readCurrent'];readonly #approval:PreviewArchiveFixtureConfig['readApproval'];
-  constructor(c:PreviewArchiveFixtureConfig){
-    if(c.mode!=='fixture'||!Array.isArray(c.allowHtmlSha256)||c.allowHtmlSha256.length<1||c.allowHtmlSha256.length>16||
-      typeof c.authorize!=='function'||typeof c.readCurrent!=='function'||typeof c.readApproval!=='function')invalid('box','Explicit fixture-only trusted archive configuration required.');
-    this.#scope=projectScope(c.scope,'box');this.#owner=id(c.ownerId);this.#worker=id(c.workerId);this.#allowed=new Set(c.allowHtmlSha256.map(digest));
-    this.#authorize=c.authorize;this.#read=c.readCurrent;this.#approval=c.readApproval;
-  }
-  async #check(actor:string){
-    let allowed=false;try{allowed=actor===this.#owner&&await this.#authorize(actor,this.#scope)===true;}catch{/* fail closed */}
-    if(!allowed)denied();
-  }
-  async #current(actor:string,r:Readonly<PreviewArchiveInput>):Promise<{descriptor:PreviewArchiveDescriptor;bytes:Buffer}>{
-    await this.#check(actor);
-    let p:CurrentPreviewProjection;try{p=structuredClone(await this.#read(r,this.#scope,this.#owner));}catch{throw new IntegrationError('box','unavailable','Trusted current preview projection unavailable.');}
-    await this.#check(actor);
-    if(!p||p.mode!=='fixture'||!sameScope(p,this.#scope)||p.ownerId!==this.#owner||p.projectRevision!==r.expectedProjectRevision)fail();
+/** Synchronous projection validator; production authority remains the
+ * fixture Core's current owner/source transaction and explicit grant. */
+export function deriveCurrentPreviewArchive(config:{mode:'fixture';scope:ProjectScope;ownerId:string;workerId:string;allowHtmlSha256:readonly string[]},input:PreviewArchiveInput,p:CurrentPreviewProjection):{descriptor:PreviewArchiveDescriptor;bytes:Buffer}{
+    if(config.mode!=='fixture'||!Array.isArray(config.allowHtmlSha256)||config.allowHtmlSha256.length<1||config.allowHtmlSha256.length>16)invalid('box','Explicit fixture-only archive configuration required.');
+    const scope=projectScope(config.scope,'box'),owner=id(config.ownerId),worker=id(config.workerId),allowed=new Set(config.allowHtmlSha256.map(digest)),r=request(input);
+    if(!p||p.mode!=='fixture'||!sameScope(p,scope)||p.ownerId!==owner||p.projectRevision!==r.expectedProjectRevision)fail();
     const s=p.stored,v=p.verification;
-    if(!s||!v||s.ownerId!==this.#owner||v.ownerId!==this.#owner||!(s.htmlBytes instanceof Uint8Array)||s.htmlBytes.length<1||s.htmlBytes.length>MAX||
+    if(!s||!v||s.ownerId!==owner||v.ownerId!==owner||!(s.htmlBytes instanceof Uint8Array)||s.htmlBytes.length<1||s.htmlBytes.length>MAX||
       !s.published||!s.surface||!v.source||!v.event||!v.currentApproval||!v.report)fail();
-    const bytes=Buffer.from(s.htmlBytes),htmlSha256=hash(bytes),projectId=this.#scope.projectId,revision=r.expectedSurfaceRevision;
+    const bytes=Buffer.from(s.htmlBytes),htmlSha256=hash(bytes),projectId=scope.projectId,revision=r.expectedSurfaceRevision;
     const l=lineage(s.lineage),lineageSha256=hash(JSON.stringify(l));
-    if(l.workerId!==this.#worker||!this.#allowed.has(htmlSha256))denied();
+    if(l.workerId!==worker||!allowed.has(htmlSha256))denied();
     // Same conservative refusal as the reviewed evidence host; exact registry,
     // not a sanitizer. No arbitrary user HTML or executing the archived bytes.
     if(/<\s*\/?\s*(?:script|iframe|object|embed|applet|base|link|audio|video|form|svg|math)\b|\bon[a-z0-9_-]+\s*=|javascript\s*:|<\s*meta\b[^>]*http-equiv/i.test(bytes.toString('utf8')))denied();
@@ -108,10 +96,31 @@ export class PreviewArchiveFixture {
     }else if(v.report.human!=='not_required'||v.review!==undefined||v.report.reviewEventId!==undefined)fail();
     const source:PreviewArchiveDescriptor['source']={surfaceId:SURFACE,projectRevision:r.expectedProjectRevision,surfaceRevision:revision,staticArtifactId:staticArtifact.id,manifestSha256,htmlSha256,browserBundleSha256,lineageSha256,publicationEventId:id(s.eventId),
       requirementId:id(v.requirementId),approvalEventId:id(v.approvalEventId),captureId:id(v.captureId),verificationId:id(v.verificationId),verificationEventId:id(v.event.id),verificationEventSha256:digest(v.eventSha256),reviewEventId:v.review?id(v.review.reviewEventId):null};
-    const sourceFingerprint=hash(JSON.stringify({...this.#scope,ownerId:this.#owner,source}));
-    const artifact:PreviewArchiveDescriptor['artifact']={...this.#scope,artifactId:'preview-html-'+sourceFingerprint,revision,kind:'managed-preview-html',filename:ENTRY,mimeType:'text/html',sha256:htmlSha256,size:bytes.length};
+    const sourceFingerprint=hash(JSON.stringify({...scope,ownerId:owner,source}));
+    const artifact:PreviewArchiveDescriptor['artifact']={...scope,artifactId:'preview-html-'+sourceFingerprint,revision,kind:'managed-preview-html',filename:ENTRY,mimeType:'text/html',sha256:htmlSha256,size:bytes.length};
+    return {descriptor:{schema:1,mode:'fixture',ownerId:owner,sourceFingerprint,artifact,source},bytes};
+}
+
+export class PreviewArchiveFixture {
+  readonly #scope:Readonly<ProjectScope>;readonly #owner:string;readonly #worker:string;readonly #allowed:Set<string>;
+  readonly #authorize:PreviewArchiveFixtureConfig['authorize'];readonly #read:PreviewArchiveFixtureConfig['readCurrent'];readonly #approval:PreviewArchiveFixtureConfig['readApproval'];
+  constructor(c:PreviewArchiveFixtureConfig){
+    if(c.mode!=='fixture'||!Array.isArray(c.allowHtmlSha256)||c.allowHtmlSha256.length<1||c.allowHtmlSha256.length>16||
+      typeof c.authorize!=='function'||typeof c.readCurrent!=='function'||typeof c.readApproval!=='function')invalid('box','Explicit fixture-only trusted archive configuration required.');
+    this.#scope=projectScope(c.scope,'box');this.#owner=id(c.ownerId);this.#worker=id(c.workerId);this.#allowed=new Set(c.allowHtmlSha256.map(digest));
+    this.#authorize=c.authorize;this.#read=c.readCurrent;this.#approval=c.readApproval;
+  }
+  async #check(actor:string){
+    let allowed=false;try{allowed=actor===this.#owner&&await this.#authorize(actor,this.#scope)===true;}catch{/* fail closed */}
+    if(!allowed)denied();
+  }
+  async #current(actor:string,r:Readonly<PreviewArchiveInput>):Promise<{descriptor:PreviewArchiveDescriptor;bytes:Buffer}>{
     await this.#check(actor);
-    return {descriptor:{schema:1,mode:'fixture',ownerId:this.#owner,sourceFingerprint,artifact,source},bytes};
+    let p:CurrentPreviewProjection;try{p=structuredClone(await this.#read(r,this.#scope,this.#owner));}catch{throw new IntegrationError('box','unavailable','Trusted current preview projection unavailable.');}
+    await this.#check(actor);
+    const derived=deriveCurrentPreviewArchive({mode:'fixture',scope:this.#scope,ownerId:this.#owner,workerId:this.#worker,allowHtmlSha256:[...this.#allowed]},r,p);
+    await this.#check(actor);
+    return derived;
   }
   /** Candidate metadata only; never grant approval and never return raw HTML. */
   async prepare(actor:string,input:PreviewArchiveInput){return (await this.#current(actor,request(input))).descriptor;}
