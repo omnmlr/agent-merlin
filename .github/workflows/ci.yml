@@ -61,6 +61,19 @@ jobs:
         timeout-minutes: 4
         run: npm run test:integration
 
+      - name: Offline Sprite planning and private fixture verification
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          npm run test:sprites
+          node infra/sprites/operator.mjs --offline-demo
+          node infra/sprites/operator.mjs --dry-run --spec infra/sprites/spec.example.json > /dev/null
+          state=$(mktemp -d "$RUNNER_TEMP/merlin-fixture-XXXXXXXX")
+          trap 'rm -rf -- "$state"' EXIT
+          umask 077
+          node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))' > "$state/owner-token"
+          node infra/sprites/run-private-fixture.mjs --fixture-only --state-dir "$state" --check-only --core-port 4877 --web-port 4811
+
       - name: Install Playwright Chromium and OS dependencies
         timeout-minutes: 7
         run: npm exec --workspace @merlin/web --offline -- playwright install --with-deps chromium
@@ -113,3 +126,11 @@ jobs:
       - name: Browser QA against managed canvas and synthetic worker
         timeout-minutes: 5
         run: npm run test:browser:managed
+
+      - name: Browser QA against intent layout evidence
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:intent

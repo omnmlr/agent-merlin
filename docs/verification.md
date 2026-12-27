@@ -6,8 +6,9 @@ deployment is connected. The [Quality gates workflow](../.github/workflows/ci.ym
 runs on pushes to main, pull requests targeting main, and manual dispatch, using
 a standard GitHub-hosted Ubuntu runner, Node 24.24.0, the committed npm lockfile,
 and no provider credentials. Missing dependencies, tests or browser
-installation fail the job. Both the standalone canvas and authenticated
-loopback Core are exercised in actual Chromium.
+installation fail the job. The standalone canvas, authenticated loopback Core,
+managed synthetic subprocess and intent layout evidence are exercised in actual
+Chromium. The Sprite kit is checked offline and with a private loopback fixture.
 
 ## Reproduce locally
 
@@ -19,7 +20,10 @@ npm run typecheck
 npm run build
 npm test
 npm run test:integration
+npm run test:sprites
 ```
+
+`npm run test:all` runs all three test gates in the same order.
 
 Optional interactive check after the build:
 
@@ -47,9 +51,41 @@ approval, failing regression, SSE and reconnect:
 npm run test:browser:core
 ```
 
-Both browser scripts support an explicitly installed Chromium executable via
+The managed canvas additionally uses Core's owner-only admission journal and
+fresh exact approval previews (not tab-local context), tested against a real
+local synthetic Codex subprocess. The intent compiler checks held-out layout
+changes against actual Chromium measurements:
+
+```sh
+npm run test:browser:managed
+npm run test:browser:intent
+```
+
+The browser scripts support an explicitly installed Chromium executable via
 `CHROMIUM_PATH`. CI uses ephemeral runner storage and does not upload artifacts.
 Browser download or assertion failures are not ignored.
+
+## Offline Sprite kit
+
+The [operator kit](../infra/sprites/README.md) was integrated from exact source
+[cf76b2e](https://github.com/omnmlr/agent-merlin/commit/cf76b2e126fa0dc0888c46a8479f079d1c77f9ca),
+with the [authoritative canvas source b3a71df](https://github.com/omnmlr/agent-merlin/commit/b3a71df311f1ec0bcb695674bde8c78d0321a564)
+in the exact source assembly
+[dbdb43b](https://github.com/omnmlr/agent-merlin/commit/dbdb43bb89666ad252bbe4f7fd042d63f730a531).
+The kit's cost estimate is explicitly a historical local benchmark at its
+recorded earlier commit, not a measurement of this assembly on Fly. A real
+operator must choose a newly reviewed immutable release SHA and independently
+verify the account, scope, spend, credit expiry and every manual gate; the
+example spec is fictional and must not be reused for deployment.
+
+`npm run test:sprites` executes 13 offline guards. CI also invokes the pure
+planning CLI's synthetic demo and dry-run (prints a plan only) and the
+**explicit** `--fixture-only --check-only` private launcher with a new
+protected, disposable test token and state directory. It verifies actual
+loopback Core rejects unauthenticated access and serves a synthetic project,
+then shuts down its own local processes. The kit's planner imports no process
+execution or network API. No Fly CLI execution, deployment, provider calls,
+real credentials, credits or costs are implied by these checks.
 
 ## Observable backend evidence
 
