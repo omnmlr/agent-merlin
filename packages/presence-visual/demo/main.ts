@@ -18,7 +18,7 @@ if(single==='compact'||single==='hero'){
   el.classList.add('benchmark-figure');
   if(single==='compact'){
     const size=Math.max(40,Math.min(88,Number(query.get('size')??88)||88));
-    el.style.width=size+'px';el.style.height=(size===88?76:size)+'px';
+    el.style.width=size+'px';el.style.height=size+'px';
   }
   renderers=[mountPresence(el,{...setup,layout:single})];
 }else{

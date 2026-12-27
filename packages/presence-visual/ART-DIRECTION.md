@@ -1,12 +1,21 @@
-# The Familiar / magical Merlin presence
+# Approved blue character direction
 
-The latest art direction supersedes the original Lumen silk study (retained in branch history): an unobtrusive magical familiar, a tiny wizard toy rather than a persistent large abstract ribbon. Original actual 3D geometry: curved asymmetric pointed hat and broad tilted brim, metallic gem band, dark velvet cape and a luminous translucent crystal torso with two understated eyes. Raymarched crystal interior uses refraction and directional volume samples for moving chromatic caustics; state changes shift its hue, not fake work. Tiny magical sparks remain local to the figure. No image assets, stock emoji, or sphere-only gradient blob.
+The owner explicitly approved the blue hooded wizard artwork. It is the
+canonical image, not inspiration for another design. The former procedural
+violet Familiar and its raymarch implementation remain in Git history, not
+the current renderer or application identity.
 
-Compact is the default (40–88 CSS px). The optional explicit hero preview enlarges the same character only when wanted. It does not design or require a permanent composer, background or conversation bar. Host supplies actual state, actual listening level when available, and accessible labels/interaction. Idle lavender, listening cyan, working chromatic aurora, approval quiet amber. No simulated agent activity or microphone access.
+**Immutable character:** blue hat, metallic cyan jewel, luminous eyes,
+blue cloak and existing pixel trail. Preserve original alpha, shape, color,
+face and clothing. The art stays recognizable at 48–72 CSS pixels.
 
-Implementation: original analytic signed-distance field and one full-screen WebGL2 draw, actual raymarched 3D material normals, a crystal chord sampled along the refracted ray, low fixed compact budget and CPU Canvas2D fallback with original shape. Transparent canvas, static reduced-motion, bounded allocation and offscreen pause. No production dependency or copied code/assets.
+**Motion:** A gentle vertical hover and subtle pointer-relative translation
+provide dimensionality without warping the illustration. The bounded blue
+pixel stream follows its lower edge, behind the intact source image. No halo
+ring, enclosing frame, synthetic eyes, recolor, secondary logo, or fabricated
+3D mesh. Idle, listening, working and approval alter only the ambient movement
+and blue-spectrum particles; the host labels meaningful real state.
 
-Conceptual research only, not dependencies or copied implementations:
-- [Three.js MIT license](https://github.com/mrdoob/three.js/blob/66e8c9b1d96946332886b8d14f13aff911b8efc1/LICENSE), [particle attribute examples](https://threejs.org/examples/#webgl_buffergeometry_custom_attributes_particles).
-- [Codrops Animated 3D Ribbons](https://tympanus.net/codrops/2021/11/29/animated-3d-ribbons-with-three-js/), [interactive particles](https://tympanus.net/codrops/2019/01/17/interactive-particles-with-three-js/) informed the earlier silk study, and [Codrops shader/flow collections](https://tympanus.net/codrops/hub/tag/particles/) reinforced the importance of coherent directed motion.
-- [OGL](https://github.com/oframe/ogl/tree/385ce65c352c70734a36dc98c787fdd1d30ddb3b) and [React Three Fiber MIT](https://github.com/pmndrs/react-three-fiber/blob/d23a8b4b6415ba8df3516a37d379c076c5343e28/LICENSE) considered as alternatives. Raw native GL was chosen to avoid broad rendering dependencies. No third-party source or assets incorporated.
+**Efficiency:** decode one lossless asset, cache a measured-size raster, use
+native canvas with no shader or library. Low-end static mode is a good pose,
+not an empty canvas. Never animations over genuine work.
