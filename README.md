@@ -4,7 +4,7 @@
 
 Imagine pointing at something an agent is building, explaining what should change, and watching the next version take shape. Merlin is an open-source project that brings an agent's work, your instructions and the evidence of what changed onto one shared visual canvas.
 
-[**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Release-candidate tests](https://github.com/omnmlr/agent-merlin/actions/runs/52125641296)
+[**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Qualified source tests](https://github.com/omnmlr/agent-merlin/actions/runs/52134607285)
 
 The public preview is the **older v2 static, browser-local fixture**. Try selecting an object, making an actual visual change and inspecting its revision without signing in. It does not connect to a model, Sprite, provider account or private Core. The newer source-only features described below are not deployed to that preview.
 
@@ -31,9 +31,11 @@ Open **http://127.0.0.1:4711/?fixture=1**. This is an interactive browser-local
 fixture, not a running model: select an object in the included website,
 change its color or corners, apply the change, and inspect the resulting
 revision. No provider, Core connection, or cloud account is required. In the
-current release-candidate source, Inspect mode also offers **Circle object**:
+current merged source, Inspect mode also offers **Circle object**:
 a deliberate closed stroke selects one visible fixture object; stale or
-ambiguous spatial references cannot authorize a change.
+ambiguous spatial references cannot authorize a change. **Choose object**
+is an explicit selection alternative if the isolated preview misses the click;
+selecting an object is not an edit.
 
 For the optional festive skin, open Merlin's controls and submit `Turn on the Christmas lights`; `Turn Christmas mode off` restores the approved default.
 This is a typed local presentation command, not a voice/provider operation.
@@ -45,23 +47,26 @@ controls but no microphone, live audio or connected agent.
 
 | Stage | Evidence | Boundary |
 | --- | --- | --- |
-| Public preview (v2) | Interactive local selection, real rendered correction and revision | Older offline fixture; no deployed agent and not the current release candidate |
-| Main source | [8f24bab](https://github.com/omnmlr/agent-merlin/commit/8f24bab293c6f3f4d7c1545c264e34c78a691236) · [35/35 hosted CI steps passed](https://github.com/omnmlr/agent-merlin/actions/runs/52092402277) | Synthetic managed worker, persistent Core/preview, independent evidence, reviewed audio and auth tests; no live inference |
+| Public preview (v2) | Interactive local selection, real rendered correction and revision | Older offline fixture; no deployed agent and not the current merged source |
+| Historical main source | [8f24bab](https://github.com/omnmlr/agent-merlin/commit/8f24bab293c6f3f4d7c1545c264e34c78a691236) · [35/35 hosted CI steps passed](https://github.com/omnmlr/agent-merlin/actions/runs/52092402277) | Synthetic managed worker, persistent Core/preview, independent evidence, reviewed audio and auth tests; no live inference |
 | Private Fly release | [fd56062](https://github.com/omnmlr/agent-merlin/commit/fd56062e3b4b6b94de8ab00e2133da451dadb4d4) built on an actual private Fly Sprite; 11 integration checks passed; private ingress verified | Protected infrastructure and fixture execution, **not** a live agent or native connector qualification |
 | Separate private native speech evidence | Operator-observed native Deepgram STT (2.355s synthetic utterance) and finite Draco TTS on a private Fly Sprite; separate private receipts | Bounded speech operations only; not continuous live dialogue, model inference or a public endpoint |
-| Integrated release candidate | [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848) · [all six hosted qualification lanes passed](https://github.com/omnmlr/agent-merlin/actions/runs/52125641296): 434 root tests, strict builds, sandboxed browser evidence and both unchanged owner-design tests | Unmerged source candidate; no deployment, real WorkOS sign-in, live model or full-call proof |
+| Historical integrated candidate | [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848) · [all six hosted qualification lanes passed](https://github.com/omnmlr/agent-merlin/actions/runs/52125641296): 434 root tests, strict builds, sandboxed browser evidence and both unchanged owner-design tests | Source qualification at that checkpoint; no deployment or live provider proof |
+| Qualified merged main | [7882156](https://github.com/omnmlr/agent-merlin/commit/78821561056268a3aa62d81f2990d900fd57e259) · [PR 6: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52132567820) · [main: 37/37 quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52134607285) | Exact PR/merged source match; protected fixture click/tap and explicit selection, build inventory, owner review and offline tests. Not deployed; no real WorkOS sign-in, live model or full-call proof |
 
-The candidate adds a private owner structured-design flow: create a bounded
+The qualified source includes a private owner structured-design flow: create a bounded
 document, select its actual button, specify a dimension change, review the
 measured proposal, explicitly approve and independently verify the result.
 Its browser qualification checks actual measured width/height and preservation,
 not a live model or arbitrary executable editing. The earlier hosted owner guard
-was blocked by an insecure preinstalled browser path; the release-candidate
-CI now installs a verified official Chrome package in a protected root-owned
-path and its unchanged owner guard passes 2/2. The main-source, candidate,
-public preview, private Fly fixture and native speech receipts are deliberately
-distinct milestones. See the [qualification scope](.github/QUALIFICATION.md)
-for the legacy no-sandbox harnesses not rerun in this candidate.
+was blocked by an insecure preinstalled browser path; CI now installs a verified official Chrome package in a protected root-owned
+path and its unchanged owner guard passes 2/2. Historical source checkpoints, current merged source, public preview, private
+Fly fixture and native speech receipts are deliberately distinct milestones.
+The protected visual gate exercises real pointer and touch selection; the
+[public release inventory](apps/landing/README.md#public-release-inventory-preflight)
+checks exact built bytes without authorizing a transfer. See the
+[qualification scope](.github/QUALIFICATION.md) for the limitations of the
+historical candidate evidence.
 
 ## Verify the real local workflow
 
@@ -119,7 +124,8 @@ Short native Deepgram STT/TTS operations have been separately exercised on a
 private Fly Sprite with operator-observed private receipts. They are evidence of bounded connector operations, not
 a complete live agent call or model-driven workflow. Real WorkOS sign-in,
 actual model or managed-agent execution, Box archive/readback and Pinecone
-retrieval remain unqualified. Adapter tests and synthetic speech do not imply
+retrieval remain unqualified. The required Box connector authorization and
+native archive/readback are not established. Adapter tests and synthetic speech do not imply
 live provider access, eligibility for a partner prize or a completed submission.
 See the [qualification matrix](docs/judge-demo.md#3-hack-mas-qualification)
 and [Sprite operator kit](infra/sprites/README.md).
