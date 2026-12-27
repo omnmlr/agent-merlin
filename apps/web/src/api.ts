@@ -1,7 +1,8 @@
 import { parseAgent, parseAgentList, parseApproval, promptReceipt } from './managed.ts';
 import type { Agent, Operation, Decision } from './managed.ts';
-import { HttpVoiceHost } from '@merlin/voice-runtime';
+import { HttpVoiceHost,HttpReplyHost } from '@merlin/voice-runtime';
 import { WorkspacePreviewClient } from './preview-client.ts';
+import {parseLocalReplyCapability} from './reply-capability.ts';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
@@ -84,6 +85,12 @@ export class HttpWorkspace implements WorkspaceClient {
   }
   voiceHost(projectId:string):HttpVoiceHost {
     return new HttpVoiceHost(projectId,{token:this.token,request:this.request});
+  }
+  async replyCapability(projectId:string,signal?:AbortSignal){
+    return parseLocalReplyCapability(await this.call('/projects/'+encodeURIComponent(projectId)+'/sponsors/voice/replies/capability',{signal,redirect:'error'}),projectId);
+  }
+  replyHost(projectId:string):HttpReplyHost {
+    return new HttpReplyHost(projectId,{token:this.token,request:(input,init)=>this.request(input,{...init,redirect:'error'})});
   }
   workspacePreview():WorkspacePreviewClient {
     return new WorkspacePreviewClient(this.token,this.request);
