@@ -127,6 +127,8 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
 test('Core sponsor routes are disabled by default, scoped to owner, and fixture cannot masquerade as live',async(t)=>{
   const h=await setup(t);const x=h.current(),p=h.sponsor;
   assert.equal((await x.req(p)).data.enabled,true);assert.equal((await x.req(p)).data.mode,'fixture');
+  assert.equal((await x.req(p)).data.previewArchive,false);
+  assert.equal((await x.req(p+'/artifacts/preview/prepare',{})).status,403);
   assert.equal((await x.req(p,undefined,viewer)).status,403);assert.equal((await x.req(p+'/memory/search',{requestId:uuid(),query:'test'},collab)).status,403);
   assert.equal((await x.req('/api/projects/'+h.project.id+'/sponsors',undefined,other)).status,404);
   assert.equal((await x.req('/api/projects/'+h.foreign.id+'/sponsors',undefined,other)).data.mode,'disabled');
@@ -297,6 +299,7 @@ test('scoped external sponsor bindings deny another tenant and live policy defau
   const fake=new GatewayClient('pinecone',base('pinecone'),async()=>{attempted++;return json({});});
   assert.throws(()=>createCoreServer({store,auth:external,sponsorHost:{...config,projects:[{...binding,connectors:{pinecone:{gateway:fake,indexName:'merlin-memory'}}}]}}),/native gateway/);
   assert.throws(()=>createCoreServer({store,auth:external,sponsorHost:{...config,projects:[binding,binding]}}),/Ambiguous/);
+  assert.throws(()=>createCoreServer({store,auth:external,sponsorHost:{...config,projects:[{...binding,previewArchive:{workerId:'fixture-worker',approvedHtmlSha256:['a'.repeat(64)]}}]}}),/local fixture Box/);
   const core=createCoreServer({store,auth:external,sponsorHost:config});
   core.server.listen(0,'127.0.0.1');await once(core.server,'listening');const address=core.server.address();assert(address&&typeof address==='object');
   const origin='http://127.0.0.1:'+address.port,path='/api/projects/'+a.id+'/sponsors';

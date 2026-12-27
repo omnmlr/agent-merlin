@@ -14,6 +14,13 @@ import { createFixtureAuthenticator } from '../src/auth.ts';
 import type { Authenticator } from '../src/types.ts';
 import type { ManagedAgentsConfig } from '../src/managed-agents.ts';
 import type { IntentEvidenceHostConfig } from '../src/intent-evidence-host.ts';
+import { GatewayClient } from '@merlin/integrations';
+import type { FetchLike,SponsorLimit } from '@merlin/integrations';
+import type { SponsorHostConfig } from '../src/sponsor-host.ts';
+import { PinnedBundle } from '@merlin/evidence-runtime';
+import { compileIntent,verifyRequirement } from '@merlin/intent';
+import type { IntentEvidenceSource } from '../src/intent-evidence-contract.ts';
+import type { Surface } from '../src/types.ts';
 
 const uuid=()=>randomUUID(),sha=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
 const ownerId='fixture-owner',viewerId='fixture-viewer',otherId='other-owner';
@@ -30,7 +37,7 @@ async function net(core:ReturnType<typeof createCoreServer>){
   return {base,req};
 }
 async function until(fn:()=>Promise<boolean>){const expires=Date.now()+5000;while(!await fn()){if(Date.now()>expires)throw Error('Synthetic managed turn did not complete');await new Promise(r=>setTimeout(r,18));}}
-async function setup(t:TestContext,options:{auth?:Authenticator;approved?:readonly string[];enabled?:boolean;viewport?:{width:number;height:number}}={}){
+async function setup(t:TestContext,options:{auth?:Authenticator;approved?:readonly string[];enabled?:boolean;viewport?:{width:number;height:number};boxPreview?:boolean}={}){
   const dir=await mkdtemp(join(tmpdir(),'merlin-intent-evidence-')),db=join(dir,'state.sqlite'),workspaceRoot=join(dir,'fixture-workspace'),stateDirectory=join(dir,'fixture-state'),stagingRoot=join(dir,'preview-staging');
   await mkdir(workspaceRoot,{mode:0o700});const first=new CoreStore(db),project=first.createProject('Synthetic preview correction',ownerId),foreign=first.createProject('Other synthetic project',otherId);
   first.setMember(project.id,ownerId,viewerId,'viewer');
@@ -41,7 +48,35 @@ async function setup(t:TestContext,options:{auth?:Authenticator;approved?:readon
   const managedAgents:ManagedAgentsConfig={mode:'fixture',stateDirectory,workers:[{projectId:project.id,workerId:'fixture-worker',workspaceRoot,command:process.execPath,args:[f],fixtureEnv:{FIXTURE_STATE_PATH:join(stateDirectory,'synthetic-provider.json'),FIXTURE_TRACE_PATH:join(stateDirectory,'synthetic-trace.jsonl')},requestTimeoutMs:2000,approvalTimeoutMs:3000}]};
   const previewHost={stagingRoot,canvasOrigin:'http://127.0.0.1:4711'};
   const intentEvidence:IntentEvidenceHostConfig={mode:'fixture',projects:[{projectId:project.id,ownerId,workerId:'fixture-worker',viewport:options.viewport??{width:768,height:480},approvedHtmlSha256:options.approved??pages.slice(0,4).map(sha),semanticTargets:[{semanticId:'buy',objectId:'cta'},{semanticId:'sidebar',objectId:'tray',protect:['width']}]}]};
-  const open=async(store:CoreStore)=>{let core:ReturnType<typeof createCoreServer>;try{core=createCoreServer({store,auth:options.auth??auth,managedAgents,previewHost,...(options.enabled===false?{}:{intentEvidence})});}catch(error){store.close();throw error;}const x=await net(core);return {...x,store,core,close:async()=>{await core.stop();store.close();}};};
+  const boxWire:string[]=[];let storedBox:{bytes:Buffer;name:string}|undefined;
+  const boxControl:{failUpload:boolean;beforeDownload?:()=>Promise<void>}={failUpload:false};
+  const base='http://sprite.internal/v1/gateway/box/fixture-preview';
+  const boxFetch:FetchLike=async(url,init)=>{
+    assert(url.startsWith(base));assert.equal(init?.redirect,'manual');
+    for(const k of ['authorization','cookie','api-key'])assert.equal(new Headers(init?.headers).has(k),false);
+    const path=url.slice(base.length);boxWire.push(path);
+    if(path.startsWith('/upload/files/content')){
+      assert(init?.body instanceof Uint8Array);const bytes=Buffer.from(init.body);
+      const a=bytes.toString('utf8').match(/\r\n\r\n(\{[^\r\n]+\})\r\n/);assert(a);
+      const attrs=JSON.parse(a[1]!);assert.equal(attrs.parent.id,'42');
+      const boundary=new Headers(init.headers).get('content-type')?.split('boundary=')[1];assert(boundary);
+      const suffix=Buffer.from('\r\n--'+boundary+'--\r\n');
+      assert.deepEqual(bytes.subarray(-suffix.length),suffix);
+      const start=bytes.indexOf('\r\n\r\n',bytes.indexOf('Content-Disposition: form-data; name="file"'))+4;
+      storedBox={name:attrs.name,bytes:Buffer.from(bytes.subarray(start,-suffix.length))};
+      assert.deepEqual(storedBox.bytes,Buffer.from(pages[1]!));
+      if(boxControl.failUpload)throw Error('PRIVATE_BOX_FIXTURE_UNCERTAIN');
+      return Response.json({entries:[{id:'100'}]},{status:201});
+    }
+    assert(storedBox);
+    if(path.startsWith('/2.0/files/100?fields='))return Response.json({id:'100',name:storedBox.name,parent:{id:'42'},size:storedBox.bytes.length,sha1:createHash('sha1').update(storedBox.bytes).digest('hex')});
+    assert.equal(path,'/2.0/files/100/content');await boxControl.beforeDownload?.();return new Response(new Uint8Array(storedBox.bytes));
+  };
+  const limit:SponsorLimit={maxOperations:10,maxBytes:2_000_000,maxRecords:0,maxAudioMs:0,maxSpeechChars:0};
+  const sponsorHost:SponsorHostConfig={mode:'fixture',projects:[{projectId:project.id,ownerId,connectors:{box:{gateway:new GatewayClient('box',base,boxFetch),folderId:'42'}},
+    limits:{box:limit,pinecone:{...limit,maxOperations:0},deepgram:{...limit,maxOperations:0}},previewArchive:{workerId:'fixture-worker',approvedHtmlSha256:pages.slice(0,4).map(sha)}}],
+    authorize:a=>a.actorId===ownerId&&a.provider==='box'};
+  const open=async(store:CoreStore)=>{let core:ReturnType<typeof createCoreServer>;try{core=createCoreServer({store,auth:options.auth??auth,managedAgents,previewHost,...(options.enabled===false?{}:{intentEvidence}),...(options.boxPreview?{sponsorHost}:{})});}catch(error){store.close();throw error;}const x=await net(core);return {...x,store,core,close:async()=>{await core.stop();store.close();}};};
   let current=await open(first),closed=false;t.after(async()=>{if(!closed)await current.close();await rm(dir,{recursive:true,force:true});});
   const prefix='/api/projects/'+project.id,intents=prefix+'/intents';let sid:string|undefined,route:string|undefined,revision:number|null=null;
   async function publish(){
@@ -56,7 +91,8 @@ async function setup(t:TestContext,options:{auth?:Authenticator;approved?:readon
   async function approve(requirement:any){const body={requestId:uuid(),planHash:requirement.spec.planHash};const r=await current.req(intents+'/requirements/'+requirement.id+'/approve',body);assert.equal(r.status,200,JSON.stringify(r.data));return {body,receipt:r.data};}
   async function verify(requirementId:string,published:any){const body={requestId:uuid(),requirementId,...await source(published)};const r=await current.req(intents+'/verify',body);assert.equal(r.status,201,JSON.stringify(r.data));return {body,verification:r.data.verification};}
   async function restart(){await current.close();closed=true;current=await open(new CoreStore(db));closed=false;return current;}
-  return {current:()=>current,db,project,foreign,prefix,intents,publish,source,capture,correct,approve,verify,restart,intentEvidence,previewHost,managedAgents};
+  const resume=async()=>{assert(route);const r=await current.req(route+'/resume',{requestId:uuid()});assert.equal(r.status,200,JSON.stringify(r.data));};
+  return {current:()=>current,db,project,foreign,prefix,intents,publish,source,capture,correct,approve,verify,restart,resume,intentEvidence,previewHost,managedAgents,boxWire,boxControl};
 }
 
 test('actual managed fixture preview -> isolated Chromium capture -> exact owner correction and approval -> fail/fix/protected regression/blocked replay with durable receipts',async(t)=>{
@@ -148,3 +184,107 @@ test('host is explicit and fail-closed for missing preview configuration, unregi
   const active=await setup(t,{approved:[sha(pages[1]!) ]});const y=active.current(),baseline=await active.publish();
   assert.equal((await y.req(active.intents+'/capture',{requestId:uuid(),...await active.source(baseline),target:{kind:'semantic',semanticId:'buy'}})).status,403);
 });
+
+
+async function verifiedBoxFixture(t:TestContext){
+  const h=await setup(t,{boxPreview:true});const x=h.current(),baseline=await h.publish();
+  const {capture}=await h.capture(baseline);const corrected=await h.correct(capture.captureId,'Set width to 160px');
+  assert.equal(corrected.result.status,201);const requirement=corrected.result.data.proposal.requirement;
+  await h.approve(requirement);const fixed=await h.publish(),verified=await h.verify(requirement.id,fixed);
+  assert.equal(verified.verification.report.status,'passed');
+  const selectors={...await h.source(fixed),verificationId:verified.verification.verificationId};
+  const preview=h.prefix+'/sponsors/artifacts/preview';
+  const candidate=await x.req(preview+'/prepare',selectors);assert.equal(candidate.status,200,JSON.stringify(candidate.data));
+  return {h,x,selectors,preview,fixed,descriptor:candidate.data.candidate};
+}
+async function archiveProof(t:TestContext,create=verifiedBoxFixture){
+  const {h,x,selectors,preview,fixed,descriptor:d}=await create(t);
+  assert.equal(d.artifact.kind,'managed-preview-html');assert.equal(d.artifact.sha256,sha(pages[1]!));assert.notEqual(d.artifact.sha256,fixed.pin.sha256);
+  assert.equal(d.source.manifestSha256,fixed.pin.sha256);assert.notEqual(d.source.browserBundleSha256,d.artifact.sha256);
+  assert(!JSON.stringify(d).includes(pages[1]!));assert.equal(h.boxWire.length,0);
+  assert.equal((await x.req(preview+'/prepare',selectors,viewerToken)).status,403);
+  assert.equal((await x.req(preview+'/prepare',{...selectors,path:'/etc/passwd'})).status,400);
+  assert.equal((await x.req(h.prefix+'/sponsors/artifacts/approve',{surfaceId:'workspace-preview',expectedSurfaceRevision:fixed.pin.revision,filename:'preview.html',mimeType:'text/html',bytesBase64:Buffer.from(pages[1]!).toString('base64')})).status,409);
+  assert.equal((await x.req(preview+'/approve',{...selectors,sourceFingerprint:d.sourceFingerprint,confirm:false})).status,403);
+  assert.equal((await x.req(preview+'/approve',{...selectors,sourceFingerprint:'0'.repeat(64),confirm:true})).status,409);
+  const body={...selectors,sourceFingerprint:d.sourceFingerprint,confirm:true};
+  const approved=await x.req(preview+'/approve',body);assert.equal(approved.status,201,JSON.stringify(approved.data));
+  assert.deepEqual((await x.req(preview+'/approve',body)).data,approved.data);
+  const a=approved.data.artifact,grant={artifactId:a.artifactId,expectedRevision:a.revision,approvalId:a.approvalId};
+  assert.equal((await x.req(preview+'/archive',{...grant,requestId:uuid(),bytesBase64:'AAAA'})).status,400);
+  assert.equal((await x.req(preview+'/archive',{...grant,requestId:uuid(),approvalId:uuid()})).status,403);
+  assert.notEqual((await x.req(h.prefix+'/sponsors/artifacts/archive',{artifactId:a.artifactId,expectedRevision:a.revision,requestId:uuid(),bytesBase64:Buffer.from(pages[1]!).toString('base64')})).status,200);
+  assert.equal(h.boxWire.length,0);
+  const archiveRequest={...grant,requestId:uuid()},archived=await x.req(preview+'/archive',archiveRequest);
+  assert.equal(archived.status,200,JSON.stringify(archived.data));assert.equal(archived.data.evidence.mode,'fixture');assert.equal(archived.data.evidence.refs[0].sha256,d.artifact.sha256);
+  assert.equal(h.boxWire.filter(p=>p.startsWith('/upload/')).length,1);
+  assert.equal((await x.req(h.prefix+'/sponsors/operations/'+archiveRequest.requestId)).data.operation.status,'complete');
+  assert.equal((await x.req(preview+'/archive',{...grant,requestId:uuid()})).status,409);
+  const reopened=await h.restart(),download=await reopened.req(preview+'/retrieve',{...grant,requestId:uuid()});
+  assert.equal(download.status,200,JSON.stringify(download.data));assert.equal(download.data.bytesBase64,Buffer.from(pages[1]!).toString('base64'));
+  assert.equal(download.data.evidence.metrics.digestVerified,true);
+  assert.equal((await reopened.req(preview+'/retrieve',{...grant,requestId:uuid()},viewerToken)).status,403);
+  const events=(await reopened.req(h.prefix+'/events?after=0')).data.events;
+  assert(!JSON.stringify(events).includes(pages[1]!));assert(!JSON.stringify(events).includes(a.approvalId));
+  // Revocation after provider output begins must prevent delivery and retain
+  // the already admitted operation, not pretend the remote action did not occur.
+  h.boxControl.beforeDownload=async()=>{assert.equal((await reopened.req(preview+'/revoke',grant)).status,200);};
+  const requestId=uuid(),revoked=await reopened.req(preview+'/retrieve',{...grant,requestId});
+  assert.notEqual(revoked.status,200);assert(!('bytesBase64' in revoked.data));
+  assert.equal((await reopened.req(h.prefix+'/sponsors/operations/'+requestId)).data.operation.status,'uncertain');
+  h.boxControl.beforeDownload=undefined;
+  const n=h.boxWire.length;assert.notEqual((await reopened.req(preview+'/retrieve',{...grant,requestId:uuid()})).status,200);assert.equal(h.boxWire.length,n);
+}
+test('real current verified managed preview archives exact HTML through separate owner-approved fixture source and survives restart',async(t)=>archiveProof(t));
+async function uncertainProof(t:TestContext,create=verifiedBoxFixture){
+  const {h,x,selectors,preview,descriptor:d}=await create(t);
+  const approved=await x.req(preview+'/approve',{...selectors,sourceFingerprint:d.sourceFingerprint,confirm:true});
+  assert.equal(approved.status,201);const a=approved.data.artifact,grant={artifactId:a.artifactId,expectedRevision:a.revision,approvalId:a.approvalId};
+  h.boxControl.failUpload=true;const requestId=uuid(),failed=await x.req(preview+'/archive',{...grant,requestId});
+  assert.equal(failed.status,502,JSON.stringify(failed.data));assert(!JSON.stringify(failed.data).includes('PRIVATE_BOX_FIXTURE_UNCERTAIN'));
+  assert.equal((await x.req(h.prefix+'/sponsors/operations/'+requestId)).data.operation.status,'uncertain');
+  const reopened=await h.restart();h.boxControl.failUpload=false;
+  assert.equal((await reopened.req(preview+'/archive',{...grant,requestId:uuid()})).status,409);
+  assert.equal(h.boxWire.filter(p=>p.startsWith('/upload/')).length,1);
+  await h.resume();await h.publish();const n=h.boxWire.length;
+  assert.equal((await reopened.req(preview+'/prepare',selectors)).status,409);
+  assert.equal((await reopened.req(preview+'/archive',{...grant,requestId:uuid()})).status,409);
+  assert.equal(h.boxWire.length,n);
+}
+
+test('real fixture preview uncertain upload keeps durable fence and changed current source denies every new provider admission',async(t)=>uncertainProof(t));
+
+// A lower-bound durable Core contract test. The publication uses the actual
+// managed fixture worker and PinnedBundle, but observations are supplied
+// directly to trusted store APIs by this test and replayed by a synthetic
+// driver. This does NOT prove browser measurement or qualify a live source.
+// The separate real Chromium cases above remain required.
+async function syntheticVerifiedBoxFixture(t:TestContext){
+  const h=await setup(t,{boxPreview:true}),x=h.current(),baseline=await h.publish();
+  const store=x.store,projectId=h.project.id;
+  function source(pub:{pin:{revision:number;sha256:string}}):IntentEvidenceSource{
+    const p=store.getProject(projectId),retained=store.currentIntentPreview(projectId,ownerId,pub.pin.revision,pub.pin.sha256);
+    const bundle=new PinnedBundle('/preview.html',[{path:'/preview.html',bytes:retained.htmlBytes}]);
+    const artifact=bundle.artifact('managed-browser-'+sha(JSON.stringify([projectId,'workspace-preview'])),pub.pin.revision);
+    return {project:p,pin:retained.published.pin,staticArtifact:retained.published.artifact,htmlSha256:sha(retained.htmlBytes),lineage:retained.lineage,
+      publicationEventId:retained.eventId,candidate:{projectId,projectRevision:p.revision,surfaceId:'workspace-preview',initialRevision:pub.pin.revision,artifact}};
+  }
+  const syntheticSurface=(s:IntentEvidenceSource,width:number):Surface=>({id:'workspace-preview',projectId,kind:'preview',title:'Explicit synthetic store test observation',revision:s.pin.revision,artifact:s.candidate.artifact,
+    state:{objects:{cta:{width,text:'Buy'},tray:{width:200}}},actions:[]});
+  const original=source(baseline),surface=syntheticSurface(original,130),objects={cta:{width:130,text:'Buy'},tray:{width:200}};
+  const captureId=uuid(),setupId='synthetic-offline-store-proof',selection={projectId,surfaceId:surface.id,surfaceRevision:surface.revision,objectId:'cta',properties:objects.cta};
+  const capture=store.commitIntentCapture(projectId,ownerId,{captureId,ownerId,requestId:uuid(),requestFingerprint:sha('synthetic-capture'),bindingDigest:sha('synthetic-setup'),setupBaseId:setupId,setupId,viewport:{width:768,height:480},source:original,surface,selection,
+    observationPayload:{objectId:'cta',projectRevision:original.project.revision,surfaceId:surface.id,surfaceRevision:surface.revision,artifact:surface.artifact,objects,setupId,initialRevision:original.candidate.initialRevision,status:'completed',steps:[]},anchors:[],protected:[{objectId:'tray',property:'width'}]});
+  const correction=store.correctIntent(projectId,ownerId,capture.captureId,uuid(),sha('synthetic-correction'),'Set width to 160px',compileIntent);
+  assert.equal(correction.result.status,'proposed');assert(correction.proposal);
+  const requirementId=correction.proposal.requirement.id,approval=store.approveIntent(projectId,ownerId,requirementId,uuid(),String(correction.proposal.requirement.spec.planHash));
+  const fixed=await h.publish(),next=source(fixed),measured=syntheticSurface(next,160);
+  const report=await verifyRequirement(approval.requirement,next.candidate,{reset(id,pin){assert.equal(id,setupId);assert.deepEqual(pin,next.candidate);},observe:()=>measured});
+  assert.equal(report.status,'passed',JSON.stringify(report));
+  const verification=store.commitIntentVerification(projectId,ownerId,{verificationId:uuid(),ownerId,requestId:uuid(),requestFingerprint:sha('synthetic-verify'),requirementId,approvalEventId:approval.event.id,captureId,source:next,report});
+  const selectors={...await h.source(fixed),verificationId:verification.verificationId},preview=h.prefix+'/sponsors/artifacts/preview';
+  const candidate=await x.req(preview+'/prepare',selectors);assert.equal(candidate.status,200,JSON.stringify(candidate.data));
+  return {h,x,selectors,preview,fixed,descriptor:candidate.data.candidate};
+}
+test('synthetic canonical store preview archive and delegated-free exact owner recovery lower bound (not Chromium)',async(t)=>archiveProof(t,syntheticVerifiedBoxFixture));
+test('synthetic canonical store preview uncertain replay and stale source lower bound (not Chromium)',async(t)=>uncertainProof(t,syntheticVerifiedBoxFixture));

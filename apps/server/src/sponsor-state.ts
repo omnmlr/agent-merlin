@@ -4,6 +4,7 @@ import type { CoreStore } from './store.ts';
 import type { ArtifactPin, CanonicalArtifact, CanonicalMemory, CanonicalReply, CanonicalUtterance, MemoryKind, ProjectScope, SpeechConsent, SponsorEvidence, SponsorLimit, SponsorRecords, SponsorUsage, WorkflowAdmission } from '@merlin/integrations';
 import { fail } from './errors.ts';
 import { eventPayload, fingerprint, id, jsonObject } from './validation.ts';
+import { currentSponsorPreview,type PreviewArchiveInput,type SponsorPreviewFixtureConfig,type SponsorPreviewAdmission } from './sponsor-preview-source.ts';
 
 type Row=Record<string,unknown>;
 type Provider='box'|'pinecone'|'deepgram';
@@ -37,6 +38,16 @@ export function initSponsorSchema(db:DatabaseSync):void{
       PRIMARY KEY(project_id,tenant_id,artifact_id,revision)
     );
     CREATE TABLE IF NOT EXISTS sponsor_pins (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+      artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(project_id,tenant_id,artifact_id,revision)
+    );
+    CREATE TABLE IF NOT EXISTS sponsor_preview_artifacts (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+      artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, source_fingerprint TEXT NOT NULL, selectors TEXT NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY(project_id,tenant_id,artifact_id,revision), UNIQUE(project_id,tenant_id,source_fingerprint)
+    );
+    CREATE TABLE IF NOT EXISTS sponsor_preview_pins (
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL,
       artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(project_id,tenant_id,artifact_id,revision)
@@ -78,7 +89,7 @@ export class SponsorState {
   private scope(b:SponsorBinding,from:ProjectScope):void{this.assertBinding(b);if(!sameScope(b,from))fail(404,'project_not_found','Project not found');}
   private params(b:SponsorBinding):[string,string,string]{return [b.projectId,b.tenantId,b.ownerId];}
 
-  claim(b:SponsorBinding,admission:Readonly<WorkflowAdmission>,mode:'fixture'|'live'):boolean{
+  claim(b:SponsorBinding,admission:Readonly<WorkflowAdmission>,mode:'fixture'|'live',preview?:SponsorPreviewAdmission):boolean{
     this.scope(b,admission);if(admission.actorId!==b.ownerId)fail(403,'forbidden','Owner authorization required');
     id(admission.requestId,'request');verifiedHash(admission.fingerprint);
     // Package fences the artifact and capture revisions. The host additionally
@@ -88,18 +99,37 @@ export class SponsorState {
     if(fence!==null)verifiedHash(fence);
     return this.transaction(()=>{
       this.assertBinding(b);
+      if(preview){
+        const a=this.approvedPreview(b,preview).artifact,op=admission.operation;
+        if(mode!=='fixture'||admission.provider!=='box'||(op!=='archive-artifact'&&op!=='retrieve-artifact')||
+          admission.fingerprint!==sha(JSON.stringify([op,op==='archive-artifact'?[a.artifactId,a.revision,a.sha256]:[a.artifactId,a.revision]]))||
+          (op==='archive-artifact'?fence!==sha(JSON.stringify([op,[a.artifactId],a.revision])):fence!==null))
+          fail(409,'sponsor_stale_source','Admission differs from the exact approved preview');
+      }
       const r=this.db.prepare(`INSERT OR IGNORE INTO sponsor_admissions(project_id,tenant_id,owner_id,request_id,provider,operation,fingerprint,resource_fence,mode,status)
         VALUES(?,?,?,?,?,?,?,?,?,'pending')`).run(...this.params(b),admission.requestId,admission.provider,admission.operation,admission.fingerprint,fence,mode);
       return Number(r.changes)===1;
     });
   }
-  complete(b:SponsorBinding,requestId:string,e: SponsorEvidence):void{
+  complete(b:SponsorBinding,requestId:string,e: SponsorEvidence,preview?:SponsorPreviewAdmission):void{
     this.scope(b,e);
     this.transaction(()=>{
       this.assertBinding(b);
       const row=this.db.prepare('SELECT * FROM sponsor_admissions WHERE project_id=? AND tenant_id=? AND owner_id=? AND request_id=?').get(...this.params(b),requestId) as Row|undefined;
       if(!row||row.status!=='pending'||e.schema!==1||e.actorId!==b.ownerId||e.requestId!==requestId||e.operation!==row.operation||e.provider!==row.provider||e.mode!==row.mode||
         e.result!==(row.mode==='fixture'?'synthetic-fixture':'provider-response-validated'))fail(409,'sponsor_outcome_uncertain','Sponsor evidence does not match durable admission');
+      if(preview){
+        const a=this.approvedPreview(b,preview).artifact,ref=e.refs[0];
+        const pinned=this.db.prepare('SELECT data FROM sponsor_preview_pins WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?')
+          .get(...this.params(b),a.artifactId,a.revision) as Row|undefined;
+        const pin=pinned?parse<ArtifactPin>(pinned):null;
+        if(e.mode!=='fixture'||e.provider!=='box'||(e.operation!=='archive-artifact'&&e.operation!=='retrieve-artifact')||
+          e.refs.length!==1||!ref||ref.id!==a.artifactId||ref.revision!==a.revision||ref.approvalId!==a.approvalId||ref.sha256!==a.sha256||
+          !pin||!sameScope(b,pin)||pin.artifactId!==a.artifactId||pin.revision!==a.revision||pin.approvalId!==a.approvalId||pin.sha256!==a.sha256||pin.size!==a.size||
+          !sameScope(b,pin.privateBox)||pin.privateBox.id!==a.artifactId||pin.privateBox.kind!==a.kind||pin.privateBox.revision!==a.revision||pin.privateBox.sha256!==a.sha256||pin.privateBox.size!==a.size||
+          e.metrics.pinId!==pin.pinId||e.metrics.bytes!==a.size||(e.operation==='archive-artifact'?e.metrics.metadataVerified!==true:e.metrics.digestVerified!==true))
+          fail(409,'sponsor_stale_source','Receipt and immutable pin no longer match the exact approved preview');
+      }
       // A readback receipt is independent of any write admission. Recheck
       // the current owner grant in the same transaction that seals its evidence.
       if(e.operation==='readback-approved-memory'){
@@ -133,9 +163,10 @@ export class SponsorState {
     const row=this.db.prepare('SELECT data FROM sponsor_usage WHERE project_id=? AND tenant_id=? AND owner_id=? AND provider=?').get(...this.params(b),provider) as Row|undefined;
     return row?parse<SponsorUsage>(row):ZERO();
   }
-  reserve(b:SponsorBinding,provider:Provider,usage:SponsorUsage,limits:SponsorLimit):void{
+  reserve(b:SponsorBinding,provider:Provider,usage:SponsorUsage,limits:SponsorLimit,preview?:SponsorPreviewAdmission):void{
     this.transaction(()=>{
       this.assertBinding(b);
+      if(preview){if(provider!=='box')fail(403,'sponsor_preview_unavailable','Only exact fixture Box preview operations are allowed');this.approvedPreview(b,preview);}
       const next=this.usage(b,provider);
       keys.forEach((key,i)=>{
         const n=usage[key]+next[key];if(!Number.isSafeInteger(usage[key])||usage[key]<0||!Number.isSafeInteger(n)||n>limits[limitKeys[i]!])
@@ -193,6 +224,82 @@ export class SponsorState {
       const r=this.db.prepare('INSERT OR IGNORE INTO sponsor_pins(project_id,tenant_id,owner_id,artifact_id,revision,data) VALUES(?,?,?,?,?,?)').run(...this.params(b),pin.artifactId,pin.revision,JSON.stringify(pin));
       return Number(r.changes)===1;
     });
+  }
+
+  /** A distinct private source-kind. Ordinary surface artifact approvals and
+   * their exact hash check above are unchanged; these records are reachable
+   * only from the explicitly enabled fixture preview workflow. */
+  preparePreview(b:SponsorBinding,config:Readonly<SponsorPreviewFixtureConfig>,selectors:PreviewArchiveInput,maxBytes:number){
+    this.assertBinding(b);return currentSponsorPreview(this.core,b,config,selectors,maxBytes).descriptor;
+  }
+  approvePreview(b:SponsorBinding,config:Readonly<SponsorPreviewFixtureConfig>,selectors:PreviewArchiveInput,sourceFingerprint:string,maxBytes:number):CanonicalArtifact{
+    return this.transaction(()=>{
+      const descriptor=this.preparePreview(b,config,selectors,maxBytes);
+      if(descriptor.sourceFingerprint!==verifiedHash(sourceFingerprint))fail(409,'sponsor_stale_source','Approve the exact current verified preview descriptor');
+      const a=descriptor.artifact,candidate:CanonicalArtifact={...a,approvalId:randomUUID(),status:'approved'};
+      const old=this.db.prepare('SELECT * FROM sponsor_preview_artifacts WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?')
+        .get(...this.params(b),a.artifactId,a.revision) as Row|undefined;
+      if(old){
+        const prior=parse<CanonicalArtifact>(old);
+        if(prior.status!=='approved'||old.source_fingerprint!==descriptor.sourceFingerprint||
+          fingerprint(jsonObject({...prior,approvalId:candidate.approvalId}))!==fingerprint(jsonObject(candidate)))
+          fail(409,'sponsor_conflict','Preview approval revision already bound');
+        return prior;
+      }
+      this.db.prepare('INSERT INTO sponsor_preview_artifacts(project_id,tenant_id,owner_id,artifact_id,revision,source_fingerprint,selectors,data) VALUES(?,?,?,?,?,?,?,?)')
+        .run(...this.params(b),a.artifactId,a.revision,descriptor.sourceFingerprint,JSON.stringify(selectors),JSON.stringify(candidate));
+      return candidate;
+    });
+  }
+  private previewRow(b:SponsorBinding,admission:SponsorPreviewAdmission):Row{
+    this.assertBinding(b);
+    if(this.core.projectScope(b.projectId)!==null)fail(403,'sponsor_preview_unavailable','Preview archive is local fixture only');
+    const row=this.db.prepare('SELECT * FROM sponsor_preview_artifacts WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?')
+      .get(...this.params(b),admission.artifactId,admission.revision) as Row|undefined;
+    if(!row)fail(404,'sponsor_source_not_found','Preview approval not found');
+    return row;
+  }
+  approvedPreview(b:SponsorBinding,admission:SponsorPreviewAdmission):{artifact:CanonicalArtifact;bytes:Buffer}{
+    const row=this.previewRow(b,admission),a=parse<CanonicalArtifact>(row);
+    if(!sameScope(b,a)||a.artifactId!==admission.artifactId||a.revision!==admission.revision||a.approvalId!==admission.approvalId||a.status!=='approved')
+      fail(403,'sponsor_approval_required','Exact current preview grant required');
+    const fresh=currentSponsorPreview(this.core,b,admission.config,parse<PreviewArchiveInput>(row,'selectors'),admission.maxBytes);
+    if(fresh.descriptor.sourceFingerprint!==row.source_fingerprint||fingerprint(jsonObject({...fresh.descriptor.artifact,approvalId:a.approvalId,status:'approved'}))!==fingerprint(jsonObject(a)))
+      fail(409,'sponsor_stale_source','Verified preview or evidence changed');
+    return {artifact:a,bytes:fresh.bytes};
+  }
+  revokePreview(b:SponsorBinding,admission:SponsorPreviewAdmission):void{
+    this.transaction(()=>{
+      const row=this.previewRow(b,admission),a=parse<CanonicalArtifact>(row);
+      if(!sameScope(b,a)||a.artifactId!==admission.artifactId||a.revision!==admission.revision||a.approvalId!==admission.approvalId)
+        fail(403,'sponsor_approval_required','Exact preview grant required');
+      this.db.prepare('UPDATE sponsor_preview_artifacts SET data=? WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?')
+        .run(JSON.stringify({...a,status:'revoked'}),...this.params(b),admission.artifactId,admission.revision);
+    });
+  }
+  previewRecords(b:SponsorBinding,admission:SponsorPreviewAdmission):SponsorRecords{
+    this.assertBinding(b);
+    const exact=(scope:Readonly<ProjectScope>,artifactId:string,revision:number)=>{this.scope(b,scope);return artifactId===admission.artifactId&&revision===admission.revision;};
+    return {
+      artifact:(scope,id,revision)=>exact(scope,id,revision)?this.approvedPreview(b,admission).artifact:null,
+      artifactPin:(scope,id,revision)=>{
+        if(!exact(scope,id,revision))return null;
+        this.approvedPreview(b,admission);
+        const row=this.db.prepare('SELECT data FROM sponsor_preview_pins WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?')
+          .get(...this.params(b),id,revision) as Row|undefined;
+        return row?parse<ArtifactPin>(row):null;
+      },
+      insertArtifactPin:pin=>this.transaction(()=>{
+        const a=this.approvedPreview(b,admission).artifact;
+        if(!exact(pin,pin.artifactId,pin.revision)||pin.approvalId!==a.approvalId||pin.sha256!==a.sha256||pin.size!==a.size||
+          !sameScope(b,pin.privateBox)||pin.privateBox.id!==a.artifactId||pin.privateBox.kind!==a.kind||pin.privateBox.revision!==a.revision||
+          pin.privateBox.sha256!==a.sha256||pin.privateBox.size!==a.size)return false;
+        const result=this.db.prepare('INSERT OR IGNORE INTO sponsor_preview_pins(project_id,tenant_id,owner_id,artifact_id,revision,data) VALUES(?,?,?,?,?,?)')
+          .run(...this.params(b),pin.artifactId,pin.revision,JSON.stringify(pin));
+        return Number(result.changes)===1;
+      }),
+      memory:()=>null,utterance:()=>null,reply:()=>null,consent:()=>null
+    };
   }
 
   /** The Core's canonical requirement approval is a distinct immutable event,
