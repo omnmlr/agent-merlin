@@ -44,7 +44,9 @@
     "test:browser:landing": "npm run test:browser -w @merlin/landing",
     "test:browser:site": "npm run test:site -w @merlin/landing",
     "test:browser:landing-power": "npm run test:power -w @merlin/landing",
-    "test:browser:reply-ui": "npm run test:browser:reply-ui -w @merlin/web"
+    "test:browser:reply-ui": "npm run test:browser:reply-ui -w @merlin/web",
+    "build:staging": "npm run build:staging -w @merlin/web",
+    "test:browser:staging": "npm run test:browser:staging -w @merlin/web"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

@@ -308,3 +308,16 @@ jobs:
           export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:reply-ui
+
+      - name: Private WorkOS staging web and synthetic HTTPS auth lifecycle
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          if ! command -v certutil >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libnss3-tools
+          fi
+          command -v openssl
+          npm run test:browser:staging
