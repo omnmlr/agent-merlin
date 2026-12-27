@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import { parseEvent as sharedEvent, parseSelection as sharedSelection, parseRequirement as sharedRequirement, validateActionRequest as sharedAction, validateUncompiledFeedbackEvidence, nextRevision } from '@merlin/protocol';
 import { DatabaseSync } from 'node:sqlite';
 import { fail } from './errors.ts';
@@ -7,6 +7,10 @@ import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOpera
 import type { AgentEvent } from '@agent-merlin/agent-adapters';
 import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
 import { initSponsorSchema,SponsorState } from './sponsor-state.ts';
+import { MANAGED_PREVIEW_SURFACE_ID,MANAGED_PREVIEW_ENTRYPOINT,MANAGED_PREVIEW_HTML_MAX_BYTES } from './preview-contract.ts';
+import type { ManagedPreviewLineage,ManagedPreviewReceipt,StoredManagedPreview } from './preview-contract.ts';
+import { PREVIEW_LIMITS } from '@merlin/workspace-preview';
+import type { PreviewPin,PublishedPreview } from '@merlin/workspace-preview';
 import { providerInstruction, verifyCanonicalSelection } from './managed-lineage.ts';
 import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
 import type { ApprovalPreview } from '@agent-merlin/agent-adapters';
@@ -47,7 +51,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>5){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>6){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -121,7 +125,22 @@ export class CoreStore {
       const columns=this.db.prepare('PRAGMA table_info(projects)').all() as Row[];
       if(!columns.some(column=>column.name==='auth_scope'))this.db.exec('ALTER TABLE projects ADD COLUMN auth_scope TEXT;');
       initSponsorSchema(this.db);
-      this.db.exec('PRAGMA user_version = 5; COMMIT;');
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS managed_preview_candidates (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, owner_id TEXT NOT NULL,
+          session_id TEXT NOT NULL, turn_id TEXT NOT NULL, lineage TEXT NOT NULL, html_sha256 TEXT NOT NULL, html_size INTEGER NOT NULL,
+          PRIMARY KEY(project_id,session_id,turn_id)
+        );
+        CREATE TABLE IF NOT EXISTS managed_preview_pins (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+          sha256 TEXT NOT NULL, owner_id TEXT NOT NULL, session_id TEXT NOT NULL,
+          turn_id TEXT NOT NULL, request_id TEXT NOT NULL, expected_revision INTEGER,
+          lineage TEXT NOT NULL, published TEXT NOT NULL, surface TEXT NOT NULL,
+          html_bytes BLOB NOT NULL, event_id TEXT NOT NULL REFERENCES events(id),
+          PRIMARY KEY(project_id,revision), UNIQUE(project_id,session_id,turn_id), UNIQUE(project_id,request_id)
+        );
+        PRAGMA user_version = 6; COMMIT;
+      `);
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
     this.sponsorState=new SponsorState(this.db,this);
   }
@@ -563,6 +582,166 @@ export class CoreStore {
       if(Number(r.changes)!==1)fail(409,'operation_uncertain','Operation receipt is no longer pending');
     });
   }
+  /** Trusted publication evidence: the exact current, completed fixture turn,
+   * durably admitted by Core, observed writing the sole expected preview file.
+   * Generic/public lookalike events have no adapter-journal authority. */
+  private observedPreviewLineage(projectId:string,ownerId:string,sid:string,turnId:string):{lineage:ManagedPreviewLineage;submissionId:string;start:Event} {
+    this.requireRole(projectId,ownerId,['owner']);
+    const record=this.getManagedAgent(projectId,sid),a=record.snapshot;
+    if(record.ownerId!==ownerId||a.mode!=='fixture'||a.phase!=='completed'||a.activeTurnId!==null||a.lastTurnId!==turnId||a.queue.length!==0)
+      fail(409,'preview_turn_not_completed','Only the current completed, quiescent synthetic turn can publish a preview');
+    const starts=this.canonicalManagedEvents(projectId,sid,a.threadId,'agent.turn.accepted','turnId',turnId);
+    const terminals=this.canonicalManagedEvents(projectId,sid,a.threadId,'agent.turn.completed','turnId',turnId);
+    const start=starts[0],completed=terminals[0];
+    if(starts.length!==1||terminals.length!==1||!start||!completed||start.source!=='system'||completed.source!=='agent'||start.seq>=completed.seq||typeof start.payload.submissionId!=='string')
+      fail(409,'preview_lineage_unverified','Exact admitted/completed turn evidence is missing or ambiguous');
+    const submissionId=start.payload.submissionId;
+    const uniqueStarts=this.canonicalManagedEvents(projectId,sid,a.threadId,'agent.turn.accepted','submissionId',submissionId);
+    if(uniqueStarts.length!==1||uniqueStarts[0]!.id!==start.id)fail(409,'preview_lineage_unverified','Duplicate turn admission');
+    for(const kind of ['agent.turn.interrupted','agent.turn.failed','agent.turn.cancelRequested','agent.turn.cancelAcknowledged','agent.turn.cancelUncertain','agent.submission.uncertain'])
+      if(this.canonicalManagedEvents(projectId,sid,a.threadId,kind,'turnId',turnId).length)
+        fail(409,'preview_lineage_unverified','Cancelled or uncertain turn cannot publish');
+    if(this.canonicalManagedEvents(projectId,sid,a.threadId,'agent.submission.uncertain','submissionId',submissionId).length||
+      this.canonicalManagedEvents(projectId,sid,a.threadId,'agent.submission.queueCancelled','submissionId',submissionId).length)
+        fail(409,'preview_lineage_unverified','Cancelled or uncertain submission cannot publish');
+    const outputs=this.db.prepare(`SELECT e.* FROM managed_adapter_events m JOIN events e ON m.event_id=e.id
+      WHERE m.project_id=? AND m.session_id=? AND e.project_id=m.project_id AND e.source='agent' AND e.type='agent.item.completed'
+      AND json_extract(e.payload,'$.threadId')=? AND json_extract(e.payload,'$.turnId')=? AND json_extract(e.payload,'$.itemType')='fileChange'
+      AND e.seq>? AND e.seq<? AND EXISTS(SELECT 1 FROM json_each(e.payload,'$.files') f
+        WHERE json_extract(f.value,'$.path')=? AND json_extract(f.value,'$.kind') IN ('add','modify','update'))
+      LIMIT 2`).all(projectId,sid,a.threadId,turnId,start.seq,completed.seq,MANAGED_PREVIEW_ENTRYPOINT) as Row[];
+    if(outputs.length!==1)fail(409,'preview_output_unverified','The completed turn did not unambiguously report the expected preview output');
+    return {lineage:{provider:'codex',mode:'fixture',workerId:a.workerId,sessionId:sid,threadId:a.threadId,turnId,
+      acceptedEventId:start.id,completedEventId:completed.id,fileEventId:String(outputs[0]!.id)},submissionId,start};
+  }
+  managedPreviewEvidence(projectId:string,ownerId:string,sid:string,turnId:string):ManagedPreviewLineage{
+    const {lineage,submissionId,start}=this.observedPreviewLineage(projectId,ownerId,sid,turnId);
+    const unresolved=this.db.prepare(`SELECT 1 FROM managed_instruction_events i JOIN managed_operations o
+      ON i.project_id=o.project_id AND i.request_id=o.id WHERE i.project_id=? AND i.session_id=? AND i.thread_id=?
+      AND i.operation='steer' AND i.expected_turn_id=? AND o.status<>'complete' LIMIT 1`).get(projectId,sid,lineage.threadId,turnId);
+    if(unresolved)fail(409,'preview_lineage_unverified','Current turn has unresolved direction');
+    const admitted=this.db.prepare(`SELECT i.*,o.status AS operation_status,o.response AS operation_response FROM managed_instruction_events i
+      JOIN managed_operations o ON i.project_id=o.project_id AND i.request_id=o.id WHERE i.project_id=? AND i.session_id=?
+      AND i.thread_id=? AND i.actor_id=? AND i.submission_id=?`).get(projectId,sid,lineage.threadId,ownerId,submissionId) as Row|undefined;
+    if(!admitted||admitted.operation_status!=='complete'||!admitted.admission_event_id||!['submit','queue'].includes(String(admitted.operation)))
+      fail(409,'preview_lineage_unverified','No durable owner admission for this exact turn');
+    const receipt=decoded<ManagedOperationResponse>(admitted,'operation_response'),result=receipt.body.result;
+    if(receipt.httpStatus!==200||!result||typeof result!=='object'||Array.isArray(result)||result.submissionId!==submissionId)
+      fail(409,'preview_lineage_unverified','Owner admission receipt is not confirmed');
+    if(admitted.operation==='submit'){
+      if(admitted.receipt_turn_id!==turnId||admitted.admission_event_id!==start.id||result.turnId!==turnId||result.disposition!=='started')
+        fail(409,'preview_lineage_unverified','Submission does not bind this turn');
+    }else{
+      const queued=this.canonicalManagedEvents(projectId,sid,lineage.threadId,'agent.submission.queued','submissionId',submissionId);
+      if(queued.length!==1||queued[0]!.id!==admitted.admission_event_id||queued[0]!.seq>=start.seq||admitted.receipt_turn_id!==null||result.turnId!==null||result.disposition!=='queued')
+        fail(409,'preview_lineage_unverified','Queue does not bind the accepted turn');
+    }
+    return lineage;
+  }
+  /** Capture only a digest at the confirmed terminal event, while the actual
+   * fixture output is quiescent in the adapter serializer. Do not recreate
+   * a missing candidate later by guessing what a workspace file contained. */
+  recordManagedPreviewCandidate(projectId:string,ownerId:string,sid:string,turnId:string,completedEventId:string,bytes:Buffer):void {
+    if(bytes.length<1||bytes.length>MANAGED_PREVIEW_HTML_MAX_BYTES)fail(409,'preview_output_unsafe','Preview candidate exceeds limits');
+    this.write(()=>{
+      const {lineage}=this.observedPreviewLineage(projectId,ownerId,sid,turnId);
+      if(lineage.completedEventId!==completedEventId)fail(409,'preview_lineage_unverified','Completion event does not match candidate');
+      const digest=createHash('sha256').update(bytes).digest('hex');
+      // Immutable first capture: duplicates must not overwrite the observed
+      // terminal bytes even if the physical workspace later changes.
+      this.db.prepare(`INSERT OR IGNORE INTO managed_preview_candidates(project_id,owner_id,session_id,turn_id,lineage,html_sha256,html_size)
+        VALUES(?,?,?,?,?,?,?)`).run(projectId,ownerId,sid,turnId,JSON.stringify(lineage),digest,bytes.length);
+    });
+  }
+  assertManagedPreviewCandidate(projectId:string,ownerId:string,lineage:ManagedPreviewLineage,bytes:Buffer):void{
+    const row=this.db.prepare('SELECT * FROM managed_preview_candidates WHERE project_id=? AND owner_id=? AND session_id=? AND turn_id=?')
+      .get(projectId,ownerId,lineage.sessionId,lineage.turnId) as Row|undefined;
+    if(!row||fingerprint(jsonObject(decoded<ManagedPreviewLineage>(row,'lineage')))!==fingerprint(jsonObject(lineage)))
+      fail(409,'preview_output_unverified','No exact preview bytes were captured at confirmed turn completion');
+    if(row.html_size!==bytes.length||row.html_sha256!==createHash('sha256').update(bytes).digest('hex'))
+      fail(409,'preview_output_changed','Preview file differs from the bytes captured at confirmed completion');
+  }
+  private previewRow(row:Row):StoredManagedPreview {
+    if(!(row.html_bytes instanceof Uint8Array))fail(500,'preview_storage_invalid','Malformed stored preview bytes');
+    const htmlBytes=Buffer.from(row.html_bytes);
+    if(htmlBytes.length<1||htmlBytes.length>MANAGED_PREVIEW_HTML_MAX_BYTES)fail(500,'preview_storage_invalid','Stored preview bytes exceed limits');
+    const lineage=decoded<ManagedPreviewLineage>(row,'lineage'),published=decoded<PublishedPreview>(row,'published'),surface=decoded<Surface>(row,'surface');
+    const eventId=String(row.event_id),projectId=String(row.project_id),event=this.getEvent(projectId,eventId);
+    if(published.pin.projectId!==projectId||published.pin.revision!==row.revision||published.pin.sha256!==row.sha256||
+      lineage.sessionId!==row.session_id||lineage.turnId!==row.turn_id||!event||event.source!=='system'||
+      !['surface.created','surface.updated'].includes(event.type)||fingerprint(jsonObject(event.payload.surface))!==fingerprint(jsonObject(surface)))
+      fail(500,'preview_storage_invalid','Stored preview pin is inconsistent with its canonical event');
+    // Restore original immutable bytes independently of a historical owner's
+    // current role. Every actual asset request still checks the current role.
+    return {ownerId:String(row.owner_id),requestId:String(row.request_id),expectedRevision:row.expected_revision===null?null:Number(row.expected_revision),
+      lineage,published,surface,htmlBytes,eventId};
+  }
+  /** Internal restoration to checked host-owned staging only. Never exposed as HTTP listing. */
+  listManagedPreviewPins():StoredManagedPreview[]{
+    const bounds=this.db.prepare('SELECT COUNT(*) AS count,COALESCE(MAX(length(html_bytes)),0) AS largest,COALESCE(SUM(length(html_bytes)),0) AS total FROM managed_preview_pins').get() as Row;
+    if(Number(bounds.count)>PREVIEW_LIMITS.pins||Number(bounds.largest)>MANAGED_PREVIEW_HTML_MAX_BYTES||Number(bounds.total)>PREVIEW_LIMITS.totalBytes)
+      fail(503,'preview_storage_invalid','Stored preview exceeds bounded registry capacity');
+    const rows=this.db.prepare('SELECT * FROM managed_preview_pins ORDER BY project_id,revision').all() as Row[];
+    return rows.map(row=>this.previewRow(row));
+  }
+  hasManagedPreviewPin(projectId:string,ownerId:string,pin:PreviewPin):boolean{
+    this.requireRole(projectId,ownerId,['owner']);
+    if(pin.projectId!==projectId)return false;
+    return !!this.db.prepare('SELECT 1 FROM managed_preview_pins WHERE project_id=? AND revision=? AND sha256=? AND owner_id=?').get(projectId,pin.revision,pin.sha256,ownerId);
+  }
+  prepareManagedPreview(input:{projectId:string;ownerId:string;sessionId:string;turnId:string;requestId:string;expectedRevision:number|null}):{revision:number;replay?:ManagedPreviewReceipt}{
+    const {projectId,ownerId,sessionId,turnId,requestId,expectedRevision}=input;
+    this.requireRole(projectId,ownerId,['owner']);
+    const previous=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+    if(previous){
+      if(previous.owner_id!==ownerId||previous.session_id!==sessionId||previous.turn_id!==turnId||previous.expected_revision!==expectedRevision)
+        fail(409,'idempotency_conflict','Preview request ID was previously used with different content');
+      const pinned=this.previewRow(previous),event=this.getEvent(projectId,pinned.eventId);
+      if(!event||!['surface.created','surface.updated'].includes(event.type)||event.source!=='system'||fingerprint(jsonObject(event.payload.surface))!==fingerprint(jsonObject(pinned.surface)))
+        fail(500,'preview_storage_invalid','Stored preview receipt is inconsistent');
+      return {revision:pinned.published.pin.revision,replay:{surface:pinned.surface,event,pin:pinned.published.pin,replayed:true}};
+    }
+    if(this.db.prepare('SELECT 1 FROM managed_preview_pins WHERE project_id=? AND session_id=? AND turn_id=?').get(projectId,sessionId,turnId))
+      fail(409,'preview_turn_already_published','A completed managed turn can be published only once; reuse its exact request ID');
+    const current=this.db.prepare('SELECT data,revision FROM surfaces WHERE project_id=? AND id=?').get(projectId,MANAGED_PREVIEW_SURFACE_ID) as Row|undefined;
+    if(!current&&expectedRevision!==null||current&&current.revision!==expectedRevision)
+      fail(409,'stale_revision','Managed preview surface revision changed');
+    if(current){
+      const surface=decoded<Surface>(current),prior=this.db.prepare('SELECT surface FROM managed_preview_pins WHERE project_id=? AND revision=?').get(projectId,expectedRevision!) as Row|undefined;
+      if(!prior||fingerprint(jsonObject(decoded<Surface>(prior,'surface')))!==fingerprint(jsonObject(surface)))
+        fail(409,'preview_surface_conflict','Workspace preview surface does not match its previous immutable pin');
+    }
+    return {revision:expectedRevision===null?0:protocolBoundary(nextRevision,expectedRevision,'preview revision')};
+  }
+  commitManagedPreview(input:{projectId:string;ownerId:string;sessionId:string;turnId:string;requestId:string;expectedRevision:number|null;
+    lineage:ManagedPreviewLineage;published:PublishedPreview;surface:Surface;htmlBytes:Buffer}):ManagedPreviewReceipt{
+    const {projectId,ownerId,sessionId,turnId,requestId,expectedRevision,lineage,published,htmlBytes}=input;
+    const pin=published.pin,manifest=published.manifest,surface=parseSurface(input.surface,projectId);
+    const htmlSha256=createHash('sha256').update(htmlBytes).digest('hex'),manifestSha256=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+    const file=manifest.files[0],expectedUri='/preview/'+projectId+'/'+pin.revision+'/'+pin.sha256+'/'+MANAGED_PREVIEW_ENTRYPOINT;
+    if(htmlBytes.length<1||htmlBytes.length>MANAGED_PREVIEW_HTML_MAX_BYTES||manifest.version!==1||manifest.entrypoint!==MANAGED_PREVIEW_ENTRYPOINT||manifest.scriptMode!=='disabled'||
+      manifest.files.length!==1||!file||file.path!==MANAGED_PREVIEW_ENTRYPOINT||file.bytes!==htmlBytes.length||file.sha256!==htmlSha256||manifestSha256!==pin.sha256||
+      pin.projectId!==projectId||surface.id!==MANAGED_PREVIEW_SURFACE_ID||surface.kind!=='preview'||surface.revision!==pin.revision||surface.actions.length!==0||
+      !surface.artifact||fingerprint(jsonObject(surface.artifact))!==fingerprint(jsonObject(published.artifact))||published.artifact.uri!==expectedUri||
+      published.artifact.sha256!==pin.sha256||published.artifact.revision!==pin.revision||
+      fingerprint(jsonObject(surface.state.lineage))!==fingerprint(jsonObject({...lineage,htmlSha256})))
+      fail(400,'preview_publication_invalid','Preview snapshot, manifest, bytes and surface do not match exactly');
+    return this.write(events=>{
+      const prepared=this.prepareManagedPreview(input);
+      if(prepared.replay)return prepared.replay;
+      if(prepared.revision!==pin.revision)fail(409,'stale_revision','Preview revision changed');
+      const current=this.managedPreviewEvidence(projectId,ownerId,sessionId,turnId);
+      if(fingerprint(jsonObject(current))!==fingerprint(jsonObject(lineage)))
+        fail(409,'preview_lineage_unverified','Managed turn changed before publication');
+      this.assertManagedPreviewCandidate(projectId,ownerId,lineage,htmlBytes);
+      this.saveSurface(surface,expectedRevision);
+      const event=this.append(projectId,'system',expectedRevision===null?'surface.created':'surface.updated',{surface:jsonObject(surface)},events);
+      this.db.prepare(`INSERT INTO managed_preview_pins(project_id,revision,sha256,owner_id,session_id,turn_id,request_id,expected_revision,lineage,published,surface,html_bytes,event_id)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(projectId,pin.revision,pin.sha256,ownerId,sessionId,turnId,requestId,expectedRevision,JSON.stringify(lineage),JSON.stringify(published),JSON.stringify(surface),htmlBytes,event.id);
+      return {surface,event,pin,replayed:false};
+    });
+  }
+
   /** Resolve approval lineage from a provider-verified approval and the exact
    * durable admission/queued-dispatch journal. Never infer it from active turn,
    * last user message or public user.managed-intent events. */

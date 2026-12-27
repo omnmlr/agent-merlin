@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { FileSessionStore, openManagedCodex } from '@agent-merlin/agent-adapters';
 import type { AgentEvent, ApprovalCommand, ApprovalDecision, ApprovalPreview, CodexAdapter, LiveOpenOptions } from '@agent-merlin/agent-adapters';
 import { openFixtureCodex } from '@agent-merlin/agent-adapters/testing';
@@ -9,6 +9,8 @@ import { CoreError, fail } from './errors.ts';
 import { publicAgentSnapshot } from './managed-events.ts';
 import { CoreStore } from './store.ts';
 import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
+import { readExpectedFixturePreview } from './managed-preview-source.ts';
+import type { ManagedPreviewLineage } from './preview-contract.ts';
 import type { Authenticator, JsonObject, ManagedAgentRecord, ManagedAgentSnapshot, ManagedAgentState, ManagedOperationResponse, Principal } from './types.ts';
 import { asObject, fingerprint, id, jsonObject, onlyKeys, str } from './validation.ts';
 
@@ -75,6 +77,7 @@ export class ManagedAgentManager {
   private readonly config:ManagedAgentsConfig;
   private tail:Promise<unknown>=Promise.resolve();
   private closing=false;
+  private fixturePreviewCapture=false;
   private stateDirectory:string|null=null;
   private privateStore:FileSessionStore|null=null;
   private lockHandle:FileHandle|null=null;
@@ -97,6 +100,11 @@ export class ManagedAgentManager {
     this.core=core;this.config=config;
   }
   mode(){return this.config.mode;}
+  enableFixturePreviewCapture():void{if(this.config.mode!=='fixture')throw new Error('Preview capture is fixture-only');this.fixturePreviewCapture=true;}
+  assertPreviewStagingIsolation(root:string):void{
+    for(const path of [this.config.stateDirectory,...this.config.workers.map(w=>w.workspaceRoot)])
+      if(within(root,resolve(path))||within(resolve(path),root))throw new Error('Preview staging must be separate from worker workspaces and private state');
+  }
   private execute<T>(fn:()=>Promise<T>):Promise<T>{
     if(this.closing)return Promise.reject(new CoreError(503,'managed_agent_shutdown','Managed agents are shutting down'));
     const next=this.tail.then(fn);
@@ -248,7 +256,16 @@ export class ManagedAgentManager {
         }
         const snapshot=publicAgentSnapshot(privateRecord,connectionVerified);
         const record:ManagedAgentRecord={snapshot,ownerId:who.id,bindingHash:binding.bindingHash,workspaceHash:binding.workspaceHash};
-        this.core.ingestManagedAdapterEvent(record,event);
+        const committed=this.core.ingestManagedAdapterEvent(record,event);
+        if(this.fixturePreviewCapture&&snapshot.mode==='fixture'&&event.source==='agent'&&event.type==='agent.turn.completed'&&
+          snapshot.phase==='completed'&&snapshot.lastTurnId===event.payload.turnId&&snapshot.activeTurnId===null&&snapshot.queue.length===0){
+          // Adapter awaits this sink before any next turn. Capture the exact
+          // terminal bytes' digest now, not after a later user click. Preview
+          // is optional: missing/unsafe output disables publication without
+          // pretending the completed managed turn itself failed.
+          try{this.core.recordManagedPreviewCandidate(projectId,who.id,sid,snapshot.lastTurnId!,committed.id,readExpectedFixturePreview(binding.root));}
+          catch{/* no candidate means explicit publication fails closed */}
+        }
         if(event.type==='agent.session.created'||event.type==='agent.session.resumed')seenCreatedOrResumed=true;
         const attached=this.connections.get(sid);if(attached)attached.record=record;
       }catch(error){
@@ -364,6 +381,37 @@ export class ManagedAgentManager {
         const snapshot=this.core.getManagedAgent(projectId,sid);
         return {httpStatus:200,body:jsonObject({operation,result,agent:this.state(snapshot)})};
       },instruction);
+    });
+  }
+  /** Keep capture and canonical publication in the same manager serializer
+   * as control operations. The fixed fixture output is never exposed as an
+   * arbitrary path or used after a canceled, unknown or queued-active turn. */
+  withCompletedFixturePreview<T>(projectId:string,who:Principal,sid:string,expectedTurnId:string,reauthorize:Reauthorize,
+    consume:(input:{bytes:Buffer;lineage:ManagedPreviewLineage;workspaceRoot:string;privateStateRoot:string})=>T):Promise<T>{
+    this.requireOwner(projectId,who);
+    if(this.config.mode!=='fixture')fail(503,'preview_fixture_only','Only explicitly managed synthetic fixture output can be published in this host');
+    return this.execute(async()=>{
+      await this.freshOwner(projectId,who,reauthorize);
+      const record=this.core.getManagedAgent(projectId,sid);
+      if(record.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+      const c=this.liveConnection(projectId,sid),binding=await this.binding(projectId,record.snapshot.workerId);
+      if(binding.bindingHash!==record.bindingHash||binding.workspaceHash!==record.workspaceHash||!this.stateDirectory)
+        fail(409,'managed_scope_mismatch','Managed worker binding changed');
+      await this.freshOwner(projectId,who,reauthorize);
+      const check=()=>{
+        if(c.lost||c.faulted)fail(409,'preview_turn_not_completed','Managed worker is not attached and quiescent');
+        const a=c.adapter.snapshot();
+        if(a.mode!=='fixture'||a.sessionId!==sid||a.projectId!==projectId||a.threadId!==record.snapshot.threadId||
+          a.phase!=='completed'||a.activeTurnId!==null||a.lastTurnId!==expectedTurnId||a.queue.length!==0)
+          fail(409,'preview_turn_not_completed','Only the current completed, quiescent synthetic turn can publish');
+        return this.core.managedPreviewEvidence(projectId,who.id,sid,expectedTurnId);
+      };
+      const lineage=check(),bytes=readExpectedFixturePreview(binding.root),after=check();
+      if(fingerprint(jsonObject(lineage))!==fingerprint(jsonObject(after)))fail(409,'preview_lineage_unverified','Managed turn changed during capture');
+      this.core.assertManagedPreviewCandidate(projectId,who.id,lineage,bytes);
+      // The host callback is synchronous and only stages/commits the pinned
+      // bytes; no await permits a different control operation to interleave.
+      return consume({bytes,lineage,workspaceRoot:binding.root,privateStateRoot:this.stateDirectory});
     });
   }
   private adapterApproval(projectId:string,who:Principal,sid:string,approvalId:string):ApprovalPreview{

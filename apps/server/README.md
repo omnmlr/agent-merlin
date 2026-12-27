@@ -328,3 +328,33 @@ The existing registration and transcription routes keep their exact JSON and res
 - Register returns only the private measured duration, digest and **pending** consent ID. The owner must explicitly grant consent for the exact digest before transcribing. Do not submit the transcript request until that grant succeeds. Revocation, expiry, wrong hash/revision, changed role or exceeded durable budget deny admission or private delivery. No automatic capture, consent, transcript retry or release is added by the larger upload. Repeat or ambiguous outcomes retain the existing operation and resource fences; the private operation status route never regenerates transcript or audio. Raw captured audio remains in request memory only, not in SQLite, activity or files.
 
 Tests send actual 20- and 30-second synthetic PCM WAVs through Core HTTP and the existing injected Deepgram fixture, exercising exact frame/timing, hash and consent binding, post-receipt role downgrade, revocation during the provider call, duplicate admission, private receipt status, smaller operator limits, oversized declared and chunked-body rejection (including withheld request body/Expect), noncanonical base64 and invalid PCM. Ordinary event, unrecognized voice and artifact paths still reject large JSON at the existing generic ceiling. No real audio, external provider, credentials or spending are used.
+
+## Exact managed-workspace preview (synthetic fixture)
+
+Core can compose the actual `@merlin/workspace-preview` publisher and HTTP handler. It is **off by default**; no public request or standard CLI setting enables a preview host, registers a directory, authorizes a live worker, or chooses an output path. A trusted fixture test/application may supply:
+
+```ts
+createCoreServer({
+  store, auth, managedAgents,
+  previewHost: {
+    stagingRoot: '/dedicated/private/merlin-preview-staging',
+    canvasOrigin: 'http://127.0.0.1:4711'
+  }
+});
+```
+
+Configure a canonical private staging directory (0700) separate from Core, all managed workspaces and private session storage. The Canvas origin must be exact and, for fixture mode, loopback-only; the trusted ingress must serve `/preview/` and the Canvas under this same origin. The publisher registers only a host-owned private one-file staging directory, never the worker directory. Scripts, arbitrary files, remote URLs and caller-selected file paths are not supported. External authentication requires HTTPS and uses current verified WorkOS session/tenant/role checks for read access; external mode is **serve-only**, not a live publication qualification. Production worker isolation, hosting, proxy and live session qualification remain separate work.
+
+One specific managed fixture output is supported: `preview.html` (regular bounded UTF-8 HTML, at most 512 KiB; no symlinks). At confirmed fixture turn completion Core requires the exact canonical accepted, file-change and completed adapter events and unambiguous durable owner instruction/admission. It privately records the actual file digest and length then. No incomplete, cancelling, cancelled, unknown, stale, unverifiable or unresolved/uncertain steering can publish; an unrelated or changed post-completion file is not evidence of the completed turn. Publication requires current attached fixture state and an empty queue, exact recovered turn/owner scope, and that same digest. It assigns the canonical `workspace-preview` Surface revision transactionally and retains the complete immutable raw HTML bytes and publication manifest in private SQLite v6 storage. Revision `null` means the first publication; a later write must provide the exact current revision. Historical receipts may replay without a new event or a new publication. Older pins continue serving their original bytes, never the latest workspace file. Capacity is bounded to the publisher's retained pin/byte limits (16 retained revisions across at most eight projects); there is no silent eviction or fallback. Restart restores every exact persisted manifest and rejects corrupt or inconsistent retained data. Protect the SQLite and staging directories/backups.
+
+All control paths below are relative to `/api/projects/:projectId/previews` and require a current scoped owner:
+
+| Method / path | Request / result |
+|---|---|
+| GET / | `{enabled,publishEnabled,mode}`; `mode` is `disabled`, `fixture` or `serve-only`. Capability is not a provider health claim. |
+| POST /publish | `{requestId,sessionId,expectedTurnId,expectedRevision:null\|number}`; 201 for first exact admission, 200 for an exact durable replay; response `{surface,event,pin,replayed}`. `pin` is `{projectId,revision,sha256}` and `surface.artifact.uri` is the exact protected preview path. |
+| POST /session | Fixture bearer only, `{revision,sha256}`; result `{uri,expiresAt}` and `Set-Cookie` with a two-minute HttpOnly SameSite=Strict access ticket scoped to that exact pin. The ticket goes in a cookie, never a URL or event. |
+
+The protected `GET`/`HEAD /preview/:projectId/:revision/:sha256/preview.html` route checks the exact retained pin and current owner on every read. In fixture mode use the configured bearer directly or the short-lived cookie issued by `/session`; the browser should request the latter using its authenticated control client and then navigate the sandboxed iframe to `uri` with no query string. Tickets are ephemeral, do not survive restart, and do not replace the original fixture identity/role check (a downgrade prevents delivery). HTTPS adds `Secure`; local fixture HTTP is loopback-only. WorkOS external mode uses the existing secure session cookie, not fixture tickets. Responses use the preview package's restrictive static-document CSP, content type, integrity and cache controls. Do not expose preview bytes via an unauthenticated CORS endpoint or forward the owner bearer into the document.
+
+The canonical surface event contains the actual immutable artifact manifest SHA-256, with separate `state.lineage.htmlSha256` for exact raw HTML and `state.lineage` carrying provider/mode/worker/session/thread/turn and accepted/file/completed event IDs. These hashes represent different objects and must not be conflated. Source bytes and fixture auth tickets are not serialized into ordinary event streams. This path is tested through a real synthetic app-server subprocess, the actual Core HTTP entry point, exact bytes/GET/HEAD, two changing completed turns, old-pin preservation, restart, role revocation, wrong project/unknown/stale/cancelled/unsafe output and corrupt-storage failure. It does not prove live agent inference or browser rendering of a production artifact.
