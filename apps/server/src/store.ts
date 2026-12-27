@@ -1,0 +1,374 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { fail } from './errors.ts';
+import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
+import type { ActionReceipt, Event, JsonObject, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
+
+type Row = Record<string, unknown>;
+type StoredAction = { subject_id: string; fingerprint: string; receipt: string };
+
+function decoded<T>(row: Row, column = 'data'): T {
+  return JSON.parse(String(row[column])) as T;
+}
+
+function freeze<T>(value: T): Readonly<T> {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const v of Object.values(value)) freeze(v);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+const legalTransitions: Record<SessionStatus, readonly SessionStatus[]> = {
+  queued:['running','cancel_requested','failed'],
+  running:['awaiting_approval','cancel_requested','completed','failed'],
+  awaiting_approval:['running','cancel_requested','failed'],
+  cancel_requested:['cancelled','completed','failed'],
+  cancelled:[], completed:[], failed:[]
+};
+
+export class CoreStore {
+  private readonly db: DatabaseSync;
+  private readonly listeners = new Set<(event: Event) => void>();
+  private deliveryQueue: Event[] = [];
+  private delivering = false;
+  private readonly now: () => Date;
+  constructor(path: string, now: () => Date = () => new Date()) {
+    this.now=now;
+    this.db=new DatabaseSync(path);
+    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
+    const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
+    if(Number(version)>1){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
+        latest_seq INTEGER NOT NULL DEFAULT 0 CHECK(latest_seq >= 0)
+      );
+      CREATE TABLE IF NOT EXISTS memberships (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, subject_id TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('owner','collaborator','viewer')), PRIMARY KEY(project_id,subject_id)
+      );
+      CREATE TABLE IF NOT EXISTS surfaces (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision >= 0), data TEXT NOT NULL, PRIMARY KEY(project_id,id)
+      );
+      CREATE TABLE IF NOT EXISTS events (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+        id TEXT NOT NULL UNIQUE, timestamp TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('user','merlin','agent','system')),
+        type TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(project_id,seq)
+      );
+      CREATE TABLE IF NOT EXISTS client_events (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, subject_id TEXT NOT NULL,
+        client_id TEXT NOT NULL, fingerprint TEXT NOT NULL, event_id TEXT NOT NULL REFERENCES events(id),
+        PRIMARY KEY(project_id,subject_id,client_id)
+      );
+      CREATE TABLE IF NOT EXISTS requirements (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, id TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(project_id,id)
+      );
+      CREATE TABLE IF NOT EXISTS action_receipts (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, id TEXT NOT NULL,
+        subject_id TEXT NOT NULL, fingerprint TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(project_id,id)
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, id TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision >= 0), data TEXT NOT NULL, PRIMARY KEY(project_id,id)
+      );
+      PRAGMA user_version = 1;
+    `);
+  }
+  close(): void { this.listeners.clear(); this.db.close(); }
+  subscribe(listener: (event:Event)=>void): ()=>void {
+    this.listeners.add(listener);
+    return ()=>this.listeners.delete(listener);
+  }
+  private write<T>(fn: (events:Event[])=>T): T {
+    const events: Event[]=[];
+    this.db.exec('BEGIN IMMEDIATE;');
+    let value: T;
+    try { value=fn(events); this.db.exec('COMMIT;'); }
+    catch(err) { try { this.db.exec('ROLLBACK;'); } catch { /* preserve original failure */ } throw err; }
+    // Live consumers only see committed events. A dead client must not abort a committed write.
+    this.deliveryQueue.push(...events);
+    if(!this.delivering){
+      this.delivering=true;
+      try{while(this.deliveryQueue.length){const event=freeze(structuredClone(this.deliveryQueue.shift()!)) as Event;for(const listener of [...this.listeners]){try{listener(event);}catch{/* disconnected client */}}}}
+      finally{this.delivering=false;}
+    }
+    return value;
+  }
+
+  private projectRow(projectId:string): Row {
+    const row=this.db.prepare('SELECT id,title,revision,latest_seq FROM projects WHERE id=?').get(projectId) as Row|undefined;
+    if(!row) fail(404,'project_not_found','Project not found');
+    return row;
+  }
+  getProject(projectId:string): Project {
+    const row=this.projectRow(projectId);
+    return {id:String(row.id),title:String(row.title),revision:Number(row.revision)};
+  }
+  latestSeq(projectId:string): number { return Number(this.projectRow(projectId).latest_seq); }
+  private bumpProject(projectId:string): void { this.db.prepare('UPDATE projects SET revision=revision+1 WHERE id=?').run(projectId); }
+
+  createProject(title:string, owner:string): Project {
+    const p:Project={id:randomUUID(),title:str(title,'title',140),revision:0};
+    id(owner,'owner');
+    return this.write(events=>{
+      this.db.prepare('INSERT INTO projects(id,title) VALUES(?,?)').run(p.id,p.title);
+      this.db.prepare('INSERT INTO memberships(project_id,subject_id,role) VALUES(?,?,?)').run(p.id,owner,'owner');
+      this.append(p.id,'system','project.created',{project:jsonObject(p),owner},events);
+      return p;
+    });
+  }
+
+  role(projectId:string, subjectId:string): Role|null {
+    const row=this.db.prepare('SELECT role FROM memberships WHERE project_id=? AND subject_id=?').get(projectId,subjectId) as Row|undefined;
+    return row ? row.role as Role : null;
+  }
+  requireRole(projectId:string, subjectId:string, roles:readonly Role[]): Role {
+    // Nonmembers get the same not-found response as unknown projects.
+    const role=this.role(projectId,subjectId);
+    if(!role) fail(404,'project_not_found','Project not found');
+    if(!roles.includes(role)) fail(403,'forbidden','This role cannot perform the action');
+    return role;
+  }
+  listProjects(subjectId:string): (Project&{role:Role})[] {
+    const rows=this.db.prepare('SELECT p.id,p.title,p.revision,m.role FROM projects p JOIN memberships m ON m.project_id=p.id WHERE m.subject_id=? ORDER BY p.id').all(subjectId) as Row[];
+    return rows.map(r=>({id:String(r.id),title:String(r.title),revision:Number(r.revision),role:r.role as Role}));
+  }
+  listMembers(projectId:string): {subjectId:string;role:Role}[] {
+    this.projectRow(projectId);
+    return (this.db.prepare('SELECT subject_id,role FROM memberships WHERE project_id=? ORDER BY role,subject_id').all(projectId) as Row[]).map(r=>({subjectId:String(r.subject_id),role:r.role as Role}));
+  }
+  setMember(projectId:string, actor:string, subjectId:string, role:'collaborator'|'viewer'): {subjectId:string;role:Role} {
+    id(subjectId,'subjectId');
+    if(role!=='collaborator'&&role!=='viewer') fail(400,'invalid_role','Owner cannot be granted or changed through this endpoint');
+    return this.write(events=>{
+      this.requireRole(projectId,actor,['owner']);
+      const currentRole=this.role(projectId,subjectId);
+      if(currentRole==='owner') fail(409,'owner_protected','Project owner cannot be reassigned');
+      if(currentRole===role) return {subjectId,role};
+      this.db.prepare('INSERT INTO memberships(project_id,subject_id,role) VALUES(?,?,?) ON CONFLICT(project_id,subject_id) DO UPDATE SET role=excluded.role').run(projectId,subjectId,role);
+      this.bumpProject(projectId);
+      this.append(projectId,'system','membership.updated',{subjectId,role},events);
+      return {subjectId,role};
+    });
+  }
+
+  private append(projectId:string,source:Source,type:string,payload:unknown,pending:Event[]): Event {
+    const kind=eventType(type);
+    const body=eventPayload(source,kind,payload);
+    const row=this.db.prepare('UPDATE projects SET latest_seq=latest_seq+1 WHERE id=? RETURNING latest_seq').get(projectId) as Row|undefined;
+    if(!row) fail(404,'project_not_found','Project not found');
+    const e:Event={id:randomUUID(),projectId,seq:Number(row.latest_seq),timestamp:this.now().toISOString(),source,type:kind,payload:body};
+    this.db.prepare('INSERT INTO events(project_id,seq,id,timestamp,source,type,payload) VALUES(?,?,?,?,?,?,?)').run(projectId,e.seq,e.id,e.timestamp,e.source,e.type,JSON.stringify(e.payload));
+    pending.push(e);return e;
+  }
+  private eventFromRow(row:Row):Event {
+    return {id:String(row.id),projectId:String(row.project_id),timestamp:String(row.timestamp),seq:Number(row.seq),source:row.source as Source,type:String(row.type),payload:decoded<JsonObject>(row,'payload')};
+  }
+  private getEvent(projectId:string,eventId:string): Event|null {
+    const row=this.db.prepare('SELECT * FROM events WHERE project_id=? AND id=?').get(projectId,eventId) as Row|undefined;
+    return row?this.eventFromRow(row):null;
+  }
+  getEvents(projectId:string, after:number, limit=500): {events:Event[];latestSeq:number;hasMore:boolean} {
+    const latestSeq=this.latestSeq(projectId);
+    revision(after,'after');
+    if(after>latestSeq) fail(409,'cursor_ahead','Event cursor is ahead of the project',{latestSeq});
+    if(!Number.isInteger(limit)||limit<1||limit>500) fail(400,'invalid_limit','limit must be between 1 and 500');
+    const rows=this.db.prepare('SELECT * FROM events WHERE project_id=? AND seq>? ORDER BY seq LIMIT ?').all(projectId,after,limit) as Row[];
+    const events=rows.map(r=>this.eventFromRow(r));
+    return {events,latestSeq,hasMore:(events.at(-1)?.seq??after)<latestSeq};
+  }
+  appendInternalEvent(projectId:string,source:Exclude<Source,'user'>,type:string,payload:unknown):Event {
+    if(!['merlin','agent','system'].includes(source)) fail(400,'invalid_source','Internal event source is not supported');
+    return this.write(events=>this.append(projectId,source,type,payload,events));
+  }
+  private assertCurrentSelection(projectId:string, raw:unknown):void {
+    const selection=asObject(raw,'selection');
+    onlyKeys(selection,['projectId','surfaceId','objectId','surfaceRevision','properties'],'selection');
+    if(selection.projectId!==projectId)fail(400,'scope_mismatch','Selection belongs to another project');
+    const s=this.getSurface(projectId,id(selection.surfaceId,'selection.surfaceId'));
+    id(selection.objectId,'selection.objectId');
+    const expected=revision(selection.surfaceRevision,'selection.surfaceRevision');
+    if(s.revision!==expected)fail(409,'stale_selection','Selected surface has changed',{actualRevision:s.revision});
+    // The renderer/intent verifier resolves objectId and claims about visual properties.
+    // This layer guarantees project scope and the exact observed surface revision.
+    jsonObject(selection.properties,'selection.properties');
+  }
+  appendUserEvent(projectId:string,subjectId:string,raw:unknown):{event:Event;replayed:boolean} {
+    const o=asObject(raw);onlyKeys(o,['source','projectId','type','payload','clientEventId']);
+    if(o.source!==undefined&&o.source!=='user') fail(400,'invalid_source','Clients can only submit user events');
+    if(o.projectId!==undefined&&o.projectId!==projectId) fail(400,'scope_mismatch','Event belongs to another project');
+    const type=eventType(o.type);
+    if(!/^user\./.test(type)) fail(400,'invalid_event_type','Clients must use the user.* namespace');
+    const payload=eventPayload('user',type,o.payload);
+    const clientId=o.clientEventId===undefined?null:id(o.clientEventId,'clientEventId');
+    const hash=fingerprint({type,payload});
+    return this.write(events=>{
+      this.requireRole(projectId,subjectId,['owner','collaborator']);
+      if(clientId) {
+        const row=this.db.prepare('SELECT fingerprint,event_id FROM client_events WHERE project_id=? AND subject_id=? AND client_id=?').get(projectId,subjectId,clientId) as Row|undefined;
+        if(row) {
+          if(row.fingerprint!==hash) fail(409,'idempotency_conflict','Event ID was previously used with different content');
+          const old=this.getEvent(projectId,String(row.event_id));
+          if(!old) fail(500,'corrupt_event','Stored event receipt is missing');
+          return {event:old,replayed:true};
+        }
+      }
+      if(type==='user.selection'||(payload.selection!==undefined&&payload.selection!==null)) this.assertCurrentSelection(projectId,payload.selection);
+      const event=this.append(projectId,'user',type,payload,events);
+      if(clientId) this.db.prepare('INSERT INTO client_events(project_id,subject_id,client_id,fingerprint,event_id) VALUES(?,?,?,?,?)').run(projectId,subjectId,clientId,hash,event.id);
+      return {event,replayed:false};
+    });
+  }
+
+  getSurface(projectId:string,surfaceId:string): Surface {
+    const row=this.db.prepare('SELECT data FROM surfaces WHERE project_id=? AND id=?').get(projectId,surfaceId) as Row|undefined;
+    if(!row) fail(404,'surface_not_found','Surface not found');
+    return decoded<Surface>(row);
+  }
+  private saveSurface(s:Surface,expectedRevision:number|null):void {
+    if(expectedRevision===null) {
+      if(this.db.prepare('SELECT 1 FROM surfaces WHERE project_id=? AND id=?').get(s.projectId,s.id)) fail(409,'surface_exists','Surface already exists');
+      this.db.prepare('INSERT INTO surfaces(project_id,id,revision,data) VALUES(?,?,?,?)').run(s.projectId,s.id,s.revision,JSON.stringify(s));
+    } else {
+      const changed=this.db.prepare('UPDATE surfaces SET revision=?,data=? WHERE project_id=? AND id=? AND revision=?').run(s.revision,JSON.stringify(s),s.projectId,s.id,expectedRevision);
+      if(Number(changed.changes)!==1) fail(409,'stale_revision','Surface changed since the supplied revision');
+    }
+    this.bumpProject(s.projectId);
+  }
+  /** Trusted adapter boundary, not a public arbitrary executable registration endpoint. */
+  putSurface(projectId:string,value:unknown,expectedRevision:number|null=null): {surface:Surface;event:Event} {
+    const s=parseSurface(value,projectId);
+    if(expectedRevision===null&&s.revision!==0) fail(400,'invalid_revision','A new surface starts at revision zero');
+    return this.write(events=>{
+      this.projectRow(projectId);
+      if(expectedRevision!==null) {
+        revision(expectedRevision,'expectedRevision');
+        const old=this.getSurface(projectId,s.id);
+        if(old.revision!==expectedRevision) fail(409,'stale_revision','Surface changed since the supplied revision',{actualRevision:old.revision});
+        s.revision=expectedRevision+1;
+      }
+      this.saveSurface(s,expectedRevision);
+      const event=this.append(projectId,'system',expectedRevision===null?'surface.created':'surface.updated',{surface:jsonObject(s)},events);
+      return {surface:s,event};
+    });
+  }
+  executeAction(projectId:string,subjectId:string,raw:unknown,registry:ReadonlyMap<string,RegisteredAction>):ActionReceipt {
+    const r=actionRequest(raw,projectId);
+    const hash=fingerprint(jsonObject(r));
+    return this.write(events=>{
+      this.requireRole(projectId,subjectId,['owner','collaborator']);
+      const oldReceipt=this.db.prepare('SELECT subject_id,fingerprint,receipt FROM action_receipts WHERE project_id=? AND id=?').get(projectId,r.id) as StoredAction|undefined;
+      if(oldReceipt) {
+        if(oldReceipt.subject_id!==subjectId||oldReceipt.fingerprint!==hash) fail(409,'idempotency_conflict','Action ID was previously used with different content');
+        return {...JSON.parse(oldReceipt.receipt) as ActionReceipt,replayed:true};
+      }
+      let s=this.getSurface(projectId,r.surfaceId);
+      if(s.revision!==r.expectedRevision) fail(409,'stale_revision','Surface changed since the supplied revision',{actualRevision:s.revision});
+      const desc=s.actions.find(a=>a.id===r.actionId);
+      const handler=registry.get(r.actionId);
+      if(!desc||!handler||desc.mutates!==handler.mutates) fail(400,'unregistered_action','Action is not registered for this surface');
+      checkInput(r.input,desc.inputSchema);
+      const outcome=handler.handle(freeze(structuredClone(r.input)),freeze(structuredClone(s)));
+      const result=jsonObject(outcome.result,'action result');
+      if(desc.mutates) {
+        if(outcome.state===undefined) fail(500,'action_failed','Mutating handler did not return state');
+        s={...s,revision:s.revision+1,state:jsonObject(outcome.state,'action state')};
+        this.saveSurface(s,r.expectedRevision);
+      } else if(outcome.state!==undefined) fail(500,'action_failed','Read-only handler returned state');
+      const event=this.append(projectId,'system',desc.mutates?'surface.updated':'action.completed',{surface:jsonObject(s),actionId:r.actionId,requestId:r.id,result},events);
+      const receipt:ActionReceipt={id:r.id,surface:s,result,event,replayed:false};
+      this.db.prepare('INSERT INTO action_receipts(project_id,id,subject_id,fingerprint,receipt) VALUES(?,?,?,?,?)').run(projectId,r.id,subjectId,hash,JSON.stringify(receipt));
+      return receipt;
+    });
+  }
+
+  getRequirement(projectId:string,rid:string):Requirement {
+    const row=this.db.prepare('SELECT data FROM requirements WHERE project_id=? AND id=?').get(projectId,rid) as Row|undefined;
+    if(!row) fail(404,'requirement_not_found','Requirement not found');
+    return decoded<Requirement>(row);
+  }
+  proposeRequirement(projectId:string,subjectId:string,raw:unknown):{requirement:Requirement;event:Event} {
+    const o=asObject(raw);onlyKeys(o,['title','spec','evidenceIds','projectId','status']);
+    if(o.projectId!==undefined&&o.projectId!==projectId) fail(400,'scope_mismatch','Requirement belongs to another project');
+    if(o.status!==undefined&&o.status!=='proposed') fail(400,'invalid_status','A new requirement must be proposed');
+    if(!Array.isArray(o.evidenceIds)||o.evidenceIds.length<1||o.evidenceIds.length>64) fail(400,'invalid_evidence','Requirement must cite one to 64 event IDs');
+    const evidenceIds=o.evidenceIds.map(v=>id(v,'evidenceId'));
+    if(new Set(evidenceIds).size!==evidenceIds.length) fail(400,'invalid_evidence','Requirement evidence IDs must be unique');
+    const r:Requirement={id:randomUUID(),projectId,title:str(o.title,'title',140),status:'proposed',evidenceIds,spec:jsonObject(o.spec,'spec')};
+    return this.write(events=>{
+      this.requireRole(projectId,subjectId,['owner','collaborator']);
+      for(const evidenceId of evidenceIds) if(!this.getEvent(projectId,evidenceId)) fail(400,'invalid_evidence','Evidence event is unavailable in this project');
+      this.db.prepare('INSERT INTO requirements(project_id,id,data) VALUES(?,?,?)').run(projectId,r.id,JSON.stringify(r));
+      this.bumpProject(projectId);
+      const event=this.append(projectId,'user','requirement.proposed',{requirement:jsonObject(r),subjectId},events);
+      return {requirement:r,event};
+    });
+  }
+  approveRequirement(projectId:string,subjectId:string,rid:string):{requirement:Requirement;event:Event|null;replayed:boolean} {
+    return this.write(events=>{
+      this.requireRole(projectId,subjectId,['owner']);
+      const r=this.getRequirement(projectId,rid);
+      if(r.status==='approved') return {requirement:r,event:null,replayed:true};
+      if(r.status!=='proposed') fail(409,'invalid_status','Only a proposed requirement may be approved');
+      r.status='approved';
+      this.db.prepare('UPDATE requirements SET data=? WHERE project_id=? AND id=?').run(JSON.stringify(r),projectId,rid);
+      this.bumpProject(projectId);
+      const event=this.append(projectId,'user','requirement.approved',{requirement:jsonObject(r),subjectId},events);
+      return {requirement:r,event,replayed:false};
+    });
+  }
+
+  getSession(projectId:string,sid:string):ManagedSession {
+    const row=this.db.prepare('SELECT data FROM sessions WHERE project_id=? AND id=?').get(projectId,sid) as Row|undefined;
+    if(!row) fail(404,'session_not_found','Managed session not found');
+    return decoded<ManagedSession>(row);
+  }
+  /** Adapter-owned session creation. An adapter may only store observable IDs/status, not hidden reasoning or credentials. */
+  createSession(projectId:string,raw:unknown):{session:ManagedSession;event:Event} {
+    const o=asObject(raw);onlyKeys(o,['id','adapter','threadId','turnId','metadata']);
+    const threadId=o.threadId==null?null:str(o.threadId,'threadId',256);
+    const turnId=o.turnId==null?null:str(o.turnId,'turnId',256);
+    const s:ManagedSession={id:o.id===undefined?randomUUID():id(o.id,'sessionId'),projectId,adapter:str(o.adapter,'adapter',80),threadId,turnId,status:'queued',revision:0,metadata:eventPayload('system','session.metadata',o.metadata??{})};
+    return this.write(events=>{
+      this.projectRow(projectId);
+      if(this.db.prepare('SELECT 1 FROM sessions WHERE project_id=? AND id=?').get(projectId,s.id)) fail(409,'session_exists','Managed session already exists');
+      this.db.prepare('INSERT INTO sessions(project_id,id,revision,data) VALUES(?,?,?,?)').run(projectId,s.id,s.revision,JSON.stringify(s));
+      this.bumpProject(projectId);
+      const event=this.append(projectId,'system','session.created',{session:jsonObject(s)},events);
+      return {session:s,event};
+    });
+  }
+  updateSession(projectId:string,sid:string,raw:unknown):{session:ManagedSession;event:Event} {
+    const o=asObject(raw);onlyKeys(o,['expectedRevision','status','threadId','turnId','metadata']);
+    const expected=revision(o.expectedRevision,'expectedRevision');
+    if(typeof o.status!=='string'||!Object.hasOwn(legalTransitions,o.status)) fail(400,'invalid_status','Unknown managed session status');
+    const status=o.status as SessionStatus;
+    return this.write(events=>{
+      const s=this.getSession(projectId,sid);
+      if(s.revision!==expected) fail(409,'stale_revision','Session changed since supplied revision',{actualRevision:s.revision});
+      if(status!==s.status&&!legalTransitions[s.status].includes(status)) fail(409,'invalid_transition','Session transition is not allowed');
+      if(legalTransitions[s.status].length===0) fail(409,'terminal_session','Terminal sessions cannot be updated');
+      s.status=status;s.revision++;
+      if(o.threadId!==undefined) s.threadId=o.threadId===null?null:str(o.threadId,'threadId',256);
+      if(o.turnId!==undefined) s.turnId=o.turnId===null?null:str(o.turnId,'turnId',256);
+      if(o.metadata!==undefined) s.metadata=eventPayload('system','session.metadata',o.metadata);
+      const updated=this.db.prepare('UPDATE sessions SET revision=?,data=? WHERE project_id=? AND id=? AND revision=?').run(s.revision,JSON.stringify(s),projectId,sid,expected);
+      if(Number(updated.changes)!==1) fail(409,'stale_revision','Session changed during update');
+      this.bumpProject(projectId);
+      const event=this.append(projectId,'system','session.updated',{session:jsonObject(s)},events);
+      return {session:s,event};
+    });
+  }
+  getView(projectId:string,subjectId:string): ProjectView {
+    const role=this.requireRole(projectId,subjectId,['owner','collaborator','viewer']);
+    const project=this.getProject(projectId);
+    const surfaces=(this.db.prepare('SELECT data FROM surfaces WHERE project_id=? ORDER BY id').all(projectId) as Row[]).map(r=>decoded<Surface>(r));
+    const requirements=(this.db.prepare('SELECT data FROM requirements WHERE project_id=? ORDER BY rowid').all(projectId) as Row[]).map(r=>decoded<Requirement>(r));
+    const sessions=(this.db.prepare('SELECT data FROM sessions WHERE project_id=? ORDER BY rowid').all(projectId) as Row[]).map(r=>decoded<ManagedSession>(r));
+    const events=(this.db.prepare('SELECT * FROM events WHERE project_id=? ORDER BY seq DESC LIMIT 100').all(projectId) as Row[]).reverse().map(r=>this.eventFromRow(r));
+    return {project,role,surfaces,requirements,sessions,events,latestSeq:this.latestSeq(projectId)};
+  }
+}
