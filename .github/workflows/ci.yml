@@ -300,3 +300,11 @@ jobs:
           npm run test:browser:landing
           npm run test:browser:site
           npm run test:browser:landing-power
+
+      - name: Actual owner-reviewed reply UI against local synthetic Core
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:reply-ui

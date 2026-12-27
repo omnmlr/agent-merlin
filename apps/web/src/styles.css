@@ -2303,3 +2303,9 @@ button[hidden],div[hidden],aside[hidden] {
    same lossless derivative and stays static under reduced motion. */
 .approved-wizard-fallback{display:block;width:100%;height:100%;position:absolute;inset:0;object-fit:contain;pointer-events:none}
 .presence[data-artwork=loading] .presence-art,.presence[data-artwork=error] .presence-art{visibility:hidden}
+
+/* Contextual owner-only reply review; never a permanent canvas control. */
+.reply-entry{align-self:center;width:auto;min-width:196px;min-height:44px}
+.reply-modal .reply-reviewed-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:155px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.6;background:#0c1013;border:1px solid #35414a;border-radius:10px;padding:12px;margin:0;color:#dce7ef}
+.reply-modal .voice-current>strong{font-size:20px}
+.reply-modal textarea{resize:vertical;max-height:170px}
