@@ -326,6 +326,14 @@ jobs:
         timeout-minutes: 5
         run: bash .github/scripts/qualify-owner-chrome.sh
 
+      - name: Scoped private synthetic workspace call and production denial
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_OWNER_DESIGN_TEST_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node apps/web/tests/scoped-call-workspace-browser.mjs
+
       - name: Owner structured design and independent sandboxed browser receipt
         timeout-minutes: 6
         run: |
