@@ -284,3 +284,80 @@ test('host journal and canonical-store errors cannot leak arbitrary private erro
   await assert.rejects(g.service.indexApprovedMemory(ctx('catalog'),refs),e=>err('unavailable')(e)&&!/RAW_PRIVATE_CATALOG_ERROR/.test(JSON.stringify(e)));
   assert.equal(g.wire.length,0);
 });
+
+/** Explicit inert stand-in for the trusted host's default fetch, captured by
+ * a native-labeled gateway before restoring globalThis.fetch. It can only
+ * throw; there is never a real Sprite/provider request in these tests. */
+function inertNativeGateway(provider:'pinecone'|'box'|'deepgram'='pinecone'){
+  const original=globalThis.fetch;
+  const calls:string[]=[];
+  globalThis.fetch=async(input)=>{calls.push(String(input));throw Error('INERT_NATIVE_SENTINEL');};
+  try{return {gateway:new GatewayClient(provider,base(provider)),calls};}
+  finally{globalThis.fetch=original;}
+}
+test('nested fixture-to-native gateway and index swap cannot dispatch the native gateway',async()=>{
+  const f=makeFixture(),native=inertNativeGateway();
+  const nested=f.config.connectors.pinecone!;
+  const original=nested.gateway;
+  nested.gateway=native.gateway;nested.indexName='swapped-index';
+  f.config.connectors.pinecone={gateway:native.gateway,indexName:'another-index'};
+  const r=await f.service.indexApprovedMemory(ctx('fixture-mode-swap'),[refs[0]!]);
+  assert.equal(r.evidence.mode,'fixture');assert.equal(r.evidence.result,'synthetic-fixture');
+  assert.equal(native.calls.length,0);assert.equal(f.wire.length,1);
+  assert.match(f.wire[0]!.path,/\/indexes\/merlin-memory\//);
+  assert.equal(original.transportKind(),'injected');assert.equal(native.gateway.transportKind(),'native');
+});
+test('nested live-to-fixture gateway swap cannot fabricate live provider evidence',async()=>{
+  const f=makeFixture(),native=inertNativeGateway();
+  const nested={gateway:native.gateway,indexName:'merlin-memory'};
+  const service=new SponsorWorkflows({...f.config,mode:'live',journal:{claim:()=>true},connectors:{pinecone:nested}});
+  nested.gateway=f.config.connectors.pinecone!.gateway;nested.indexName='swapped-index';
+  const result=service.indexApprovedMemory(ctx('live-mode-swap'),[refs[0]!]);
+  await assert.rejects(result,e=>err('transport')(e)&&!/INERT_NATIVE_SENTINEL/.test(JSON.stringify(e)));
+  assert.equal(f.wire.length,0,'Injected fixture must not produce a live result');
+  assert.equal(native.calls.length,1,'Only the original inert sentinel was attempted; no network');
+  assert.match(native.calls[0]!,/\/indexes\/merlin-memory\//);
+  assert.equal(native.gateway.availability().state,'connected-unverified');
+});
+test('gateway transport branding and dispatch are immutable; fake/proxy/subclass cannot override live classification',()=>{
+  const f=makeFixture(),native=inertNativeGateway(),fixture=f.config.connectors.pinecone!.gateway;
+  assert.equal(fixture.transportKind(),'injected');assert.equal(native.gateway.transportKind(),'native');
+  assert.throws(()=>Object.assign(fixture,{provider:'box'}),TypeError);
+  assert.throws(()=>Object.assign(fixture,{request:async()=>({})}),TypeError);
+  assert.throws(()=>Object.assign(fixture,{transportKind:()=> 'native'}),TypeError);
+  assert.throws(()=>Object.setPrototypeOf(fixture,{}),TypeError);
+  assert.throws(()=>Object.defineProperty(GatewayClient.prototype,'request',{value:async()=>({})}),TypeError);
+  class ForgedGateway extends GatewayClient { override transportKind(){return 'native' as const;} }
+  assert.throws(()=>new ForgedGateway('pinecone',base('pinecone'),async()=>json({})),err('invalid_input'));
+  const forged=Object.freeze(Object.create(GatewayClient.prototype)) as GatewayClient;
+  const proxy=new Proxy(fixture,{get(target,key){if(key==='transportKind')return ()=> 'native';return Reflect.get(target,key);}});
+  for(const gateway of [forged,proxy])assert.throws(()=>new SponsorWorkflows({...f.config,mode:'live',journal:{claim:()=>true},connectors:{pinecone:{gateway,indexName:'merlin-memory'}}}),err('invalid_input'));
+  assert.equal(f.wire.length,0);assert.equal(native.calls.length,0);
+});
+test('injected gateway availability remains synthetic/unverified after actual validated fixture operation and global fetch drift',async()=>{
+  const f=makeFixture(),gateway=f.config.connectors.pinecone!.gateway;
+  assert.equal(gateway.availability().state,'connected-unverified');
+  await f.service.indexApprovedMemory(ctx('availability-fixture'),[refs[0]!]);
+  const availability=gateway.availability();
+  assert.equal(availability.state,'connected-unverified');
+  assert.match(availability.message,/Injected fixture response passed validation/);
+  assert.match(availability.message,/no live provider operation verified/);
+  assert.doesNotMatch(availability.message,/real provider operation returned/);
+  // Supplying even the currently installed global transport explicitly keeps
+  // it classified as injected. Later global changes do not affect identity.
+  const original=globalThis.fetch;
+  let calls=0;
+  const sentinel:typeof globalThis.fetch=async()=>{calls++;return json({});};
+  try{
+    globalThis.fetch=sentinel;
+    const explicit=new GatewayClient('pinecone',base('pinecone'),sentinel);
+    const native=new GatewayClient('pinecone',base('pinecone'));
+    globalThis.fetch=original;
+    assert.equal(explicit.transportKind(),'injected');assert.equal(native.transportKind(),'native');
+    assert.throws(()=>new SponsorWorkflows({...f.config,mode:'live',journal:{claim:()=>true},connectors:{pinecone:{gateway:explicit,indexName:'merlin-memory'}}}),err('invalid_input'));
+    assert.throws(()=>new SponsorWorkflows({...f.config,connectors:{pinecone:{gateway:native,indexName:'merlin-memory'}}}),err('invalid_input'));
+    explicit.markVerified();assert.equal(explicit.availability().state,'connected-unverified');
+    assert.match(explicit.availability().message,/Injected fixture/);
+    assert.equal(calls,0);
+  }finally{globalThis.fetch=original;}
+});

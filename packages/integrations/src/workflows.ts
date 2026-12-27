@@ -8,7 +8,7 @@ import {createHash} from 'node:crypto';
 import {BoxArchive,BOX_UPLOAD_LIMIT,type BoxArtifact} from './box.ts';
 import {PineconeMemory,type MemoryKind} from './pinecone.ts';
 import {DeepgramSpeech,DEEPGRAM_AUDIO_LIMIT,type TimedWord} from './deepgram.ts';
-import {GatewayClient} from './gateway.ts';
+import {assertGatewayTransport,type GatewayClient} from './gateway.ts';
 import {boundedId,boundedText,invalid,IntegrationError,projectScope,type ProviderOperation,type ProjectScope} from './http.ts';
 
 type Sponsor='box'|'pinecone'|'deepgram';
@@ -166,21 +166,44 @@ const stableUtterance=(u:CanonicalUtterance)=>JSON.stringify([u.utteranceId,u.re
 const stableReply=(r:CanonicalReply)=>JSON.stringify([r.replyId,r.revision,r.actorId,r.approvalId,r.status,r.text,r.consentId]);
 
 export class SponsorWorkflows {
-  #scope:Readonly<ProjectScope>;#mode:SponsorMode;#connectors:SponsorWorkflowsConfig['connectors'];
+  #scope:Readonly<ProjectScope>;#mode:SponsorMode;#connectors:Readonly<SponsorWorkflowsConfig['connectors']>;
   #policy:SponsorPolicy;#budget:SponsorBudget;#journal:SponsorJournal;#records:SponsorRecords;#now:()=>number;
   #caps:Required<NonNullable<SponsorWorkflowsConfig['caps']>>;
   #pinsBusy=new Set<string>();
   constructor(config:SponsorWorkflowsConfig){
     this.#scope=projectScope(config.scope,'box');
-    if(config.mode!=='fixture'&&config.mode!=='live')invalid('box','Explicit sponsor workflow mode required.');
+    const mode=config.mode;
+    if(mode!=='fixture'&&mode!=='live')invalid('box','Explicit sponsor workflow mode required.');
     if(typeof config.policy!=='function'||!(config.budget instanceof SponsorBudget)||typeof config.journal?.claim!=='function'||!config.records)invalid('box','Missing trusted sponsor host dependencies.');
-    if(config.mode==='live'&&config.journal instanceof FixtureSponsorJournal)invalid('box','Live workflows require a durable host admission journal.');
-    for(const p of ['box','pinecone','deepgram'] as const){
-      const gateway=config.connectors?.[p]?.gateway;
-      if(gateway&&(gateway.provider!==p||gateway.transportKind()!==(config.mode==='live'?'native':'injected')))
-        invalid(p,'Fixture mode requires injected transport; live mode requires the real native gateway transport.');
+    if(mode==='live'&&config.journal instanceof FixtureSponsorJournal)invalid('box','Live workflows require a durable host admission journal.');
+    // Read each connector once, copy exact scalar configuration, and qualify
+    // the same gateway reference that will actually be dispatched. Borrowed
+    // nested objects or getters must not be able to swap transport/account
+    // routing after the fixed mode is checked.
+    const supplied=config.connectors,connectors:SponsorWorkflowsConfig['connectors']={};
+    const expected=mode==='live'?'native':'injected';
+    const box=supplied?.box;
+    if(box!==undefined){
+      const gateway=box?.gateway,folderId=box?.folderId;
+      assertGatewayTransport(gateway,'box',expected);
+      if(typeof folderId!=='string')invalid('box','Invalid connector folder configuration.');
+      connectors.box=Object.freeze({gateway,folderId});
     }
-    this.#mode=config.mode;this.#connectors={...config.connectors};
+    const pinecone=supplied?.pinecone;
+    if(pinecone!==undefined){
+      const gateway=pinecone?.gateway,indexName=pinecone?.indexName;
+      assertGatewayTransport(gateway,'pinecone',expected);
+      if(typeof indexName!=='string')invalid('pinecone','Invalid connector index configuration.');
+      connectors.pinecone=Object.freeze({gateway,indexName});
+    }
+    const deepgram=supplied?.deepgram;
+    if(deepgram!==undefined){
+      const gateway=deepgram?.gateway,model=deepgram?.model,voice=deepgram?.voice,language=deepgram?.language;
+      assertGatewayTransport(gateway,'deepgram',expected);
+      if([model,voice,language].some(v=>v!==undefined&&typeof v!=='string'))invalid('deepgram','Invalid connector model configuration.');
+      connectors.deepgram=Object.freeze({gateway,model,voice,language});
+    }
+    this.#mode=mode;this.#connectors=Object.freeze(connectors);
     this.#policy=config.policy;this.#budget=config.budget;this.#journal=config.journal;this.#records=config.records;this.#now=config.now??Date.now;
     this.#caps={artifactBytes:boundedCap(config.caps?.artifactBytes,8*1024*1024,BOX_UPLOAD_LIMIT-4096,'box'),
       audioBytes:boundedCap(config.caps?.audioBytes,2*1024*1024,DEEPGRAM_AUDIO_LIMIT,'deepgram'),
@@ -189,6 +212,12 @@ export class SponsorWorkflows {
   }
   /** No discovery or health probes; missing connectors fail offline. */
   capabilities(){return {mode:this.#mode,box:!!this.#connectors.box,pinecone:!!this.#connectors.pinecone,deepgram:!!this.#connectors.deepgram,streamingSpeech:false};}
+  #connector<P extends Sponsor>(p:P):NonNullable<SponsorWorkflowsConfig['connectors'][P]>{
+    const connector=this.#connectors[p];
+    if(!connector)unavailable(p);
+    assertGatewayTransport(connector.gateway,p,this.#mode==='live'?'native':'injected');
+    return connector;
+  }
   #scopeCheck(record:ProjectScope,p:Sponsor){if(!sameScope(record,this.#scope))restricted(p);}
   async #allow(a:Admission,stage:'admit'|'provider'|'deliver',providerOperation?:Readonly<ProviderOperation>,usage?:Partial<SponsorUsage>){
     let allowed=false;
@@ -202,7 +231,7 @@ export class SponsorWorkflows {
     const resourceIds=Object.freeze(ids.map(x=>boundedId(x,p,'resource')));
     const a=Object.freeze({...this.#scope,actorId,requestId,provider:p,operation,resourceIds,fingerprint:sha(JSON.stringify([operation,fingerprintInput])),...(resourceRevision===undefined?{}:{resourceFence:sha(JSON.stringify([operation,resourceIds,resourceRevision]))})});
     await this.#allow(a,'admit');
-    if(!this.#connectors[p])unavailable(p);
+    this.#connector(p);
     return a;
   }
   /** Claim only after authenticating and validating canonical content. A bad
@@ -217,6 +246,9 @@ export class SponsorWorkflows {
       if(op.provider!==a.provider||!op.scope||!sameScope(op.scope,this.#scope)||!allowedOps.includes(op.operation))restricted(a.provider);
       await this.#allow(a,'provider',op,extra);
       await revalidate();
+      // Re-confirm the same qualified immutable transport after asynchronous
+      // host policy/record checks, just before the adapter's outbound dispatch.
+      this.#connector(a.provider);
       this.#budget.reserve(a.provider,{operations:1,bytes:op.bytes??0,records:op.count??0,audioMs:extra.audioMs??0,speechChars:extra.speechChars??0});
       return true;
     };
@@ -255,7 +287,7 @@ export class SponsorWorkflows {
     const canonical=await this.#artifact(id,revision);
     if(canonical.sha256!==digest||canonical.size!==bytes.byteLength)throw new IntegrationError('box','integrity','Artifact bytes differ from the approved canonical digest.');
     const ensure=async()=>{if(stableArtifact(await this.#artifact(id,revision))!==stableArtifact(canonical))stale('box');};
-    const c=this.#connectors.box!;
+    const c=this.#connector('box');
     const adapter=new BoxArchive(c.gateway,{scope:this.#scope,folderId:c.folderId,authorize:this.#gate(a,['archive-upload'],ensure)});
     const lock=JSON.stringify([id,revision]);if(this.#pinsBusy.has(lock))throw new IntegrationError('box','conflict','Another archive operation is in progress.');
     this.#pinsBusy.add(lock);
@@ -280,7 +312,7 @@ export class SponsorWorkflows {
     if(!record)throw new IntegrationError('box','unavailable','No immutable pin for this approved revision.');
     const pin=structuredClone(record);this.#assertPin(pin,canonical);
     const ensure=async()=>{const current=await this.#artifact(id,revision),p=await this.#read('box',()=>this.#records.artifactPin(this.#scope,id,revision));if(stableArtifact(current)!==stableArtifact(canonical)||!p||canonicalPin(p)!==canonicalPin(pin))stale('box');};
-    const c=this.#connectors.box!;
+    const c=this.#connector('box');
     const adapter=new BoxArchive(c.gateway,{scope:this.#scope,folderId:c.folderId,authorize:this.#gate(a,['archive-download'],ensure)});
     await this.#claim(a);
     const bytes=await adapter.download(pin.privateBox);await this.#allow(a,'deliver');await ensure();
@@ -302,7 +334,7 @@ export class SponsorWorkflows {
     const canonical:CanonicalMemory[]=[];
     for(const k of keys){const r=await this.#memory(k.kind,k.sourceId);if(!r||r.revision!==k.expectedRevision)stale('pinecone');approved(r.status,'pinecone');canonical.push(r);}
     const ensure=async()=>{for(const r of canonical){const c=await this.#memory(r.kind,r.sourceId);if(!c||stableMemory(c)!==stableMemory(r))stale('pinecone');}};
-    const c=this.#connectors.pinecone!,adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-upsert'],ensure)});
+    const c=this.#connector('pinecone'),adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-upsert'],ensure)});
     await this.#claim(a);
     const receipt=await adapter.upsert(canonical.map(r=>({kind:r.kind,sourceId:r.sourceId,revision:r.revision,title:r.title,body:r.body,approved:true})));
     await this.#allow(a,'deliver');await ensure();
@@ -315,7 +347,7 @@ export class SponsorWorkflows {
     const query=boundedText(input.query,'pinecone',4000,'query'),topK=input.topK??5,kind=input.kind===undefined?undefined:memoryKind(input.kind);
     if(!Number.isSafeInteger(topK)||topK<1||topK>20)invalid('pinecone','Invalid search count.');
     const a=await this.#admit(ctx,'pinecone','search-approved-memory',[],[sha(query),topK,kind]);
-    const c=this.#connectors.pinecone!,adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-search'],()=>{})});
+    const c=this.#connector('pinecone'),adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-search'],()=>{})});
     await this.#claim(a);
     const proposed=await adapter.search(query,{topK,kind});
     const hits:(CanonicalMemory&{score:number})[]=[];const seen=new Set<string>();
@@ -355,7 +387,7 @@ export class SponsorWorkflows {
     const r=await this.#utterance(id,a);if(r.revision!==revision)stale('deepgram');
     if(r.sha256!==digest||r.size!==bytes.length)throw new IntegrationError('deepgram','integrity','Recorded bytes differ from consented content.');
     const ensure=async()=>{if(stableUtterance(await this.#utterance(id,a))!==stableUtterance(r))stale('deepgram');};
-    const c=this.#connectors.deepgram!,adapter=new DeepgramSpeech(c.gateway,{...c,scope:this.#scope,authorize:this.#gate(a,['transcribe-recorded'],ensure,{audioMs:r.durationMs})});
+    const c=this.#connector('deepgram'),adapter=new DeepgramSpeech(c.gateway,{...c,scope:this.#scope,authorize:this.#gate(a,['transcribe-recorded'],ensure,{audioMs:r.durationMs})});
     await this.#claim(a);
     const t=await adapter.transcribe({bytes,mimeType:r.mimeType,diarize:r.participantIds.length>1});
     if(t.words.length>5000||Buffer.byteLength(t.transcript)>32_000||t.words.some(w=>w.end*1000>r.durationMs+1000||Buffer.byteLength(w.word)>256||
@@ -380,7 +412,7 @@ export class SponsorWorkflows {
     const a=await this.#admit(ctx,'deepgram','speak-reply',[id],[id,revision],revision);
     const r=await this.#reply(id,a);if(r.revision!==revision)stale('deepgram');
     const ensure=async()=>{if(stableReply(await this.#reply(id,a))!==stableReply(r))stale('deepgram');};
-    const c=this.#connectors.deepgram!,adapter=new DeepgramSpeech(c.gateway,{...c,scope:this.#scope,authorize:this.#gate(a,['synthesize-speech'],ensure,{speechChars:[...r.text].length})});
+    const c=this.#connector('deepgram'),adapter=new DeepgramSpeech(c.gateway,{...c,scope:this.#scope,authorize:this.#gate(a,['synthesize-speech'],ensure,{speechChars:[...r.text].length})});
     await this.#claim(a);
     const result=await adapter.speak(r.text);await this.#allow(a,'deliver');await ensure();
     return {audio:result.bytes,mimeType:result.mimeType,evidence:this.#evidence(a,[{id,revision,approvalId:r.approvalId,sha256:sha(r.text)}],{audioSha256:sha(result.bytes),audioBytes:result.bytes.length,characters:[...r.text].length,mode:result.mode})};
