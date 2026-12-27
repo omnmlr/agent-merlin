@@ -8,6 +8,8 @@ import { Modal } from './Modal';
 import { VoicePanel } from './VoicePanel';
 import { callReducer, idleCall, callRehearsalAllowed } from './call-rehearsal';
 import { CallRehearsalControls, callRehearsalPresence } from './CallRehearsalControls';
+import { christmasIntent } from './christmas';
+import { ChristmasDecor, ChristmasSweater } from './ChristmasDecor';
 import { WorkspacePreviewFrame } from './WorkspacePreview';
 import { currentWorkspacePreview, previewKey, WORKSPACE_PREVIEW_ID } from './preview-client';
 import type { Agent } from './managed';
@@ -106,6 +108,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [createOpen,setCreateOpen]=useState(false);
   const [voiceOpen,setVoiceOpen]=useState(false);
   const [call,sendCall]=useReducer(callReducer,idleCall);
+  const [christmas,setChristmas]=useState(false);
+  const [christmasAnnouncement,setChristmasAnnouncement]=useState('');
   const [composerOpen,setComposerOpen]=useState(false);
   const [toolsOpen,setToolsOpen]=useState(false);
   const [inputMode,setInputMode]=useState<'keyboard'|'pointer'>('keyboard');
@@ -138,6 +142,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const projectMenuRef=useRef<HTMLDivElement>(null);
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
+  const festive=isFixture&&christmas;
+  const setHoliday=(on:boolean)=>{setChristmas(on);setChristmasAnnouncement(on?'Christmas mode on.':'Christmas mode off.');};
   const callAllowed=isFixture&&callRehearsalAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,window.location.search);
   const callActive=callAllowed&&call.phase!=='idle';
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
@@ -166,7 +172,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const scope=voiceScope.current;
     if(voiceOpen&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role))closeVoice();
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
-  const clearContext=()=>{sendCall({type:'hangup'});closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+  const clearContext=()=>{setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -300,6 +306,10 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const submitDirection=async(event:React.FormEvent)=>{
     event.preventDefault();
     if(!client||!snapshot||!direction.trim()||busy)return;
+    // Only a direct, whole-utterance local presentation command can consume input.
+    // Never intercept object-bound feedback or an active Core workspace.
+    const holiday=isFixture&&!selection?christmasIntent(direction):null;
+    if(holiday==='on'||holiday==='off'&&festive){setHoliday(holiday==='on');setDirection('');setReceipt('');setError('');closeComposer();return;}
     if(selection&&!selectedCurrent){setError('That selection is stale. Select again before directing the agent.');return;}
     const active=client,projectId=snapshot.project.id,text=direction.trim(),draft=direction;
     const selectedAtStart=selectedCurrent,selectionRun=selectionEpoch.current,workspaceRun=epoch.current;
@@ -422,7 +432,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined}>
+  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined} data-christmas={festive?'true':undefined}>
+    <span className="sr-only" role="status">{christmasAnnouncement}</span>
     <header className="app-header">
       <div className="workspace-identity">
         <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>{setToolsOpen(false);setProjectMenu(v=>!v);}}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={14}/></button>
@@ -433,6 +444,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
         <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="layers" size={19}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
+            {festive&&<button className="workspace-option" aria-label="Turn Christmas mode off" onClick={()=>{setHoliday(false);setToolsOpen(false);toolsButton.current?.focus();}}><span>Turn Christmas mode off</span></button>}
             <button className="workspace-option" aria-label="Show managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="activity" size={17}/><span>Agents</span>{approvalWaiting&&<span className="option-alert"/>}</button>
             <button className="workspace-option" aria-label="Show activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity"/><span>Activity</span></button>
             <button className="workspace-option" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock"/><span>Requirements</span></button>
@@ -446,6 +458,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     </header>
     <main className="workspace">
       <MerlinBackground variant="field" active={presence.phase==='working'||presence.phase==='recording'}/>
+      {festive&&<ChristmasDecor/>}
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
         :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{STAGING&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
@@ -460,7 +473,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
         {approvalWaiting&&panel!=='agents'&&<button className="approval-callout" onClick={()=>{setPanel('agents');closeInspector();}}><span className="approval-pin"/> Review waiting approval <Icon name="arrow" size={13} style={{transform:'rotate(90deg)'}}/></button>}
         <div className="command-dock presence-dock" data-open={composerOpen?'true':'false'}>
-          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
+          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
           {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
           <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.detail}><strong>Merlin</strong><span className="presence-status-line">{compactPresenceLabel(presence)}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={13}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}

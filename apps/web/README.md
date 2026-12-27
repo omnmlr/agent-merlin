@@ -442,3 +442,17 @@ write project state or use Core. The public and staging builds do not expose it.
 The existing recorded-voice workflow is unchanged. A real live call is not yet
 qualified. Tests: `npm run test -w @merlin/web`; for the browser test use a local
 sandbox-capable Chromium: `CHROMIUM_PATH=/path/to/chromium node apps/web/tests/call-rehearsal-browser.mjs`.
+
+### Local fixture Christmas mode
+
+In the local fixture's compact wizard, open the direction composer and submit
+“Turn on the Christmas lights”, “Christmas mode”, or “Put on your ugly Christmas sweater”.
+The wizard wears an original deliberately gaudy CSS knit, and the canvas gets
+multicolored bulbs, snowflakes and candy stripes. Explicit “Turn Christmas mode off”
+or the temporary Workspace options command removes every decoration. Normal mode
+does not change; festive mode is session-local and clears on workspace change.
+Questions, unrelated Christmas discussion and object-bound directions are not
+presentation commands. This is intentionally a typed local fixture feature;
+no agent dispatch, voice activity, audio, remote assets or provider integration.
+Reduced-motion preferences disable the decorative animation. Browser smoke:
+`node apps/web/tests/christmas-browser.mjs` (sandboxed Chromium required).

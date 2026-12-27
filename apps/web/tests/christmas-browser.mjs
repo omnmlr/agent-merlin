@@ -1,0 +1,43 @@
+// Local fixture only, no browser permission bypass, network or audio.
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {createServer} from 'vite';
+import {fileURLToPath} from 'node:url';
+const web=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,server:{host:'127.0.0.1',port:4971,strictPort:true}});
+let browser;
+try{
+ await web.listen();
+ const origin='http://127.0.0.1:4971';
+ browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
+ const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+ let external=0,api=0,errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',route=>{const u=new URL(route.request().url());if(u.origin!==origin){external++;return route.abort();}if(u.pathname.startsWith('/api/')){api++;return route.abort();}return route.continue();});
+ await page.goto(origin+'/?fixture=1');
+ const shell=page.locator('.app-shell');
+ const enter=async text=>{await page.getByRole('button',{name:'Open Merlin controls'}).click();await page.getByRole('textbox',{name:'Direction for Merlin'}).fill(text);await page.getByRole('button',{name:'Submit direction'}).click();};
+ await page.getByRole('button',{name:'Open Merlin controls'}).waitFor();
+ assert.equal(await shell.getAttribute('data-christmas'),null);
+ assert.equal(await page.locator('.christmas-decor').count(),0);
+ await enter('Turn on the Christmas lights');
+ await page.locator('[data-christmas=true] .christmas-decor').waitFor();
+ assert.equal(await page.locator('.christmas-garland i').count(),20);
+ assert.equal(await page.locator('.christmas-knit').count(),1);
+ assert.equal(await page.locator('.christmas-flakes span').first().evaluate(el=>getComputedStyle(el).animationName),'none');
+ assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ if(process.env.CHRISTMAS_SCREENSHOT)await page.screenshot({path:process.env.CHRISTMAS_SCREENSHOT});
+ await enter('turn the Christmas lights off');
+ await page.locator('.christmas-decor').waitFor({state:'detached'});
+ assert.equal(await shell.getAttribute('data-christmas'),null);
+ assert.equal(await page.locator('.christmas-knit').count(),0);
+ await enter('Christmas mode');
+ await page.getByRole('button',{name:'Workspace options'}).click();
+ await page.getByRole('button',{name:'Turn Christmas mode off'}).click();
+ await page.locator('.christmas-decor').waitFor({state:'detached'});
+ await enter('When is Christmas?');
+ await page.getByRole('status').filter({hasText:'Direction recorded locally'}).waitFor();
+ assert.equal(await page.locator('.christmas-decor').count(),0);
+ assert.deepEqual({external,api,errors},{external:0,api:0,errors:[]});
+ console.log('PASS local typed Christmas request and removal, accessible off control, reduced motion, no network or overflow');
+} finally {await browser?.close();await web.close();}
