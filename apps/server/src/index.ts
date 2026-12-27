@@ -16,7 +16,8 @@ export type { WorkOSStagingConfig } from './workos-auth.ts';
 export { makeCounterFixture,counterFixtureActions } from './fixtures.ts';
 export { makeMessageFixture,messageFixtureActions } from './message-fixture.ts';
 export type * from './types.ts';
-export type { ManagedAgentsConfig, FixtureManagedWorker, LiveManagedWorker, LiveOperationAuthorization } from './managed-agents.ts';
+export type { ApprovalContext, VerifiedApprovalContext } from './managed-lineage.ts';
+export type { ManagedAgentsConfig, FixtureManagedWorker, LiveManagedWorker, LiveOperationAuthorization, ManagedApprovalPreview } from './managed-agents.ts';
 
 function start(): void {
   const authMode=process.env.MERLIN_AUTH_MODE;

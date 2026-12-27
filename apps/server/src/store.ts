@@ -586,6 +586,8 @@ export class CoreStore {
          AND i.operation='steer' AND i.expected_turn_id=? AND o.status<>'complete' LIMIT 1`).get(projectId,sessionId,threadId,turnId))
       return {status:'unavailable',reason:'ambiguous_turn'};
     const submissionId=start.payload.submissionId;
+    const submissionStarts=this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.turn.accepted','submissionId',submissionId);
+    if(submissionStarts.length!==1||submissionStarts[0]!.id!==start.id)return {status:'unavailable',reason:'ambiguous_turn'};
     const row=this.db.prepare(`SELECT i.*,o.status AS operation_status,o.response AS operation_response FROM managed_instruction_events i
       JOIN managed_operations o ON i.project_id=o.project_id AND i.request_id=o.id
       WHERE i.project_id=? AND i.session_id=? AND i.thread_id=? AND i.actor_id=? AND i.submission_id=?`)

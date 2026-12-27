@@ -386,7 +386,7 @@ export class ManagedAgentManager {
     const digest=fingerprint(jsonObject({
       version:'managed-approval-lineage-v1',ownerId,adapterDigest:preview.digest,approvalId:preview.approvalId,
       projectId:preview.projectId,sessionId:preview.sessionId,threadId:preview.threadId,turnId:preview.turnId,
-      itemId:preview.itemId,method:preview.method,expiresAt:preview.expiresAt,context,canAccept
+      itemId:preview.itemId,method:preview.method,expiresAt:preview.expiresAt,context,canAccept,adapterCanAccept:preview.canAccept
     }));
     return {...preview,adapterCanAccept:preview.canAccept,digest,canAccept,context};
   }
