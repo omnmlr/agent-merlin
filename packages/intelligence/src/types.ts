@@ -133,8 +133,9 @@ export interface Host {
   /** Authoritative admission lookup. No automatic retry of a missing receipt. */
   lookup?(command: Command, signal: AbortSignal): Maybe<Receipt>;
   /** Independent driver in a separate, deterministic sandbox. */
-  isolate?(pin: { projectId: string; surfaceId: string; intentId: string; revision: number },
-    signal: AbortSignal): Maybe<{ driver: ReplayDriver; initialRevision: number; review?: Event }>;
+  isolate?(pin: { projectId: string; surfaceId: string; intentId: string; revision: number;
+    projectRevision: number; artifact: ArtifactRef },
+    signal: AbortSignal): Maybe<{ driver: ReplayDriver; initialRevision: number; review?: Event; close?(): Maybe<void> }>;
 }
 
 export interface Options {

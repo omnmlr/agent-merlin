@@ -93,10 +93,16 @@ export async function replay(s: State, j: Job, host: Host, signal: AbortSignal):
   const req = s.intents.find(i => i.id === j.intentId && i.status === 'approved');
   const current = surface(s, j.target?.surfaceId);
   check(req && current?.artifact && s.workspace && host.isolate, 'missing_isolation');
-  const scoped = await host.isolate({ projectId: s.projectId, surfaceId: current.id,
-    intentId: req.id, revision: current.revision }, signal);
-  return verifyRequirement(parseRequirement(req), {
-    projectId: s.projectId, projectRevision: s.workspace.project.revision, surfaceId: current.id,
-    initialRevision: scoped.initialRevision, artifact: parseArtifactRef(current.artifact),
-  }, checked(scoped.driver), { signal, ...(scoped.review ? { review: parseEvent(scoped.review) } : {}) });
+  const artifact = parseArtifactRef(current.artifact);
+  const projectRevision = s.workspace.project.revision;
+  const scoped = await host.isolate({ projectId: s.projectId, surfaceId: current.id, projectRevision,
+    artifact: structuredClone(artifact), intentId: req.id, revision: current.revision }, signal);
+  try {
+    signal.throwIfAborted();
+    return await verifyRequirement(parseRequirement(req), {
+      projectId: s.projectId, projectRevision, surfaceId: current.id, initialRevision: scoped.initialRevision, artifact,
+    }, checked(scoped.driver), { signal, ...(scoped.review ? { review: parseEvent(scoped.review) } : {}) });
+  } finally {
+    await scoped.close?.();
+  }
 }

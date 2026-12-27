@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "build": "npm run typecheck",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "test:browser": "node --experimental-strip-types --test test/browser.mjs",
     "demo": "node --experimental-strip-types demo.mjs"
   },
   "dependencies": {
