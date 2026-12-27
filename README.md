@@ -1,8 +1,22 @@
 # Agent Merlin
 
-An open-source, persistent visual collaboration environment for humans and their existing AI agents.
+**A workspace for working *with* AI agents, not just talking to them.**
 
-**Status:** local integration prototype in development for Fly.io Hack-mas 2026. Shared protocol, authenticated Core, adaptive canvas, managed-agent transport, sponsor adapters and a synthetic message-service demonstrator have been assembled. No live provider inference, deployed Sprite, or completed sponsor integration is claimed.
+Imagine pointing at something an agent is building, explaining what should change, and watching the next version take shape. Merlin is an open-source project that brings an agent's work, your instructions and the evidence of what changed onto one shared visual canvas.
+
+[**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Source and tests](https://github.com/omnmlr/agent-merlin/actions/runs/52092402277)
+
+The public preview is a **static, browser-local fixture**. Try selecting an object, making an actual visual change and inspecting its revision without signing in. It does not connect to a model, Sprite, provider account or private Core.
+
+## Why Merlin?
+
+Most agent workflows separate the conversation from the thing being built. Merlin brings them together, with three principles:
+
+- **See the work.** An adaptive canvas can display real artifacts and observable working state rather than simulated progress.
+- **Direct the work in context.** An instruction can be bound to an exact revision and selected object, rather than an agent having to guess what “this button” means.
+- **Verify what changed.** A correction can become a reviewed, independently measurable requirement, so an agent's claim is not the only evidence that a change worked.
+
+The long-term vision is a persistent, collaborative workspace for existing agents, starting with coding and design workflows. Existing agents do the work; Merlin provides the coordination, context, review and verification. The current prototype deliberately focuses on bounded workflows instead of claiming it can control every application.
 
 ## Try Merlin locally — no account or model key needed
 
@@ -18,6 +32,22 @@ fixture, not a running model: select an object in the included website,
 change its color or corners, apply the change, and inspect the resulting
 revision. No provider, Core connection, or cloud account is required.
 
+## What has been demonstrated?
+
+| Stage | Evidence | Boundary |
+| --- | --- | --- |
+| Public preview | Interactive local selection, real rendered correction and revision | Offline fixture; no deployed agent |
+| Main source | [8f24bab](https://github.com/omnmlr/agent-merlin/commit/8f24bab293c6f3f4d7c1545c264e34c78a691236) · [35/35 hosted CI steps passed](https://github.com/omnmlr/agent-merlin/actions/runs/52092402277) | Synthetic managed worker, persistent Core/preview, independent evidence, reviewed audio and auth tests; no live inference |
+| Private Fly release | [fd56062](https://github.com/omnmlr/agent-merlin/commit/fd56062e3b4b6b94de8ab00e2133da451dadb4d4) built on an actual private Fly Sprite; 11 integration checks passed; private ingress verified | Protected infrastructure and fixture execution, **not** a live agent or native connector qualification |
+| Separate development candidate | [674dca6](https://github.com/omnmlr/agent-merlin/commit/674dca6b1af5249e797e16ce5f27085af2ec5cdd) · 402 ordinary tests and local signed-mock HTTPS browser qualification | Unmerged, not production; hosted guard remains **HOLD** |
+
+The candidate adds a private owner structured-design flow: create a bounded
+document, select its actual button, specify a dimension change, review the
+measured proposal, explicitly approve and independently verify the result.
+Its browser qualification checks actual measured width/height and preservation,
+not a live model or arbitrary executable editing. The main-source, candidate,
+public preview and private Fly release are deliberately distinct milestones.
+
 ## Verify the real local workflow
 
 ```sh
@@ -27,52 +57,64 @@ npm run test:all
 npm run replay
 ```
 
-The replay deliberately keeps the original synthetic message-service defect
-(4/5 behavior groups pass). A zero harness exit confirms it observed the
-mismatch and preserved the approval; it does **not** mean a worker fixed it.
+The replay deliberately retains the original synthetic message-service defect
+(4/5 behavior groups pass). A zero harness exit demonstrates that the mismatch
+and approval were preserved, not that a worker fixed it.
 
-For a distinct real browser verification of managed synthetic worker output,
-immutable previews, owner-reviewed correction evidence and local duplex
-audio, see [the judge/demo guide](docs/judge-demo.md). These workflows have
-independent tests, not a live model or sponsor claim. To interact with the
-authenticated persistent message fixture, follow the
-[local integration demo](docs/integration-demo.md). The
-[verification guide](docs/verification.md) details the test gates and
-[specific hosted CI results](https://github.com/omnmlr/agent-merlin/actions/workflows/ci.yml).
+See the [judge/demo guide](docs/judge-demo.md) for the precise local browser
+checks: a real deterministic subprocess produces artifacts; exact revision
+publication and independent measurements expose a correction and its
+regression; local duplex audio can be interrupted. For persistent Core state
+and reconnect, use the [local integration demo](docs/integration-demo.md).
+The [verification guide](docs/verification.md) documents the wider test gates;
+its earlier integration notes are historical, while the table above pins the
+current reference results explicitly.
 
-**License:** [MIT](LICENSE). Third-party dependencies and any separately identified assets remain subject to their own licenses.
+## Architecture
 
-## Product goal
+The browser and Core share revisioned contracts. Artifacts, selections,
+corrections and approvals stay project-scoped. Existing workers and service
+integrations are separate adapters, not part of the trusted UI.
 
-Merlin turns ongoing agent work into real, interactive workspaces. A person can converse with Merlin, inspect and directly manipulate the work being done, and translate an approved correction into a reproducible requirement. Existing agents such as Codex remain the workers. Merlin provides the shared environment, persistent context, coordination and verification.
+| Component | Role |
+| --- | --- |
+| `apps/web` | Adaptive canvas, contextual controls and Merlin presence |
+| `apps/server` | Authenticated HTTP/streaming, persistence, lifecycle and approval authority |
+| `packages/protocol` | Revisioned surfaces, objects, events, actions and artifact contracts |
+| `packages/agent-adapters` | Managed-worker transport, starting with Codex |
+| `packages/intent` + `packages/evidence-runtime` | Reviewed corrections and independent, bounded Chromium evidence |
+| `packages/intelligence` | Intent coordination and exact receipt reconciliation |
+| `packages/workspace-preview` | Immutable scoped artifact publication |
+| `packages/voice-runtime` | Private audio capture, reviewed replies and local duplex transport |
+| `packages/presence-visual` | Accessible animated Merlin character |
+| `packages/integrations` + `infra/sprites` | Fly/Sprites, Box, Pinecone, Deepgram and WorkOS adapter and operator boundaries |
+| `examples/`, `tests/`, `docs/` | Disposable demonstrators, regression gates and reproducible evidence |
 
-## Architecture and ownership
+See [shared contracts](docs/contracts-v0.md) and the [end-to-end acceptance protocol](tests/README.md).
 
-- `apps/web` — responsive browser canvas, live working surfaces, voice and interaction shell.
-- `apps/server` — session orchestration, durable project/event state, authenticated HTTP and streaming events, job lifecycle.
-- `packages/protocol` — stable shared contracts for events, surfaces, artifacts, actions, selection and revisions.
-- `packages/agent-adapters` — supported managed-agent interfaces, starting with Codex; future ACP/MCP adapters.
-- `packages/integrations` — Fly/Sprites, Box, Pinecone, Deepgram, WorkOS adapters and explicit capability checks.
-- `packages/intent` — visual-feedback compiler with explicit owner review and independently measured verification.
-- `packages/evidence-runtime` — pinned, bounded Chromium observation of local reviewed artifacts.
-- `packages/intelligence` — local intent coordination and durable fixture receipt reconciliation; Core includes a default-disabled owner-only fixture host.
-- `packages/workspace-preview` — immutable, scoped preview publication.
-- `packages/voice-runtime` — private recorded audio, reviewed reply playback and tested local duplex transport.
-- `packages/presence-visual` — the approved blue Merlin character, lossless local artwork, accessible animated presence and state.
-- `examples/` — synthetic, disposable sample projects whose behavior can be demonstrated and tested.
-- `tests/` — integration, regression, permissions and end-to-end gates.
-- `docs/` — decisions, demo plan, setup and limitations.
+## Hack-mas qualification
 
-## Shared boundary v0
+Merlin is being built for [Fly.io Hack-mas 2026](https://fly.io/hackmas/).
+The official requirements include an agent running on a Fly Sprite and at
+least one actual connector. The private Fly fixture release demonstrates real
+infrastructure, but it does not by itself satisfy live-agent/connector
+qualification.
 
-Use Node.js 22+, TypeScript, npm workspaces, React/Vite for the browser, and a lightweight HTTP/WebSocket server. An implementation may be independently runnable before monorepo integration. Represent a canvas as a revisioned collection of surfaces and objects, with stable identifiers and provenance. Events include id, projectId, timestamp, source, type and payload. All changes are scoped to the project and use expected revisions where applicable. Render a real artifact or clearly label a fixture. Stream actual observable work/tool events, never private model reasoning or fabricated progress.
+Real WorkOS sign-in, real Deepgram speech through the Sprite, actual model or
+managed-agent execution, Box archive/readback and Pinecone retrieval remain
+unqualified. Adapter tests and local synthetic speech do not imply live
+provider access, eligibility for a partner prize or a completed submission.
+See the [qualification matrix](docs/judge-demo.md#3-hack-mas-qualification)
+and [Sprite operator kit](infra/sprites/README.md).
 
-The first end-to-end scenario must establish: a managed agent starts a real task; it produces an executable artifact; the canvas exposes a working interaction; a person's correction carries precise context; a verified requirement can be replayed against later output; a project survives disconnect/restart; unauthorized changes are denied.
+## Safety and license
 
-## Safety and cost
+Project authorization, scoped consent, exact receipts and independent
+verification are explicit boundaries. Generated executable artifacts are
+isolated from the trusted UI. Service keys, private recordings and private
+artifact locators stay out of source control. Deployments, external sends,
+spending and provider access require separate authorization; the public
+fixture does none of them.
 
-No provider keys, tokens, personal recordings or sensitive data in source control. Generated code is sandboxed, not part of the trusted UI. External sends, destructive actions, deployments, account purchases and spending require explicit authorization. Local authorization enforces project boundaries; WorkOS is a separate, unqualified authentication adapter. Provider keys stay in authorized server contexts. Use fixtures until a live integration is explicitly configured, and label fixtures accurately.
-
-The Hack-mas requirements are an eligible new personal agent running on Fly Sprites with at least one actual connector; see [official rules](https://fly.io/hackmas/). Partner integrations are planned, not asserted live. Full film/website/game tooling is an ambition; the prototype should prove a narrowly chosen actual workflow.
-
-Start from a clean branch and keep tests and checkpoint commits with each meaningful change. Do not publish fabricated benchmarks or imply completed tests. No third-party code reuse without checking and honoring its license, and disclose any pre-existing components.
+[MIT](LICENSE). Third-party dependencies and separately identified assets
+remain subject to their own licenses.
