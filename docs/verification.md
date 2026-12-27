@@ -74,7 +74,7 @@ npm run test:browser:preview-canvas
 
 The browser scripts support an explicitly installed Chromium executable via
 `CHROMIUM_PATH`. For the intent, evidence-runtime, intelligence evidence,
-intent-evidence Core host and presence browser gates, use a maintained
+intent-evidence Core host, presence and visual selection browser gates, use a maintained
 installation that can launch with Chromium sandbox enabled. CI uses the
 Ubuntu runner's installed Google Chrome at `/opt/google/chrome/chrome` for
 these gates and first requires a real offline sandbox-enabled launch with no
@@ -115,7 +115,12 @@ disabled by default. Its new HTTP tests use inert finite provider transports,
 a real SQLite authority journal and disposable local synthetic input; they
 are not evidence of native provider access, actual recorded voice, or paid
 operations. See the [Core sponsor host route contracts](../apps/server/README.md#sponsor-host-authority-box-pinecone-deepgram)
-and the integration record's outstanding native qualification gates.
+and the integration record's outstanding native qualification gates. The later
+[approved-memory readback contract](../packages/integrations/PINECONE-READBACK.md)
+is explicitly synthetic in Core; the [preview archive contract](../packages/integrations/PREVIEW-ARCHIVE-CONTRACT.md)
+is an isolated proof, not a Core route or real upload. Box checkpoint and
+memory readback tests do not establish a native connector or consent gate
+beyond their fixture scope.
 
 ## Observable backend evidence
 
@@ -139,13 +144,16 @@ exit as success.
 ## Evidence limits and review
 
 - A workflow file is not proof that all hosted gates passed. [Run #24 at main 277c991](https://github.com/omnmlr/agent-merlin/actions/runs/52079943951) passed install, build, workspace/integration/Sprite and early browser gates, then failed launching the sandboxed Playwright developer Chromium on Ubuntu. Later browser gates were skipped. Inspect
-  [Draft PR run #26](https://github.com/omnmlr/agent-merlin/actions/runs/52081105853) verified the runner-installed Chrome sandbox preflight and passed intent, evidence, preview and voice. It later failed on the older Aurora mobile selection test; a real bridge-readiness gate and new Azure visuals were independently qualified locally, but hosted green remains unverified. Inspect the [actual run for the reviewed commit](https://github.com/omnmlr/agent-merlin/actions/workflows/ci.yml).
+  [Draft PR run #26](https://github.com/omnmlr/agent-merlin/actions/runs/52081105853) verified the runner-installed Chrome sandbox preflight and passed intent, evidence, preview and voice. It later failed on the older Aurora mobile selection test; a real bridge-readiness gate and new Azure visuals were independently qualified locally at that historical point. This earlier failure is not the status of later reviewed source.
+- Exact [PR 6 head 39b5c89](https://github.com/omnmlr/agent-merlin/commit/39b5c89d93fafa33b731c41a8bdab2d9d5c8e3cc) passed [37/37 hosted quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52132567820). Its merge [7882156](https://github.com/omnmlr/agent-merlin/commit/78821561056268a3aa62d81f2990d900fd57e259), verified with a zero-file source diff, passed [37/37 natural main quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52134607285). These checks qualify the reviewed source and the synthetic local fixture only. See the [judge/demo guide](judge-demo.md#2-verify-the-difficult-workflow-without-credentials) for the built static inventory and its deployment boundary. Inspect the [actual run for any later reviewed commit](https://github.com/omnmlr/agent-merlin/actions/workflows/ci.yml).
+- The subsequent [PR 8 main push](https://github.com/omnmlr/agent-merlin/actions/runs/52140358559) passed 37/37 quality steps with the bounded offline voice components; their additional loopback browser evidence is described in the [combined offline voice qualification](combined-offline-voice-qualification.md). [PR 9 head a5836a2](https://github.com/omnmlr/agent-merlin/commit/a5836a27093ed62a0f8b3ab3b3fae21ecdb63c8d) passed [37/37 hosted steps](https://github.com/omnmlr/agent-merlin/actions/runs/52140730334), then exact zero-file-diff merge [7b7c560](https://github.com/omnmlr/agent-merlin/commit/7b7c56042206a4ec439461d6f28f640bff95f5fb) passed [37/37 natural main quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52142148446). This is offline and synthetic integration evidence, including fixture-only memory readback and the distinct preview archive contract; no live Box/Pinecone data operation, full call or production agent is established.
 - Local fixture, browser rendering and deterministic model/provider transport
   tests are distinct from actual authenticated model/provider calls. The
   initial canvas lane could not run Chromium locally when its download was
   refused. The integration candidate subsequently ran actual headless Chromium
   locally against both standalone and authenticated Core fixtures. Its two
-  browser QA suites passed, but the CI browser gate must still run independently.
+  browser QA suites passed; no later CI result should be inferred from those
+  historical local runs.
 - A live repair requires actual managed-agent file changes, an independent
   regression run and unchanged approved expectations, with real endpoint and
   permission checks. A live sponsor demonstration requires genuine scoped
