@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {GatewayClient,pineconeNamespace,IntegrationError,SponsorWorkflows,SponsorBudget,FixtureSponsorJournal,
   type SponsorLimit,type SponsorRecords,type SponsorContext,type SponsorWorkflowsConfig,type SponsorAuthorization,
   type CanonicalArtifact,type ArtifactPin,type CanonicalMemory,type CanonicalUtterance,type CanonicalReply,type SpeechConsent,
-  type FetchLike} from '../src/index.ts';
+  type FetchLike,type TrustedArtifactSource,type TrustedArtifactChunk} from '../src/index.ts';
 
 const scope={tenantId:'tenant-a',projectId:'project-a'};
 const actorId='francis-fixture';
@@ -26,8 +26,7 @@ function wav(){
 }
 const noSecrets=(init?:RequestInit)=>{const h=new Headers(init?.headers);for(const k of ['authorization','api-key','x-api-key','cookie'])assert.equal(h.has(k),false);assert.equal(init?.redirect,'manual');};
 const memKey=(kind:string,id:string)=>kind+':'+id;
-function makeFixture(partial:Partial<SponsorWorkflowsConfig>={}){
-  const original=Buffer.from('Synthetic approved artwork, revision 2.');
+function makeFixture(partial:Partial<SponsorWorkflowsConfig>={},original=Buffer.from('Synthetic approved artwork, revision 2.')){
   const audio=new Uint8Array([1,2,3,4,5]);
   const artifact:CanonicalArtifact={...scope,artifactId:'hero-artifact',revision:2,approvalId:'approve-art',status:'approved',kind:'image',filename:'hero.txt',mimeType:'text/plain',sha256:sha(original),size:original.length};
   const pinMap=new Map<string,ArtifactPin>();
@@ -69,8 +68,18 @@ function makeFixture(partial:Partial<SponsorWorkflowsConfig>={}){
         assert.equal(init?.method,'POST');assert.ok(init?.body instanceof Uint8Array);
         const body=Buffer.from(init!.body),text=body.toString('utf8'),attrs=text.match(/\r\n\r\n(\{[^\r\n]+\})\r\n/);
         assert.ok(attrs);const meta=JSON.parse(attrs![1]!);assert.deepEqual(meta.parent,{id:'42'});
-        assert.ok(text.includes(original.toString('utf8')));
-        boxFile={id:'123456',name:meta.name,bytes:Buffer.from(original),folder:'42'};
+        // Independently recover the actual binary multipart part (not the
+        // fixture's original input) before acknowledging metadata and storage.
+        const boundary=new Headers(init?.headers).get('content-type')?.split('boundary=')[1];
+        assert.ok(boundary);const suffix=Buffer.from('\r\n--'+boundary+'--\r\n');
+        assert.deepEqual(body.subarray(-suffix.length),suffix);
+        const fileHeader=body.indexOf(Buffer.from('Content-Disposition: form-data; name="file"'));
+        assert.ok(fileHeader>=0);
+        const fileStart=body.indexOf(Buffer.from('\r\n\r\n'),fileHeader)+4;
+        assert.ok(fileStart>fileHeader);
+        const actual=Buffer.from(body.subarray(fileStart,-suffix.length));
+        assert.deepEqual(actual,original);
+        boxFile={id:'123456',name:meta.name,bytes:actual,folder:'42'};
         return json({entries:[{id:boxFile.id}]},201);
       }
       assert.ok(boxFile);
@@ -360,4 +369,74 @@ test('injected gateway availability remains synthetic/unverified after actual va
     assert.match(explicit.availability().message,/Injected fixture/);
     assert.equal(calls,0);
   }finally{globalThis.fetch=original;}
+});
+
+
+function largerFixture(){
+  const bytes=Buffer.alloc(1024*1024+17);
+  for(let i=0;i<bytes.length;i++)bytes[i]=i%251;
+  const f=makeFixture({},bytes),reads:{offset:number;length:number}[]=[];
+  let alter:(chunk:TrustedArtifactChunk)=>TrustedArtifactChunk=c=>c;
+  const source:TrustedArtifactSource={maxBytes:2*1024*1024,readChunk(ref,offset,length,signal){
+    assert.equal(signal.aborted,false);assert.deepEqual(ref,{...scope,artifactId:f.artifact.artifactId,revision:2,approvalId:f.artifact.approvalId,sha256:f.artifact.sha256,size:f.original.length});
+    reads.push({offset,length});
+    return alter({...ref,offset,bytes:Buffer.from(f.original.subarray(offset,offset+length)),eof:offset+length===f.original.length});
+  }};
+  return {...f,source,reads,alter:(fn:typeof alter)=>{alter=fn;},trusted:(overrides:Partial<SponsorWorkflowsConfig>={})=>new SponsorWorkflows({...f.config,trustedArtifactSource:source,...overrides})};
+}
+const largeInput={artifactId:'hero-artifact',expectedRevision:2};
+test('trusted larger artifact handoff reads bounded exact chunks and archives one actual immutable binary multipart item',async()=>{
+  const f=largerFixture(),w=f.trusted();
+  const receipt=await w.archiveTrustedArtifact(ctx('large-approved'),largeInput);
+  assert.deepEqual(f.reads,Array.from({length:5},(_,i)=>({offset:i*262144,length:i===4?17:262144})));
+  assert.equal(receipt.evidence.mode,'fixture');assert.equal(receipt.evidence.result,'synthetic-fixture');
+  assert.equal(receipt.evidence.metrics.bytes,f.original.length);assert.equal(receipt.evidence.refs[0]?.sha256,sha(f.original));
+  const retrieved=await w.retrieveArtifact(ctx('large-retrieve'),largeInput);
+  assert.deepEqual(retrieved.bytes,f.original);
+  assert.equal(f.wire.filter(x=>x.method==='POST').length,1);
+  assert.equal(f.config.budget.usage().box.operations,2);
+  assert(f.config.budget.usage().box.bytes>2*f.original.length);
+  const readCount=f.reads.length;
+  await assert.rejects(w.archiveTrustedArtifact(ctx('new-id'),largeInput),err('conflict'));
+  assert.equal(f.reads.length,readCount);
+});
+test('trusted source not configured, over cap, foreign actor/tenant or revision cannot read or dispatch',async()=>{
+  const f=largerFixture();
+  await assert.rejects(f.service.archiveTrustedArtifact(ctx('disabled'),largeInput),err('unavailable'));
+  await assert.rejects(f.trusted({trustedArtifactSource:{...f.source,maxBytes:80*1024}}).archiveTrustedArtifact(ctx('cap'),largeInput),err('too_large'));
+  const w=f.trusted();
+  await assert.rejects(w.archiveTrustedArtifact({...ctx('actor'),actorId:'foreign'},largeInput),err('approval_required'));
+  await assert.rejects(w.archiveTrustedArtifact({...ctx('tenant'),tenantId:'foreign'},largeInput),err('restricted'));
+  await assert.rejects(w.archiveTrustedArtifact(ctx('stale'),{...largeInput,expectedRevision:3}),err('unavailable'));
+  assert.equal(f.reads.length,0);assert.equal(f.wire.length,0);
+  assert.throws(()=>f.trusted({trustedArtifactSource:{...f.source,maxBytes:9*1024*1024}}),err('invalid_input'));
+});
+test('identity, length, EOF, digest and revocation during trusted read fail before dispatch',async()=>{
+  const bads:Array<(c:TrustedArtifactChunk)=>TrustedArtifactChunk>=[
+    c=>({...c,tenantId:'other'}),c=>({...c,approvalId:'other'}),c=>({...c,offset:c.offset+1}),
+    c=>({...c,bytes:c.bytes.subarray(0,-1)}),c=>({...c,eof:true}),
+    c=>{c.bytes[0]^=1;return c;}
+  ];
+  for(const alter of bads){
+    const f=largerFixture();f.alter(alter);
+    await assert.rejects(f.trusted().archiveTrustedArtifact(ctx('bad'),largeInput),err('integrity'));
+    assert.equal(f.wire.length,0);assert.equal(f.config.budget.usage().box.operations,0);
+    assert.equal(f.pinMap.size,0);
+  }
+  const f=largerFixture();f.alter(c=>{f.artifact.status='revoked';return c;});
+  await assert.rejects(f.trusted().archiveTrustedArtifact(ctx('revoked'),largeInput),err('approval_required'));
+  assert.equal(f.reads.length,1);assert.equal(f.wire.length,0);
+  const g=largerFixture();g.alter(c=>{g.controls.denyStage='admit';return c;});
+  await assert.rejects(g.trusted().archiveTrustedArtifact(ctx('downgraded'),largeInput),err('approval_required'));
+  assert.equal(g.reads.length,1);assert.equal(g.wire.length,0);
+});
+test('trusted source cannot exceed provider ceiling and uncertain remote writes use original durable revision fence',async()=>{
+  const f=largerFixture();const b=budgets({box:{maxBytes:80*1024}});
+  await assert.rejects(f.trusted({budget:b}).archiveTrustedArtifact(ctx('budget'),largeInput),err('approval_required'));
+  assert.equal(f.wire.length,0);assert.equal(b.usage().box.operations,0);
+  const g=largerFixture(),w=g.trusted();g.controls.failUpload=true;
+  await assert.rejects(w.archiveTrustedArtifact(ctx('once'),largeInput),err('transport'));
+  await assert.rejects(w.archiveTrustedArtifact(ctx('again'),largeInput),err('conflict'));
+  assert.equal(g.wire.filter(x=>x.method==='POST').length,1);
+  assert.equal(g.config.budget.usage().box.operations,1);assert.equal(g.pinMap.size,0);
 });
