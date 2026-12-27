@@ -112,12 +112,16 @@ export class Inbox {
         (body.kind === 'text' && ['stop', 'status'].includes(interpret(db.current, this.#registry, body.text)?.kind ?? '')),
         'refresh_required');
     }
+    const status = body.kind === 'status' ||
+      (body.kind === 'text' && interpret(db.current, this.#registry, body.text)?.kind === 'status');
     let text: string | undefined;
     db.write('owner.' + body.kind, s => {
       s.lastUserSeq = seq;
+      if (status) return;
       s.planning = null;
       text = this.#handle(s, id, body);
     }, id, [['owner', id, hash], ['owner_seq', String(seq), hash]]);
+    if (status) return;
     this.cancel();
     if (!text || !this.#model) return;
     const controller = new AbortController();

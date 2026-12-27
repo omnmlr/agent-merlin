@@ -118,3 +118,37 @@ test('the worker receives only grounded selection fields and Core v1 retains the
     assert.doesNotMatch(JSON.stringify(lab.store().getView(lab.projectId, lab.actorId)), /shift the margin/);
   }
 });
+
+test('the owner briefing sees Core review requests but cannot decide them or steer through one', async t => {
+  const lab = await studio();
+  const engine = lab.engine();
+  t.after(async () => { engine.close(); await lab.close(); });
+  await engine.refresh();
+  const say = ownerInput(lab, engine);
+  await say('code: approve');
+  const waiting = new Promise((resolve, reject) => {
+    const off = lab.store().subscribe(e => {
+      if (e.type === 'agent.approval.requested') {
+        clearTimeout(timer);
+        off();
+        resolve(e);
+      }
+    });
+    const timer = setTimeout(() => { off(); reject(new Error('missing fixture review')); }, 5000);
+  });
+  const [, request] = await Promise.all([engine.run(), waiting]);
+  await engine.refresh();
+  const brief = engine.briefing();
+  assert.deepEqual(brief.agents[0].observedReviewRequests, [request.payload.approvalId]);
+  assert.equal(brief.agents[0].turn, request.payload.turnId);
+  assert.equal(brief.agents[0].lastItem.stage, 'completed');
+  assert.equal(brief.next.reason, 'worker_review_requested');
+  assert.doesNotMatch(JSON.stringify(brief), /PRIVATE_|UNTRUSTED|echo synthetic|Bearer /);
+  await say('Correction: adjust the outline');
+  assert.equal((await engine.run()).reason, 'worker_review_requested');
+  assert.equal((await lab.trace()).some(r => r.method === 'turn/steer'), false);
+  await say('stop');
+  await engine.run();
+  assert.equal(engine.snapshot().jobs[0].phase, 'cancelled');
+  assert.deepEqual(engine.briefing().agents[0].observedReviewRequests, []);
+});

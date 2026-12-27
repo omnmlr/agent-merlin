@@ -104,6 +104,7 @@ export interface State {
   resumeSession: string | null;
   paused: boolean;
   changedAt: number;
+  observedAt?: number;
   planning: string | null;
   alerts: { code: string; jobId?: string; at: number }[];
   /** An ordered hint stream. A newer hint fences dispatch until a canonical read covers it. */

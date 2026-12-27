@@ -1,4 +1,5 @@
-import { parseEvent, type Event } from '@merlin/protocol';
+import { briefing, type Briefing } from './briefing.ts';
+import type { Event } from '@merlin/protocol';
 import { commandMatches, decide } from './agenda.ts';
 import {
   check, digest, parseCatalog, parseWorkspace, type Registry, type Suggestion, type UserInput,
@@ -37,6 +38,7 @@ export class Intelligence {
   }
 
   get #state(): State { return this.#db.current; }
+  briefing(): Briefing { return briefing(this.#state, this.#fresh, this.next()); }
   snapshot(): State { return structuredClone(this.#state); }
   trace(after = 0) { return this.#db.trace(after); }
   takeAlerts() {
@@ -214,24 +216,40 @@ export class Intelligence {
   }
 
   /** A hot stream can keep reporting hints while a host operation awaits I/O. */
-  async watch(source: AsyncIterable<Event>, onChange: (next: Next) => void) {
+  async watch(source: AsyncIterable<Event>, onChange: (next: Next) => void | Promise<void>) {
     let dirty = false;
     let pending: Promise<void> | undefined;
+    let failure: { error: unknown } | undefined;
+    let previous: string | undefined;
     const wake = async () => {
-      while (dirty && !this.#closed) {
-        dirty = false;
-        const next = await this.run();
-        if (next.kind !== 'quiet') onChange(next);
+      try {
+        while (dirty && !this.#closed) {
+          dirty = false;
+          const next = await this.run();
+          if (next.kind === 'quiet') { previous = undefined; continue; }
+          const key = digest(next);
+          if (key !== previous) await onChange(next);
+          previous = key;
+        }
+      } catch (error) {
+        failure = { error };
+      } finally {
+        // Clear in the same continuation as the last dirty check. A later
+        // event can now start a new drain even if the stream never closes.
+        pending = undefined;
       }
     };
-    for await (const event of source) {
-      if (this.#closed) break;
-      this.notice(parseEvent(event));
-      dirty = true;
-      pending ??= wake().finally(() => { pending = undefined; });
+    try {
+      for await (const event of source) {
+        if (this.#closed || failure) break;
+        this.notice(event);
+        dirty = true;
+        pending ??= wake();
+      }
+    } finally {
+      await pending;
     }
-    await pending;
-    if (dirty) await wake();
+    if (failure) throw failure.error;
   }
 
   close() {

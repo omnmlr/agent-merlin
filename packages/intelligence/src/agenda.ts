@@ -53,6 +53,7 @@ function control(s: State, j: Job, kind: 'interrupt' | 'steer'): Next {
   if (a.phase === 'cancel-requested' || j.interruptRequested) return quiet('awaiting_terminal');
   if (a.phase !== 'running' || !a.activeTurnId || a.activeTurnId !== j.turnId) return blocked('turn_mismatch', j);
   const base = { sessionId: a.sessionId, threadId: a.threadId, expectedTurnId: a.activeTurnId };
+  if (kind === 'steer' && a.reviewIds?.length) return blocked('worker_review_requested', j);
   if (kind === 'interrupt') return { kind: 'dispatch', command: { ...ticket(s, j.id, kind), ...base, kind } };
   if (j.target && !currentTarget(s, j)) return blocked('stale_target', j);
   const edit = j.edits.find(e => !e.delivered)!;
@@ -160,6 +161,7 @@ export function decide(s: State, r: Registry): Next {
     if (next.kind === 'dispatch') return next;
     held ??= next;
   }
+  if (s.workspace.agents.some(a => a.reviewIds?.length)) return blocked('worker_review_requested');
   if (held) return held;
   const unresolved = s.jobs.find(j => j.controlIssue && (j.phase === 'running' || j.phase === 'stopping'));
   if (unresolved) return blocked(unresolved.controlIssue!, unresolved);

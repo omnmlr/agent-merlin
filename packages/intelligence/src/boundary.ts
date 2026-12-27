@@ -92,6 +92,11 @@ const agent = z.object({
     'interrupted', 'disconnected', 'uncertain']),
   connection: z.enum(['attached', 'detached', 'lost']),
   mode: z.enum(['fixture', 'live']),
+  activity: z.strictObject({
+    seq: rev, stage: z.enum(['started', 'completed']),
+    itemType: z.enum(['agentMessage', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'plan', 'webSearch']),
+  }).optional(),
+  reviewIds: z.array(opaque).max(100).optional(),
   queue: z.array(z.object({ id, status: z.enum(['queued', 'dispatching', 'uncertain']) })).max(20),
 });
 export type Agent = z.infer<typeof agent>;
@@ -107,6 +112,10 @@ export function parseAgent(raw: unknown, projectId: string): Agent {
   check(a.projectId === projectId, 'foreign_session');
   if (['running', 'cancel-requested'].includes(a.phase)) check(a.activeTurnId, 'missing_turn');
   if (['idle', 'completed', 'interrupted', 'failed'].includes(a.phase)) check(!a.activeTurnId, 'invalid_turn');
+  if (!a.activeTurnId || a.connection !== 'attached') {
+    delete a.activity;
+    delete a.reviewIds;
+  }
   return a;
 }
 

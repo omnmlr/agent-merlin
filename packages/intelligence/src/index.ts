@@ -4,3 +4,4 @@ export type { Trace } from './journal.ts';
 export { Intelligence } from './engine.ts';
 export type { Capture, Compilation } from './proof.ts';
 export { CoreHost, type CoreOptions, type CoreTransport } from './core.ts';
+export type { Briefing } from './briefing.ts';

@@ -2,7 +2,7 @@ import {
   parseEvent, parseId, parseJsonRecord, parseProject, parseRequirement, parseRevision, parseSurface,
   validateActionRequest, type Event, type JsonRecord, type Surface,
 } from '@merlin/protocol';
-import { check, digest, parseAgent, parseWorkspace, type Workspace } from './boundary.ts';
+import { check, digest, parseAgent, parseWorkspace, type Agent, type Workspace } from './boundary.ts';
 import type { Command, Host, Receipt } from './types.ts';
 
 export type CoreTransport = (path: string, options: {
@@ -24,6 +24,28 @@ export interface CoreOptions {
 function response(value: unknown): Record<string, unknown> {
   check(value && typeof value === 'object' && !Array.isArray(value), 'invalid_reply');
   return value as Record<string, unknown>;
+}
+
+// Core returns a bounded recent window. Keep only attributed observations
+// of the exact active turn, never assistant text or an ability to approve.
+function activity(a: Agent, history: Event[]) {
+  if (!a.activeTurnId || a.connection !== 'attached') return a;
+  const reviews = new Set<string>();
+  const result = { ...a };
+  for (const { payload: p, seq, source, type } of history) {
+    if (p.provider !== 'codex' || p.mode !== a.mode || p.sessionId !== a.sessionId ||
+      p.threadId !== a.threadId || p.turnId !== a.activeTurnId || typeof p.adapterEventId !== 'string' ||
+      typeof p.adapterTimestamp !== 'string' || !Number.isFinite(Date.parse(p.adapterTimestamp))) continue;
+    if (source === 'agent' && (p.stage === 'started' || p.stage === 'completed') &&
+      type === 'agent.item.' + p.stage && p.itemType) {
+      result.activity = parseAgent({ ...a, activity: { stage: p.stage, itemType: p.itemType, seq } }, a.projectId).activity;
+    }
+    if (typeof p.approvalId !== 'string') continue;
+    if (source === 'agent' && type === 'agent.approval.requested') reviews.add(p.approvalId);
+    if (source === 'system' && ['agent.approval.decisionSent', 'agent.approval.expired',
+      'agent.approval.resolved'].includes(type)) reviews.delete(p.approvalId);
+  }
+  return { ...result, reviewIds: [...reviews] };
 }
 
 /** An injected authenticated transport keeps URLs, cookies and provider configuration out of the engine. */
@@ -74,8 +96,11 @@ export class CoreHost implements Host {
       if (digest(before) !== digest(agents)) { before = agents; continue; }
       check(Array.isArray(view.surfaces) && Array.isArray(view.requirements),
         'incomplete_workspace');
+      const history = Array.isArray(view.events) ? view.events.map(parseEvent) : [];
+      check(history.every((e, i) => e.projectId === this.projectId && e.seq && e.seq <= cursor &&
+        (!i || e.seq > history[i - 1]!.seq!)), 'invalid_history');
       return parseWorkspace({
-        project, cursor, agents,
+        project, cursor, agents: agents.map(a => activity(a, history)),
         surfaces: view.surfaces.map(raw => {
           const s = parseSurface(raw);
           const projection = this.#options.projectObjects?.(structuredClone(s)) ?? s.state.objects ?? s.state.selectableObjects;

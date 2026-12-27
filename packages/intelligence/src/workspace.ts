@@ -57,7 +57,7 @@ export function contextKey(s: State): string {
   return digest({
     focus: s.focus, selection: s.selection, goal: s.goalId,
     project: s.workspace?.project.revision ?? null, protections: s.protections,
-    turns: s.workspace?.agents.map(a => [a.sessionId, a.threadId, a.activeTurnId, a.phase, a.connection]) ?? [],
+    turns: s.workspace?.agents.map(a => [a.sessionId, a.threadId, a.activeTurnId, a.phase, a.connection, a.queue, a.reviewIds ?? []]) ?? [],
     surfaces: s.workspace?.surfaces.map(v => [v.id, v.revision]) ?? [],
     intents: s.intents.map(i => [i.id, i.status]),
     jobs: s.jobs.filter(active).map(j => [j.id, j.phase, j.edits.length]),
@@ -184,6 +184,7 @@ function observeEffect(s: State, j: Job) {
     (j.acknowledgedRevision !== undefined && current.revision < j.acknowledgedRevision)) return;
   if (j.evidence?.revision === current.revision) return;
   if (j.intentId) {
+    delete j.evidence;
     // New build, old proof. Re-run the independent verifier before releasing dependencies.
     j.phase = 'waiting';
     j.reason = 'awaiting_replay';
@@ -239,6 +240,11 @@ export function reconcile(s: State, w: Workspace) {
     }
   }
   s.workspace = w;
+  s.observedAt = s.changedAt;
+  for (const a of w.agents) {
+    const prior = old?.agents.find(p => p.sessionId === a.sessionId && p.activeTurnId === a.activeTurnId);
+    if (a.reviewIds?.some(id => !prior?.reviewIds?.includes(id))) flag(s, 'worker_review_requested', a.sessionId);
+  }
   s.frontier = w.cursor;
   if (s.selection && surface(s, s.selection.surfaceId)?.revision !== s.selection.surfaceRevision) {
     s.selection = null;
