@@ -39,7 +39,28 @@ try{
  const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();assert.match(await inspector.innerText(),/hero\.cta/);
  assert.equal(await iframe.locator('[data-object="hero.cta"]').getAttribute('data-merlin-selected'),'true');
  assert.equal(await circle.getAttribute('aria-pressed'),'false');
- await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),false,false);await page.getByText('No single object selected.',{exact:true}).waitFor();assert.equal(await circle.getAttribute('aria-pressed'),'false');
+ // Capture actual second gesture; compare current object/viewport geometry and
+ // protocol delivery instead of assuming a failed open loop is the same as Escape.
+ const installOpenTrace=()=>{
+  const events=[];window.__inkOpenTrace=events;
+  const record=x=>{if(events.length<55)events.push(x)};
+  const point=e=>({x:e.clientX,y:e.clientY});
+  for(const kind of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture'])window.addEventListener(kind,e=>record({kind,...point(e),target:e.target?.tagName,primary:e.isPrimary,button:e.button,buttons:e.buttons}),true);
+  window.addEventListener('resize',()=>record({kind:'resize',width:innerWidth,height:innerHeight}));
+  window.addEventListener('scroll',()=>record({kind:'scroll'}),true);
+  window.addEventListener('message',e=>{const d=e.data;if(['render','ink-cancel','ink-select'].includes(d?.type))record({kind:d.type,ink:d.payload?.ink,revision:d.payload?.revision,status:d.payload?.status})});
+ };
+ await page.evaluate(installOpenTrace);await iframe.locator('body').evaluate(installOpenTrace);
+ const openSnapshot=async()=>({
+  host:await page.evaluate(()=>({status:document.querySelector('.fixture-ink-status')?.textContent,pressed:document.querySelector('.fixture-ink-tools button')?.getAttribute('aria-pressed'),events:window.__inkOpenTrace})),
+  frame:await iframe.locator('body').evaluate(()=>({armed:document.querySelector('.ink-layer')?.classList.contains('armed'),trace:document.querySelector('.ink-trace')?.getAttribute('points'),width:innerWidth,height:innerHeight,target:document.querySelector('[data-object="hero.cta"]')?.getBoundingClientRect().toJSON(),events:window.__inkOpenTrace}))
+ });
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();
+ const openBox=await center(),beforeOpen=await openSnapshot();
+ await draw(openBox,false,false);
+ try{await page.getByText('No single object selected.',{exact:true}).waitFor({timeout:5000});}
+ catch(error){console.error('Open loop diagnostic',JSON.stringify({box:openBox,before:beforeOpen,after:await openSnapshot()}));throw error;}
+ assert.equal(await circle.getAttribute('aria-pressed'),'false');
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),true);await page.getByText('Object selected. Review in the inspector.',{exact:true}).waitFor();
  // Diagnostics capture actual keyboard delivery and fixture protocol transitions,
  // not private input or arbitrary-preview data. Preserve the real Escape assertion.
