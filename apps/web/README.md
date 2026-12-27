@@ -173,6 +173,24 @@ provider, external network or model inference. This is recorded push-to-talk,
 not a streaming speech agent, automatic agent prompt, real-time voice
 conversation or verified native-provider deployment.
 
+The verified voice UI source checkpoint is
+`2d45db781d47e1910ed74f1eefad5d2e102c9418`, based on Nocturne
+`f514b4c8367f487c791d2cc76015e287384dcb06`. Local testing included the
+exact integrated dependency pin `40e513e6dec3e0555039a36e2142da40cfb93e05`.
+When assembling the branches, regenerate the root lockfile for the web
+workspace's existing `@merlin/voice-runtime: 0.1.0` link; the voice UI lane
+owns only `apps/web/**`.
+
+The production build, strict root typecheck, **258/258** root checks and
+replay passed on that composition (20/20 web and 12/12 voice-runtime units).
+All nine actual Chromium suite invocations passed: standalone canvas,
+authenticated Core, managed synthetic worker, held-out intent, Nocturne
+visual, evidence-runtime, immutable workspace-preview, voice-runtime
+fake-device, and integrated voice UI with real localhost Core and synthetic
+Deepgram transport. No microphone was accessed outside Chromium's explicitly
+configured fake device; no external provider request or model inference was
+made.
+
 ## Verification
 
 From repository root:
