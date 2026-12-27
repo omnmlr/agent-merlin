@@ -54,7 +54,7 @@ Terminal 1 (choose a private, untracked database and a new local token):
 mkdir -p .merlin
 export MERLIN_AUTH_MODE=local-fixture
 export MERLIN_OWNER_TOKEN="$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64url"))')"
-export MERLIN_DB_PATH=.merlin/demo.sqlite
+export MERLIN_DB_PATH="$PWD/.merlin/demo.sqlite"
 export MERLIN_ALLOWED_ORIGINS=http://127.0.0.1:4711,http://localhost:4711
 # Use the same token in terminal 2 and in your browser's Connect dialog.
 npm run demo:core
@@ -71,7 +71,9 @@ Use shell-private environment setup or copy the ephemeral value into the
 terminal without putting it in shell command history. Never place the token
 in a tracked file. Seed verifies local-fixture auth mode and creates/reuses
 one Studio reservation — synthetic fixture project using authenticated
-loopback Core. It prints only non-secret project/surface identifiers.
+loopback Core. It prints only non-secret project/surface identifiers. The
+standalone Core CLI and repeated seed command were verified against a fresh
+local database; the second seed reused the first project.
 
 Open http://127.0.0.1:4711 (without the fixture query override) and choose
 Connect; provide the configured local owner token. The token remains in
