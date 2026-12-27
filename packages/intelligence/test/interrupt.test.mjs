@@ -114,3 +114,19 @@ test('restart mid-utterance requires explicit resumption and rejects delayed fin
   await engine.run();
   assert.equal(host.calls[0].sessionId, 's-frontend');
 });
+
+test('old unregistered tool proposals do not activate when the host later installs the tool', async t => {
+  const database = resolve(temporary(t), 'catalog.sqlite');
+  const first = await start(null, { database, catalog: { workers: [], tools: [] } });
+  const task = { kind: 'use', surfaceId: 'reel', capability: 'trim', input: { frame: 71 },
+    expect: [{ surfaceId: 'reel', objectId: 'clip', property: 'out', value: 71 }] };
+  assert.equal((await first.send(task)).kind, 'tool-proposal');
+  first.engine.close();
+  const { engine, host, send } = await start(t, { database, host: first.host });
+  assert.equal((await engine.run()).reason, 'binding_changed');
+  assert.equal(host.calls.length, 0);
+  await send({ kind: 'stop', jobId: 'u-1' });
+  await send(task);
+  await engine.run();
+  assert.equal(host.calls.length, 1);
+});

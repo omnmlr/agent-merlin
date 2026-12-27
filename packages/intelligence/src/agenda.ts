@@ -86,6 +86,7 @@ function ready(s: State, r: Registry, j: Job): Next {
   if (req.kind === 'use') {
     const binding = r.tools.find(t => t.capability === req.capability && t.surfaceId === current?.id);
     if (!current || !binding || !current.actions.some(a => a.id === binding.actionId)) return missing(j);
+    if (digest(binding) !== j.toolBinding) return blocked('binding_changed', j);
     const meta = ticket(s, j.id, 'action');
     const { request, action } = validateActionRequest(current, {
       id: meta.requestId, projectId: s.projectId, surfaceId: current.id, actionId: binding.actionId,

@@ -37,6 +37,21 @@ function stop(s: State, j: Job, why: 'replace' | 'stop') {
 function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'show'}>) {
   const previous = p.kind === 'work' && p.relation !== 'new' ? goal(s, p.jobId) : undefined;
   let targetId = p.surfaceId;
+  let toolBinding: string | undefined;
+  const route = p.kind === 'work' ? r.routes.find(path => path.skill === p.skill) : undefined;
+  if (route && p.kind === 'work') {
+    const matches = s.workspace!.surfaces.filter(v => v.kind === route.kind);
+    if (targetId) check(matches.some(v => v.id === targetId), 'incompatible_surface');
+    else {
+      const focused = matches.find(v => v.id === s.focus?.surfaceId);
+      if (!focused && (!matches.length || matches.length > 1 || s.selection)) {
+        const question = matches.length ? 'Which ' + route.kind + ' surface should receive this task?'
+          : 'This task needs a ' + route.kind + ' surface. Which one should be connected?';
+        return ask(s, question, matches.map(v => ({ ...p, surfaceId: v.id })));
+      }
+      targetId = (focused ?? matches[0]!).id;
+    }
+  }
   let expected = p.expect ?? [];
   if (p.kind === 'use') {
     const bindings = r.tools.filter(t => t.capability === p.capability && (!targetId || t.surfaceId === targetId));
@@ -52,6 +67,7 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
       if (current?.actions.some(a => a.id === binding.actionId)) {
         validateActionRequest(current, { projectId: s.projectId, surfaceId: current.id,
           id, actionId: binding.actionId, expectedRevision: current.revision, input: p.input });
+        toolBinding = digest(binding);
         const mapped = binding.writes.map(w => {
           const value = p.input[w.input];
           check(value !== undefined && (value === null || typeof value !== 'object'), 'missing_write_mapping');
@@ -98,6 +114,11 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
   const next: Job = {
     id, order: s.lastUserSeq, request: p, target, after, phase: 'queued', edits: [], attempt: 0, expected,
   };
+  if (route && target) {
+    s.focus = { surfaceId: target.surfaceId, mode: route.mode };
+    if (s.selection?.surfaceId !== target.surfaceId) s.selection = null;
+  }
+  if (toolBinding) next.toolBinding = toolBinding;
   const sourceArtifact = surface(s, target?.surfaceId)?.artifact;
   if (sourceArtifact) next.sourceArtifact = sourceArtifact;
   if (target?.objectId && s.selection?.surfaceId === target.surfaceId && s.selection.objectId === target.objectId) {
@@ -267,11 +288,16 @@ export function interpret(s: State, r: Registry, raw: string): Direction | undef
   if (redirect && !current) return;
   const named = /^([\w.-]+):\s+(.+)$/.exec(task);
   const skills = new Set(r.workers.flatMap(w => w.skills));
-  const inferred = [...skills].filter(skill => new RegExp('^' + skill.replaceAll('.', '\\.') + '\\b', 'i').test(task));
-  let skill = named?.[1] ?? (inferred.length === 1 ? inferred[0] : undefined);
+  const verb = task.split(/\s+/, 1)[0]!.toLowerCase();
+  const inferred = new Set([...skills].filter(skill => skill.toLowerCase() === verb));
+  if (task.length > verb.length) for (const path of r.routes) {
+    if (path.verbs.includes(verb)) inferred.add(path.skill);
+  }
+  if (!named && inferred.size > 1) return;
+  let skill = named?.[1] ?? [...inferred][0];
   if (named) task = named[2]!;
   if (!skill && redirect && current?.request.kind === 'work') skill = current.request.skill;
-  if (!skill || !skills.has(skill) || task.trim().length < 2 || task === skill) return;
+  if (!skill || !skills.has(skill) || task.trim().length < 2 || task.toLowerCase() === skill.toLowerCase()) return;
   if (prefix === 'actually' && /\b(?:instead|abandon|scrap|forget|stop|replace)\b/i.test(task)) return;
   return proposal.parse({ kind: 'work', skill, relation, task });
 }

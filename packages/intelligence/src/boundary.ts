@@ -72,7 +72,13 @@ const binding = z.strictObject({
   // For deterministic writes a host can map an input value to a postcondition.
   writes: z.array(z.strictObject({ input: id, objectId: id, property: id })).max(32).default([]),
 });
+const route = z.strictObject({
+  skill: id, kind: z.enum(['preview', 'simulator', 'document', 'tool', 'media', 'activity']),
+  mode: z.enum(['inspect', 'edit', 'compare', 'timeline']),
+  verbs: z.array(z.string().regex(/^[a-z][a-z-]{1,40}$/)).max(32).default([]),
+});
 const catalog = z.strictObject({
+  routes: z.array(route).max(64).default([]),
   workers: z.array(worker).max(64), tools: z.array(binding).max(128),
 });
 export type Catalog = z.input<typeof catalog>;
@@ -80,6 +86,11 @@ export type Registry = z.infer<typeof catalog>;
 export function parseCatalog(value: Catalog): Registry {
   const result = catalog.parse(parseJson(value));
   check(new Set(result.workers.map(w => w.workerId)).size === result.workers.length, 'duplicate_worker');
+  check(new Set(result.routes.map(r => r.skill)).size === result.routes.length, 'duplicate_route');
+  for (const path of result.routes) {
+    check(path.mode !== 'timeline' || path.kind === 'media' || path.kind === 'activity', 'unsupported_view');
+    check(result.workers.some(w => w.skills.includes(path.skill)), 'unknown_route_skill');
+  }
   const keys = result.tools.map(t => digest([t.capability, t.surfaceId]));
   check(new Set(keys).size === keys.length, 'duplicate_binding');
   return result;

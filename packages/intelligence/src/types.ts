@@ -12,6 +12,7 @@ export interface Job {
   target: Anchor | null;
   selection?: Selection;
   sourceArtifact?: ArtifactRef;
+  toolBinding?: string;
   blockedBy?: string[];
   controlIssue?: 'reconcile_session' | 'unmatched_turn';
   after: string[];

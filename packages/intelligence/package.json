@@ -10,6 +10,7 @@
     "build": "npm run typecheck",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
     "test:browser": "node --experimental-strip-types --test test/browser.mjs",
+    "test:voice": "node --experimental-strip-types --test test/voice-runtime.mjs",
     "demo": "node --experimental-strip-types demo.mjs"
   },
   "dependencies": {

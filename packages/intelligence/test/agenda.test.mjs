@@ -109,3 +109,27 @@ test('bounded local interpretation distinguishes intent and refuses unfinished p
     assert.equal(parse(phrase), undefined);
   }
 });
+
+test('registered verbs route to capabilities and surface modes without guessing between multiple candidates', t => {
+  const config = { ...catalog, routes: [
+    { skill: 'film', kind: 'media', mode: 'timeline', verbs: ['recut', 'grade'] },
+    { skill: 'design', kind: 'preview', mode: 'compare', verbs: ['redesign', 'grade'] },
+  ] };
+  const { db, reg, send, view, sync } = setup(t, config);
+  const parse = text => interpret(db.current, reg, text);
+  assert.equal(parse('Grade the sequence'), undefined);
+  assert.equal(parse('recut'), undefined);
+  send({ kind: 'select', selection: selected });
+  const ask = send(parse('Please recut the ending'));
+  assert.equal(ask.kind, 'ask');
+  assert.deepEqual(ask.question.choices.map(p => p.surfaceId), ['reel']);
+  const chosen = send({ kind: 'choose', questionId: ask.question.id, choice: 0 });
+  assert.equal(chosen.command.sessionId, 's-cut');
+  assert.deepEqual(db.current.focus, { surfaceId: 'reel', mode: 'timeline' });
+  assert.equal(db.current.selection, null);
+  assert.throws(() => send({ ...parse('redesign the clip'), surfaceId: 'reel' }), /incompatible_surface/);
+  view.surfaces.push({ ...structuredClone(view.surfaces[0]), id: 'storyboard' });
+  sync();
+  const compare = send(parse('redesign the title'));
+  assert.deepEqual(compare.question.choices.map(p => p.surfaceId), ['editor', 'storyboard']);
+});
