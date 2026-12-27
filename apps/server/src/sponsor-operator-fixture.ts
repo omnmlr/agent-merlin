@@ -78,8 +78,11 @@ export function fixturePinecone(scope:Readonly<ProjectScope>,indexName:string):G
     return notFound();
   });
 }
+// Fixed synthetic output, not a live speech size/duration guarantee.
+export const FIXTURE_REPLY_AUDIO_MS=100;
+export const FIXTURE_REPLY_AUDIO_BYTES=44+32*FIXTURE_REPLY_AUDIO_MS;
 function silentWav():Buffer {
-  const bytes=3200,b=Buffer.alloc(44+bytes);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(16000,24);b.writeUInt32LE(32000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(bytes,40);return b;
+  const bytes=FIXTURE_REPLY_AUDIO_BYTES-44,b=Buffer.alloc(FIXTURE_REPLY_AUDIO_BYTES);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(16000,24);b.writeUInt32LE(32000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(bytes,40);return b;
 }
 export function fixtureDeepgram():GatewayClient{
   return fixtureTransport('deepgram',async(path,init)=>{

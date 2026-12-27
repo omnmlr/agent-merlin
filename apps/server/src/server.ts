@@ -384,6 +384,9 @@ export function createCoreServer(options:CoreServerOptions) {
       }
       if(parts[4]==='sponsors'){
         requireProjectRole(projectId,who,['owner']);
+        const sponsorSegments=parts.slice(5).map(decodePath);
+        if(req.method==='GET'&&sponsorSegments.length===3&&sponsorSegments[0]==='voice'&&sponsorSegments[1]==='replies'&&sponsorSegments[2]==='capability'&&url.search)
+          fail(400,'invalid_query','Reply capability does not accept query parameters');
         if(!sponsors){
           if(req.method==='GET'&&parts.length===5){responseJSON(res,200,{enabled:false,mode:'disabled',box:false,pinecone:false,deepgram:false});return;}
           fail(503,'sponsor_disabled','Sponsor host is disabled until explicitly configured');
@@ -398,7 +401,7 @@ export function createCoreServer(options:CoreServerOptions) {
           validateBodyHeaders(req,uploadLimit);
           if(voiceContinue.has(req)){voiceContinue.delete(req);res.writeContinue();}
         }
-        const result=await sponsors.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce(uploadLimit):null,reauthorize);
+        const result=await sponsors.handle(projectId,who,req.method??'',sponsorSegments,req.method==='POST'?await bodyOnce(uploadLimit):null,reauthorize);
         responseJSON(res,result.status,result.body);return;
       }
       if(parts[4]==='agents'){

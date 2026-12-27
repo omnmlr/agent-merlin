@@ -302,6 +302,7 @@ All below are relative to `/api/projects/:projectId/sponsors`. Every POST uses b
 | POST /memory/revoke | `{requirementId,expectedRevision}`; denies local use/export of the granted revision. Does not claim provider-side deletion; remote deletion needs separately authorized management. |
 | POST /voice/captures/register | `{utteranceId,revision,bytesBase64,selfRecorded:true}`; registers actual complete mono 16-bit PCM WAV, derives duration from validated frames and SHA-256, returns consent ID (pending). No user-supplied duration, participant list or raw speaker ID. |
 | POST /voice/captures/transcribe | `{requestId,utteranceId,expectedRevision,bytesBase64}`; exact current registered capture, separately granted digest-bound consent; returns private timed transcript/evidence. |
+| GET /voice/replies/capability | Exact owner-private read-only **operator synthetic fixture** reply capability described below; not a consent or dispatch grant. |
 | POST /voice/replies/approve | `{replyId,revision,text}`; registers the owner's exact approved speech reply; returns digest and pending consent ID. No arbitrary voice/model input. |
 | POST /voice/replies/speak | `{requestId,replyId,expectedRevision}`; requires current approved exact reply and active consent; returns private audioBase64, MIME/evidence (2 MiB output cap). |
 | POST /voice/consents/grant | `{consentId,sha256,confirm:true}`; authenticated owner explicitly authorizes exact registered digest/revision and purpose; ten-minute expiry. |
@@ -310,6 +311,68 @@ All below are relative to `/api/projects/:projectId/sponsors`. Every POST uses b
 Artifact source registration is a trusted Core surface publication, not a browser-provided arbitrary remote URI, file path or guessed hash. Approve only a current surface with a real verified SHA-256. Artifact approval/retrieval refuses changed or revoked source state. Memory grants are distinct from canonical requirement approval; they derive bounded text from the exact stored requirement and evidence IDs, reject known credential/private-reasoning fields, stale approval revisions, unapproved requirements and arbitrary caller content. In this slice Pinecone handles approved correction requirements, not arbitrary assets/tools. Index acknowledgement is exactly that (not an independent readback freshness guarantee).
 
 Voice capture registration requires the owner's self-recorded single-speaker declaration. The server measures WAV sample frames; it does **not** verify biometric identity or infer consent from audio. Acoustic speaker labels are explicitly unverified. Do not upload someone else's voice: multi-participant identity/consent, other codecs, streaming speech and voice-agent interaction require a separately qualified capture and consent mechanism. Revocation prevents new release, not retroactive removal of already processed content. The owner sees private speech result and consent-scoped evidence only. Provider defaults and raw credentials are never selected by the HTTP client.
+
+### Owner-private synthetic reply capability
+
+Use `GET /api/projects/:projectId/sponsors/voice/replies/capability` before
+mounting the explicit local reply controller. Existing general `deepgram:true`
+capability does **not** establish permission for reply synthesis. The separate
+response is available only for a current authenticated exact owner, in a
+local synthetic fixture with an exact immutable serving configuration produced
+by `resolveSponsorOperator` for the very same Core store, and explicit `deepgram.operations` containing
+`speak-reply`. A generic injected host/policy, a cloned configuration, a
+validate-only configuration, capture/transcribe-only connector or live mode
+cannot advertise this finite fixture capability. It has no query parameters.
+
+Example response (identifiers/budgets are illustrative):
+
+```json
+{
+  "enabled": true,
+  "mode": "fixture",
+  "authority": "operator-fixture-speak-reply-v1",
+  "scope": {"projectId": "actual-project-id", "tenantId": "fixture:actual-owner-derived-scope", "actorId": "fixture-owner"},
+  "limits": {"maxChars": 30, "maxAudioBytes": 3244, "maxAudioMs": 100},
+  "configuredMaxChars": 30,
+  "maxSubmitChars": 20,
+  "submitAvailable": true,
+  "remaining": {"operations": 2, "bytes": 131, "speechChars": 100}
+}
+```
+
+The scope comes from the authenticated current owner and operator's canonical
+project binding, never caller claims or a browser-derived tenant. The role is
+freshly rechecked before releasing the no-store response. `limits.maxChars`
+and `configuredMaxChars` are the stable configured per-reply scalar cap.
+The audio envelope is the actual built-in fixture's fixed 3244-byte/100-ms
+silent WAV, **not** a live voice result or native provider limit. The exact
+durable remaining operation, byte and speech-character counters are separate.
+`maxSubmitChars` is the conservative usable bound (remaining characters,
+configured cap, and six UTF-8 JSON bytes per scalar after the fixed envelope);
+it is zero if no operation or safe character budget remains. `submitAvailable`
+is true only when that bound is positive. Neither a capability nor this
+estimate reserves budget, registers text, grants consent, authorizes an
+operation, probes a provider or changes the durable project. The actual
+approval, consent and speech workflow still checks every exact request and
+reserves its actual serialized usage.
+
+Budget exhaustion returns the same verified scope and stable limits with
+`submitAvailable:false`, `maxSubmitChars:0`. This permits current-owner
+authority checks for already delivered private results, receipt lookup and
+consent revocation without misleading the client into authorizing another
+synthesis. A client must block **new** reply submission when unavailable and
+not treat exhausted budget as owner revocation. Conversely, when the scope
+or exact owner role is not confirmed, fail closed on the private view and
+playback; never fall back to a guessed tenant or synthetic/live mode.
+
+Missing auth is 401; collaborators/viewers/current role downgrade are 403,
+as are unqualified, validate-only or transcribe-only host bindings (the
+`sponsor_reply_unavailable` code for the latter). Foreign nonmember projects
+are 404; missing or disabled sponsor configuration is 503. Invalid query
+arguments are 400. No provider, policy callback or paid operation is
+invoked by discovery. This response carries no credential, gateway address,
+transcript, private audio or consent content. No mutation authority or live
+qualification is added.
 
 ### Verification and remaining qualification
 
