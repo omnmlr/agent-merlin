@@ -1,7 +1,7 @@
 name: Local fixture Christmas recording
 on:
   push:
-    branches: [mira/christmas-recording]
+    branches: [mira/christmas-ugly-v2]
 permissions:
   contents: read
 jobs:
@@ -22,6 +22,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build --workspace @merlin/evidence-runtime
           npm run build --workspace @merlin/web
+          npm run test --workspace @merlin/web
       - name: Install the standard Ubuntu FFmpeg package
         run: |
           sudo apt-get update
