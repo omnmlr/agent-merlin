@@ -18,7 +18,7 @@ function main(args){
   if(args.length===7&&args[0]==="--verify"&&args[1]==="--spec"&&args[3]==="--evidence"&&args[5]==="--stage"){
     return evaluateGate(readJson(args[2]),readJson(args[4]),{stage:args[6]});
   }
-  throw Error("Only --dry-run --spec FILE, --offline-demo, or --verify --spec FILE --evidence FILE --stage configure|bootstrap|sealed are supported. No live execution or mutations.");
+  throw Error("Only --dry-run --spec FILE, --offline-demo, or --verify --spec FILE --evidence FILE --stage configure|bootstrap|extract|sealed are supported. No live execution or mutations.");
 }
 try{
   const result=main(process.argv.slice(2));
