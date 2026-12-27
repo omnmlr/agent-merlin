@@ -312,3 +312,31 @@ familiar and the liquid-glass command bloom are original code-native visuals;
 the same presence stays mounted through reversible open/close, with no
 text field at rest. Touch brush, departed-cursor trail pixels, complete decay,
 reduced-motion stability, and the compact workflow are actual browser checks.
+
+### Public static landing-site demo without Core
+
+To distribute only the local browser fixture at a same-origin subpath, build
+explicitly with `VITE_MERLIN_PUBLIC_FIXTURE=1 npm run build -w @merlin/web --
+--base=/workspace/` (keep the two hyphens on the same shell command). This build
+forces standalone local mode even without a query string, does not probe
+Core, and exposes no connection or local bearer input. Its `Local fixture`
+status is noninteractive. The landing call-to-action may point to
+`/workspace/?fixture=1`; Vite serves all fonts, SVG symbols and code under
+the build prefix. This is not a live account or inference path. The normal
+unflagged development/Core build remains separately authenticated. Run
+`npm run test:browser:subpath -w @merlin/web` with local Chromium to verify an
+actual temporary production build and both routes, with no external or API
+calls. No deployment or remote infrastructure change is performed.
+
+The workspace uses the verified original Conjuring Loop identity and command
+symbols at `assets/brand` checkpoint `e50aa1bd3372f3a02a5a5caf119e49bb222bd1f7`.
+The exact same-origin static sprite is copied into `public/brand/`; see the
+source directory's provenance and OFL notices. The original self-hosted
+Instrument fonts retain their complete licenses (trailing whitespace
+normalized only). The normal workspace uses `@merlin/presence-visual` for
+actual compact procedural art and its own 2D fallback; a separate original
+SVG magical familiar remains available if the renderer cannot initialize.
+The visual state is mapped only from the observed turn/approval/recording
+state, and a listening level is supplied only from actual measured PCM peak
+inside the private recorded-voice dialog. Hidden or unmounted renderers pause
+or dispose, and system reduced motion freezes both field and familiar.

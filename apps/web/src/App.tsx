@@ -12,7 +12,7 @@ import type { Agent } from './managed';
 import { ManagedPanel } from './ManagedPanel';
 import { storedCursor, rememberCursor } from './managed';
 import { FixtureWorkspace } from './fixture';
-import { Icon } from './icons';
+import { BrandLockup,Icon } from './icons';
 import { SurfaceCard } from './Surface';
 import type { Position } from './Surface';
 import type { PreviewMode } from './preview';
@@ -21,6 +21,8 @@ import { asData, finiteOf, stringOf } from './types';
 import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,isCanonicalStateEvent,mergeRequirement,requirementContext,uniqueEvents } from './workspace-events';
 
 type Panel = 'activity'|'requirements'|'agents'|null;
+// Public static builds never probe Core or surface a local credential field.
+const PUBLIC_FIXTURE=import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
 function toHex(color:unknown):string{
   const text=stringOf(color);
@@ -138,6 +140,7 @@ export function App(){
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
   const clearContext=()=>{closeVoice();clearSelection();setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
+    if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
     const run=++epoch.current;closeVoice();setWorkspaceChanging(true);
     try{
       const list=await next.listProjects();
@@ -150,7 +153,7 @@ export function App(){
   useEffect(()=>{
     let cancelled=false;
     const boot=async()=>{
-      const wantsFixture=new URLSearchParams(window.location.search).get('fixture')==='1';
+      const wantsFixture=PUBLIC_FIXTURE||new URLSearchParams(window.location.search).get('fixture')==='1';
       if(!wantsFixture)try{await install(new HttpWorkspace());if(!cancelled)setInitialLoading(false);return;}catch(e){if(cancelled)return;setReceipt(e instanceof ApiError&&e.status===401?'Core requires authentication. Showing a clearly local fixture.':'Core is not connected. Showing a clearly local fixture.');}
       if(!cancelled){try{await install(fixture);}catch(e){setError(formatError(e));}setInitialLoading(false);}
     };
@@ -383,13 +386,13 @@ export function App(){
   return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'}>
     <header className="app-header">
       <div className="workspace-identity">
-        <a href="/" className="brand" aria-label="Agent Merlin home"><span className="brand-symbol"><Icon name="sigil" size={32}/></span><span>Merlin</span></a>
+        <a href={import.meta.env.BASE_URL} className="brand" aria-label="Agent Merlin home"><BrandLockup/></a>
         <span className="identity-slash" aria-hidden="true"/>
         <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>{setToolsOpen(false);setProjectMenu(v=>!v);}}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={14}/></button>
           {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
         </div>
       </div>
-      <div className="header-actions"><button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>
+      <div className="header-actions">{PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture"><span className="connection-dot"/><span>Local fixture</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
         <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="orbit" size={23}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
@@ -429,13 +432,13 @@ export function App(){
               voiceScope.current={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};
               setVoiceOpen(true);
             }}><Icon name="mic" size={22}/></button>
-          <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="arrow" size={24}/></button></div>
+          <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
           <div className="composer-foot">{isFixture?'Local direction · no agent connected':'Direction is recorded; agent delivery is separately confirmed.'}</div>
         </form>}
         </div>
       </div>
     </main>
-    {connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
+    {!PUBLIC_FIXTURE&&connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {voiceOpen&&snapshot&&voiceScope.current&&voiceScope.current.client===client&&voiceScope.current.epoch===epoch.current&&voiceScope.current.projectId===snapshot.project.id&&voiceScope.current.role===snapshot.role&&<VoicePanel
       projectId={voiceScope.current.projectId}

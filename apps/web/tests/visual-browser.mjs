@@ -69,7 +69,29 @@ try{
   await page.getByRole('heading',{name:'Empty canvas'}).waitFor();
   await page.waitForFunction(()=>document.querySelector('.merlin-background')?.dataset.renderer==='canvas');
   await page.waitForFunction(()=>document.querySelector('.presence-caption strong')?.textContent==='Standing by');
+  await page.waitForFunction(()=>['webgl2','canvas2d'].includes(document.querySelector('.presence')?.dataset.renderer));
+  assert(await page.locator('.presence-art canvas').count()===1);
+  const presenceNode=await page.locator('.presence-art canvas').elementHandle();
+  assert(presenceNode);
   assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.workspace')).backgroundColor),'rgb(0, 0, 0)');
+  if(process.env.MERLIN_AURORA_RECORD==='1'){
+    // Genuine chronological frames of a real interactive session. No audio,
+    // synthetic pointer overlay, model request or constructed intermediate image.
+    const dir=join(out,'aurora-motion-frames');await mkdir(dir,{recursive:true});
+    let active=true,frames=[];const record=(async()=>{while(active){const t=Date.now(),f=join(dir,'actual-'+String(frames.length).padStart(4,'0')+'.png');await page.screenshot({path:f});frames.push({t,f});await pause(65);}})();
+    try{
+      await pause(450);const fieldBox=await page.locator('.merlin-background').boundingBox();assert(fieldBox);
+      for(let i=0;i<90;i++){
+        const t=i/89;await page.mouse.move(fieldBox.x+fieldBox.width*(.20+.60*t),fieldBox.y+fieldBox.height*(.28+.12*Math.sin(t*Math.PI*3.7)),{steps:1});await pause(15);
+      }
+      await pause(950);await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();await pause(550);
+      await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('Make something wonderful.');await pause(600);
+      await page.keyboard.press('Escape');await pause(600);await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();await pause(480);
+      await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('');await page.keyboard.press('Escape');await pause(400);
+    }finally{active=false;await record;
+      const lines=['ffconcat version 1.0'];for(let i=0;i<frames.length;i++){lines.push("file '"+frames[i].f+"'");lines.push('duration '+Math.max(.04,((frames[i+1]?.t??frames[i].t+120)-frames[i].t)/1000));}lines.push("file '"+frames.at(-1).f+"'");await writeFile(join(out,'aurora-capture.ffconcat'),lines.join('\n')+'\n');
+    }
+  }
   const field=page.locator('.merlin-background');
   assert.equal(await field.getAttribute('data-background'),'field');
   const alpha=()=>page.evaluate(()=>{
@@ -94,8 +116,10 @@ try{
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(()=>document.querySelector('.merlin-background')?.dataset.motion==='reduced');
   const still=await page.evaluate(()=>document.querySelector('.merlin-background canvas').toDataURL());
+  const wizardStill=await page.locator('.presence-art').screenshot();
   await page.mouse.move(box.x+750,box.y+350);await pause(350);
   assert.equal(await page.evaluate(()=>document.querySelector('.merlin-background canvas').toDataURL()),still);
+  assert(wizardStill.equals(await page.locator('.presence-art').screenshot()),'procedural familiar is visually static under reduced motion');
   assert.equal(await page.evaluate(()=>{const el=document.querySelector('.wizard-float');return el?getComputedStyle(el).animationName:document.querySelector('.presence')?.dataset.motion==='reduced'?'none':'animated';}),'none');
   await page.emulateMedia({reducedMotion:'no-preference'});await page.mouse.move(2,12);await pause(600);
   await page.screenshot({path:join(out,'merlin-01-aurora-idle.png')});
@@ -107,6 +131,7 @@ try{
   await directionField.fill('Retain this unsubmitted draft.');await page.keyboard.press('Escape');
   assert.equal(await directionField.count(),0);assert(await page.getByText(/Draft kept/).isVisible());
   await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();assert.equal(await directionField.inputValue(),'Retain this unsubmitted draft.');
+  assert(await presenceNode.evaluate(el=>el===document.querySelector('.presence-art canvas')),'same procedural presence stays mounted through bloom');
   await pause(500);await page.screenshot({path:join(out,'merlin-06-aurora-expanded.png')});
   await page.getByRole('button',{name:'Collapse Merlin controls'}).click();
   assert.equal(await directionField.count(),0);await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
@@ -133,6 +158,7 @@ try{
     await panel.getByLabel('Managed instruction').fill('approve\nReview the selected synthetic cancellation discrepancy.');
     await panel.getByRole('button',{name:'Start turn',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('.presence-caption strong')?.textContent==='Approval pending');
+    assert.equal(await page.locator('.presence').first().getAttribute('data-render-state'),'approval');
     await panel.getByRole('button',{name:'Close managed agents'}).click();await page.getByRole('button',{name:'Review waiting approval'}).waitFor();
     await page.getByRole('button',{name:'Open Merlin controls'}).click();assert(await page.getByRole('button',{name:'Review waiting approval'}).isVisible());
     await page.keyboard.press('Escape');await page.getByRole('button',{name:'Review waiting approval'}).click();

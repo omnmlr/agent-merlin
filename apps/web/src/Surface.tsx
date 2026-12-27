@@ -123,7 +123,7 @@ export function SurfaceCard({surface,mode,selection,onSelect,onAction,busy,fixtu
     <header className="surface-header">
       <button className="surface-drag" aria-label={'Move '+surface.title+' with pointer or arrow keys'} onPointerDown={begin} onPointerMove={move} onPointerUp={()=>setDrag(null)} onPointerCancel={()=>setDrag(null)} onLostPointerCapture={()=>setDrag(null)} onKeyDown={keyboardMove} title="Move surface (drag or arrow keys)"><span className="surface-dot"/><span>{surface.title}</span></button>
       <span className="surface-revision" title={'Surface revision '+surface.revision}>r{surface.revision}</span>
-      <button className="icon-button focus-button" onClick={onFocus} aria-label={focused?'Exit surface focus':'Focus '+surface.title} title={focused?'Exit focus':'Focus surface'}><Icon name={focused?'layers':'focus'} size={15}/></button>
+      <button className="icon-button focus-button" onClick={onFocus} aria-label={focused?'Exit surface focus':'Focus '+surface.title} title={focused?'Exit focus':'Focus surface'}><Icon name={focused?'collapse':'focus'} size={15}/></button>
     </header>
     <div className="surface-content">{content??<SurfaceContent surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} busy={busy} fixture={fixture}/>}</div>
   </article>;

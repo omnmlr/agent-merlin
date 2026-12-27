@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react';
-export type IconName = 'sigil'|'orbit'|'spark'|'chevron'|'plus'|'grid'|'activity'|'lock'|'focus'|'pointer'|'hand'|'close'|'check'|'arrow'|'mic'|'link'|'refresh'|'layers'|'document'|'play'|'stop'|'minus'|'undo'|'settings';
-const paths: Record<IconName, React.ReactNode> = {
+export type IconName = 'sigil'|'orbit'|'spark'|'collapse'|'send'|'chevron'|'plus'|'grid'|'activity'|'lock'|'focus'|'pointer'|'hand'|'close'|'check'|'arrow'|'mic'|'link'|'refresh'|'layers'|'document'|'play'|'stop'|'minus'|'undo'|'settings';
+const brandSprite=import.meta.env.BASE_URL+'brand/symbols.svg';
+const symbols:Partial<Record<IconName,string>>={sigil:'merlin-sigil-micro',orbit:'project',spark:'merlin-sigil-micro',mic:'voice',pointer:'selection',activity:'activity',lock:'approvals',focus:'expand',collapse:'collapse',send:'send'};
+const paths: Partial<Record<IconName, React.ReactNode>> = {
   sigil:<><path d="M2 16C9.8 11.3 12.5 10.1 17.7 2.3C15.1 9.4 16.1 13 22 8.5C16.4 13.8 11.2 14 6.5 21.5C8.8 15.3 7.9 13.8 2 16Z" fill="currentColor" stroke="none"/><path d="M2.3 16.1Q12 12.2 20.8 4.5M10.5 13.5 5.2 22" strokeWidth=".65" opacity=".55"/></>,
   orbit:<><path d="M4.2 12a7.8 7.8 0 0 1 12.7-6.1M19.8 12a7.8 7.8 0 0 1-12.7 6.1"/><ellipse cx="12" cy="12" rx="10.5" ry="3.1" transform="rotate(-37 12 12)" strokeWidth="1"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/></>,
   spark:<><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/></>,
@@ -27,5 +29,9 @@ const paths: Record<IconName, React.ReactNode> = {
   settings:<><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3m0-14-3 3M8 16l-3 3"/></>
 };
 export function Icon({name,size=18,style}: {name:IconName;size?:number;style?:CSSProperties}) {
+  const symbol=symbols[name];
+  if(symbol)return <svg aria-hidden="true" width={size} height={size} viewBox={symbol.startsWith('merlin-')?'0 0 64 64':'0 0 24 24'} focusable="false" style={style}><use href={brandSprite+'#'+symbol}/></svg>;
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" style={style}>{paths[name]}</svg>;
 }
+
+export function BrandLockup(){return <svg className="brand-lockup" aria-hidden="true" focusable="false" viewBox="0 0 234 76"><use href={brandSprite+'#merlin-lockup'}/></svg>;}

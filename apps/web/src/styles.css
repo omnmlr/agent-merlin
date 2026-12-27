@@ -180,16 +180,6 @@ button[hidden],div[hidden],aside[hidden] {
   line-height:1;
   white-space:nowrap
 }
-.brand-symbol {
-  display:grid;
-  place-items:center;
-  color:#eae5ff;
-  filter:drop-shadow(0 0 5px #c4b7ff55)
-}
-.brand-symbol svg {
-  width:32px;
-  height:32px
-}
 .identity-slash {
   width:1px;
   height:26px;
@@ -651,90 +641,6 @@ button[hidden],div[hidden],aside[hidden] {
   height:100%;
   display:block
 }
-.presence-fallback {
-  position:absolute;
-  inset:0;
-  display:grid;
-  place-items:center;
-  filter:drop-shadow(0 0 6px color-mix(in srgb,var(--glow),transparent 55%))
-}
-.orb-filament {
-  position:absolute;
-  left:50%;
-  top:50%;
-  width:60px;
-  height:32px;
-  border:1px solid color-mix(in srgb,var(--core),transparent 24%);
-  border-radius:63% 37% 58% 42% / 54% 64% 36% 46%;
-  box-shadow:inset 0 0 9px #dcd8ff12,0 0 7px #e0d4f449;
-  transform:translate(-50%,-50%) rotate(-32deg);
-  animation:filament-drift 7s ease-in-out infinite alternate
-}
-.orb-filament-b {
-  height:43px;
-  width:45px;
-  transform:translate(-50%,-50%) rotate(36deg);
-  border-color:#e7ddff87;
-  animation:filament-fold 8s ease-in-out infinite alternate
-}
-.orb-filament-c {
-  width:56px;
-  height:23px;
-  transform:translate(-50%,-50%) rotate(58deg);
-  border-color:#eae1f59e;
-  animation:filament-shift 9s ease-in-out infinite alternate
-}
-.orb-core {
-  position:absolute;
-  width:13px;
-  height:8px;
-  background:radial-gradient(ellipse,#fff,var(--glow) 29%,transparent 70%);
-  filter:blur(1px);
-  transform:rotate(-22deg);
-  box-shadow:0 0 12px var(--glow);
-  border-radius:50%;
-  animation:point-breathe 5s ease-in-out infinite
-}
-.orb-aura {
-  position:absolute;
-  width:72%;
-  height:65%;
-  background:radial-gradient(ellipse,color-mix(in srgb,var(--glow),transparent 88%),transparent 68%);
-  filter:blur(5px)
-}
-.presence[data-phase=working] .orb-filament {
-  animation-duration:3.6s
-}
-.presence[data-phase=review] .orb-filament {
-  animation-duration:6s
-}
-.presence[data-phase=recording] .orb-filament {
-  animation-duration:2.8s
-}
-@keyframes filament-drift {
-  from {
-    transform:translate(-50%,-50%) rotate(-38deg) scale(.94)
-  }
-  to {
-    transform:translate(-50%,-50%) rotate(-10deg) scale(1.06)
-  }
-}
-@keyframes filament-fold {
-  from {
-    transform:translate(-50%,-50%) rotate(26deg) scaleY(.94)
-  }
-  to {
-    transform:translate(-50%,-50%) rotate(55deg) scaleY(1.1)
-  }
-}
-@keyframes filament-shift {
-  from {
-    transform:translate(-50%,-50%) rotate(54deg) scaleX(.95)
-  }
-  to {
-    transform:translate(-50%,-50%) rotate(76deg) scaleX(1.06)
-  }
-}
 @keyframes point-breathe {
   0%,100% {
     opacity:.65
@@ -843,19 +749,6 @@ button[hidden],div[hidden],aside[hidden] {
   align-items:center;
   gap:11px;
   min-width:0
-}
-.composer-presence {
-  flex:none;
-  width:62px;
-  height:56px;
-  position:relative
-}
-.composer-presence .presence {
-  width:62px;
-  height:56px
-}
-.composer-presence .presence-fallback {
-  transform:scale(.76)
 }
 .composer textarea {
   width:100%;
@@ -2004,10 +1897,6 @@ button[hidden],div[hidden],aside[hidden] {
     letter-spacing:.08em;
     gap:4px
   }
-  .brand-symbol svg {
-    width:22px;
-    height:22px
-  }
   .identity-slash {
     height:21px
   }
@@ -2095,9 +1984,6 @@ button[hidden],div[hidden],aside[hidden] {
     width:78px;
     height:66px
   }
-  .presence-fallback {
-    transform:scale(.9)
-  }
   .presence-caption strong {
     font-size:21px
   }
@@ -2111,17 +1997,6 @@ button[hidden],div[hidden],aside[hidden] {
   }
   .composer-main {
     gap:6px
-  }
-  .composer-presence {
-    width:45px;
-    height:48px
-  }
-  .composer-presence .presence {
-    width:45px;
-    height:48px
-  }
-  .composer-presence .presence-fallback {
-    transform:scale(.58)
   }
   .composer textarea {
     height:54px;
@@ -2192,10 +2067,6 @@ button[hidden],div[hidden],aside[hidden] {
   }
 }
 @media(max-width:360px) {
-  .brand-symbol svg {
-    width:18px;
-    height:18px
-  }
   .brand {
     font-size:22px
   }
@@ -2217,12 +2088,6 @@ button[hidden],div[hidden],aside[hidden] {
   .presence-caption>span {
     font-size:9px
   }
-  .composer-presence {
-    width:39px
-  }
-  .composer-presence .presence {
-    width:39px
-  }
   .composer-foot {
     line-height:1.3
   }
@@ -2243,17 +2108,8 @@ button[hidden],div[hidden],aside[hidden] {
   .presence {
     height:58px
   }
-  .presence-fallback {
-    transform:scale(.82)
-  }
   .composer textarea {
     height:47px
-  }
-  .composer-presence {
-    height:45px
-  }
-  .composer-presence .presence {
-    height:45px
   }
   .composer {
     gap:4px
@@ -2346,3 +2202,18 @@ button[hidden],div[hidden],aside[hidden] {
 .command-dock[data-open=true]::before{border-radius:48px 26px 55px 29px / 42px 30px 47px 35px}
 .command-dock .composer-top{padding-left:65px}
 @media(max-width:640px){.command-dock[data-open=true]::before{border-radius:29px 13px 27px 19px / 25px 21px 24px 18px}.command-dock .composer-top{padding-left:43px}}
+.brand-lockup{display:block;width:142px;height:46px;flex:none;color:#f6f1ff;--merlin-mark-seed:#c3b8fa}
+.tool-trigger{width:44px;height:44px}
+.presence-art{pointer-events:none!important}
+@media(max-width:640px){
+ .brand-lockup{width:100px;height:33px}
+ .header-actions{gap:5px}
+ .tool-trigger,.send-button{width:44px;height:44px}
+ .mic-button{width:44px!important;height:44px!important}
+ .panel-top .icon-button{width:44px;height:44px}
+ .composer-collapse{width:44px!important;height:40px!important}
+ .surface-header{height:44px}
+ .focus-button{width:44px!important;height:44px!important}
+ .selection-pill .icon-button{width:30px;height:32px}
+}
+@media(max-width:360px){.brand-lockup{width:89px;height:29px}.workspace-identity{gap:4px}.header-actions{gap:3px}}

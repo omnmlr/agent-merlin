@@ -18,13 +18,15 @@
     "test:browser:visual": "node --experimental-strip-types tests/visual-browser.mjs",
     "test:browser:voice-ui": "node --experimental-strip-types tests/voice-ui-browser.mjs",
     "test:browser:preview-client": "node --experimental-strip-types tests/workspace-preview-browser.mjs",
-    "test:browser:preview-canvas": "node --experimental-strip-types tests/workspace-preview-canvas-browser.mjs"
+    "test:browser:preview-canvas": "node --experimental-strip-types tests/workspace-preview-canvas-browser.mjs",
+    "test:browser:subpath": "node tests/subpath-browser.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "@merlin/protocol": "0.0.1",
-    "@merlin/voice-runtime": "0.1.0"
+    "@merlin/voice-runtime": "0.1.0",
+    "@merlin/presence-visual": "0.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
