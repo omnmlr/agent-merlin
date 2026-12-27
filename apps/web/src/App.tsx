@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { HttpWorkspace, ApiError } from './api';
 import { MerlinBackground } from './Background';
 import { Presence } from './Presence';
@@ -6,6 +6,8 @@ import { observedWork,presenceState,compactPresenceLabel } from './presence';
 import type { VoicePresentation } from './presence';
 import { Modal } from './Modal';
 import { VoicePanel } from './VoicePanel';
+import { callReducer, idleCall, callRehearsalAllowed } from './call-rehearsal';
+import { CallRehearsalControls, callRehearsalPresence } from './CallRehearsalControls';
 import { WorkspacePreviewFrame } from './WorkspacePreview';
 import { currentWorkspacePreview, previewKey, WORKSPACE_PREVIEW_ID } from './preview-client';
 import type { Agent } from './managed';
@@ -103,6 +105,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [connectOpen,setConnectOpen]=useState(false);
   const [createOpen,setCreateOpen]=useState(false);
   const [voiceOpen,setVoiceOpen]=useState(false);
+  const [call,sendCall]=useReducer(callReducer,idleCall);
   const [composerOpen,setComposerOpen]=useState(false);
   const [toolsOpen,setToolsOpen]=useState(false);
   const [inputMode,setInputMode]=useState<'keyboard'|'pointer'>('keyboard');
@@ -135,6 +138,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const projectMenuRef=useRef<HTMLDivElement>(null);
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
+  const callAllowed=isFixture&&callRehearsalAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,window.location.search);
+  const callActive=callAllowed&&call.phase!=='idle';
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
   const scopedStatus:LinkStatus=workspaceChanging?'connecting':status;
   const [designDiscovery,setDesignDiscovery]=useState<{client:OwnerDesignClient;cap:DesignCapability}|null>(null);
@@ -161,7 +166,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const scope=voiceScope.current;
     if(voiceOpen&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role))closeVoice();
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
-  const clearContext=()=>{closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+  const clearContext=()=>{sendCall({type:'hangup'});closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -360,7 +365,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     document.addEventListener('pointerdown',pointer,true);document.addEventListener('keydown',keyboard,true);
     return()=>{document.removeEventListener('pointerdown',pointer,true);document.removeEventListener('keydown',keyboard,true);};
   },[]);
-  const openComposer=()=>{setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
+  const endCall=()=>{sendCall({type:'hangup'});requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
+  const openComposer=()=>{if(callActive)return;setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
   useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen]);
   useEffect(()=>{
     const keyboard=(e:KeyboardEvent)=>{
@@ -411,11 +417,12 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const timer=setTimeout(()=>setCompletedTurn(null),1600);return()=>clearTimeout(timer);
   },[terminalEvent?.id,status,snapshot?.project.id]);
   const approvalWaiting=status==='live'&&!!observedWork(snapshot?.events||[])?.approvals.size;
-  const presence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const workPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const presence=callActive?callRehearsalPresence(call):workPresence;
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode}>
+  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined}>
     <header className="app-header">
       <div className="workspace-identity">
         <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>{setToolsOpen(false);setProjectMenu(v=>!v);}}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={14}/></button>
@@ -453,7 +460,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
         {approvalWaiting&&panel!=='agents'&&<button className="approval-callout" onClick={()=>{setPanel('agents');closeInspector();}}><span className="approval-pin"/> Review waiting approval <Icon name="arrow" size={13} style={{transform:'rotate(90deg)'}}/></button>}
         <div className="command-dock presence-dock" data-open={composerOpen?'true':'false'}>
-          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
+          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
           {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
           <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.detail}><strong>Merlin</strong><span className="presence-status-line">{compactPresenceLabel(presence)}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={13}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
@@ -466,7 +473,9 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
             }}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
           <div className="composer-foot">{isFixture?'Local fixture · no agent':'Draft only'}</div>
+          {callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
+        {callActive&&<CallRehearsalControls call={call} send={sendCall} onEnd={endCall}/>}
         </div>
       </div>
     </main>

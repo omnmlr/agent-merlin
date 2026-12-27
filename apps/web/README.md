@@ -430,3 +430,15 @@ live WorkOS identity, public deployment, or arbitrary website/agent editing.
 The original local website fixture keeps a passive blue pointer trail within its own sandbox. In **Inspect** mode, use **Circle object**, then draw one closed loop with mouse or touch around the visible CTA, heading, or product card. It uses the existing inspector and clears the old selection when drawing begins. Unclosed, ambiguous, stale, off-screen, or empty selections abort; Escape or the toggle cancels. Ordinary mode keeps clicks and scrolling, reduced-motion disables the passive trail, and keyboard activation/direct inspection remains available. No action, proposal, provider request, or state edit occurs from drawing. This prototype does not inspect arbitrary or cross-origin sites, generated managed preview frames, or the private typed owner document. These need separately scoped observation support.
 
 Browser check: `CHROMIUM_PATH=/path/to/qualified/chromium node apps/web/tests/ink-browser.mjs` from repository root.
+
+### Local call interaction rehearsal
+
+Run `npm run demo:web` and open `http://127.0.0.1:4711/?fixture=1&call-demo=1`.
+Expand the wizard controls and choose **Start local call rehearsal**. This explicitly
+opt-in development-only fixture demonstrates listening, simulated turn,
+thinking, speaking, interruption, quiet, mute and hangup. It does not request
+the microphone, synthesize/play audio, invoke a model/provider, dispatch work,
+write project state or use Core. The public and staging builds do not expose it.
+The existing recorded-voice workflow is unchanged. A real live call is not yet
+qualified. Tests: `npm run test -w @merlin/web`; for the browser test use a local
+sandbox-capable Chromium: `CHROMIUM_PATH=/path/to/chromium node apps/web/tests/call-rehearsal-browser.mjs`.
