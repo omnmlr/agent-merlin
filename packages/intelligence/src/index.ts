@@ -6,3 +6,5 @@ export type { Capture, Compilation } from './proof.ts';
 export { CoreHost, type CoreOptions, type CoreTransport } from './core.ts';
 export type { Briefing } from './briefing.ts';
 export { recordingInput, type RecordingConfirmation } from './recording.ts';
+export { prepareOwnerDesignChange,reviewOwnerDesignChange,reconcileOwnerDesignChange } from './owner-design.ts';
+export type { DesignDimension,OwnerDesignScope,OwnerDesignPin,OwnerDesignChange,OwnerDesignProposal,OwnerDesignPlan,CurrentOwnerDesign,ReviewedOwnerDesign,OwnerDesignAppliedReceipt,OwnerDesignEvidenceHost,OwnerDesignOutcome } from './owner-design.ts';
