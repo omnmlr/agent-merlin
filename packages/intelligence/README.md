@@ -2,7 +2,7 @@
 
 An owner-scoped workspace engine for Agent Merlin. It remembers what the owner asked for, which turn received it, which behavior must survive and what evidence is still missing. The scheduler reevaluates those facts after every read. A model can suggest alternatives. Only the authenticated owner can select a proposal, and a separate policy must allow each external command.
 
-[Architecture and source study](DESIGN.md) · [Integration contract and worker requests](INTEGRATION.md) · [Pre-implementation evaluation](EVALUATION.md) · [Executable demo](demo.mjs) · [Shared v0 contract](../../docs/contracts-v0.md)
+[Architecture and source study](DESIGN.md) · [Integration contract and worker requests](INTEGRATION.md) · [Pre-implementation evaluation](EVALUATION.md) · [Executable demo](demo.mjs) · [Shared v0 contract](../../docs/contracts-v0.md) · [Read-only owner design proposal and verification](OWNER_DESIGN.md)
 
 ## Reproduce from the branch
 
