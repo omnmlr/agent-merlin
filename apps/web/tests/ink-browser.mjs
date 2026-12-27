@@ -42,6 +42,7 @@ try{
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),false,false);await page.getByText('No single object selected.',{exact:true}).waitFor();assert.equal(await circle.getAttribute('aria-pressed'),'false');
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),true);await page.getByText('Object selected. Review in the inspector.',{exact:true}).waitFor();
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await iframe.locator('body').press('Escape');await page.getByText('No single object selected.',{exact:true}).waitFor();
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await page.getByRole('button',{name:'Cancel circle',exact:true}).press('Escape');await page.getByText('No single object selected.',{exact:true}).waitFor();await iframe.locator('.ink-layer.armed').waitFor({state:'hidden'});
  await page.emulateMedia({reducedMotion:'reduce'});await cta.click();assert.match(await inspector.innerText(),/hero\.cta/);
  assert.deepEqual(api,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
  console.log('PASS actual scoped passive trail, deliberate mouse/touch circle, open loop rejection, Escape, direct inspection fallback; no external/API requests.');
