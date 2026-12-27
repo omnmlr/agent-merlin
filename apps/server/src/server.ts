@@ -19,6 +19,8 @@ import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } fro
 import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
 import type { Authenticator, Event, Principal, RegisteredAction, Role, Surface } from './types.ts';
 import { parseOperationLookup } from './fixture-operation-receipt.ts';
+import { FixtureIntelligenceHost } from './intelligence-fixture-host.ts';
+import type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
 
 export interface CoreServerOptions {
   store:CoreStore;
@@ -33,6 +35,8 @@ export interface CoreServerOptions {
   previewHost?:WorkspacePreviewHostConfig;
   /** Explicit controlled local browser evidence. Default disabled. */
   intentEvidence?:IntentEvidenceHostConfig;
+  /** Explicit fixed local synthetic fixture only. Default disabled. */
+  intelligenceFixture?:FixtureIntelligenceConfig;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -108,6 +112,7 @@ async function readBody(req:IncomingMessage,maxBytes=MAX_BODY_BYTES):Promise<Rec
 
 export function createCoreServer(options:CoreServerOptions) {
   const {store,auth}=options;
+  if(options.intelligenceFixture&&(options.managedAgents||options.sponsorHost||options.previewHost||options.intentEvidence||options.actions?.size))throw new Error('Intelligence fixture requires a separate counter-only Core instance');
   const fixtureMode=auth.mode==='local-fixture';
   const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
   const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
@@ -126,6 +131,7 @@ export function createCoreServer(options:CoreServerOptions) {
   // Evidence uses only durable managed preview pins; no generic URL or file renderer.
   let intents:IntentEvidenceHost|null=null;
   try{if(options.intentEvidence){if(!previews)throw new Error('Intent evidence requires configured managed preview host');intents=new IntentEvidenceHost(store,auth,options.intentEvidence);}}catch(error){previews?.close();throw error;}
+  let intelligence:FixtureIntelligenceHost|null=null;
   const liveClosers=new Set<()=>void>();
   const wss=new WebSocketServer({noServer:true,maxPayload:16*1024,handleProtocols:protocols=>protocols.has('merlin.v0')?'merlin.v0':false});
 
@@ -331,6 +337,21 @@ export function createCoreServer(options:CoreServerOptions) {
         const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
       }
+      if(parts[4]==='intelligence'){
+        requireProjectRole(projectId,who,['owner']);
+        if(!intelligence){
+          if(req.method==='GET'&&parts.length===5){responseJSON(res,200,{enabled:false,mode:'disabled'});return;}
+          fail(503,'intelligence_disabled','Fixture intelligence is disabled');
+        }
+        if(url.search)fail(400,'invalid_query','Fixture intelligence does not accept query arguments');
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        const result=await intelligence.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce(4096):null,singleHeader(req.headers.authorization),reauthorize);
+        responseJSON(res,200,result);return;
+      }
       if(parts[4]==='intents'){
         requireProjectRole(projectId,who,['owner']);
         if(req.method==='GET'&&parts.length===5){responseJSON(res,200,intents?intents.capabilities(projectId,who):{enabled:false,mode:'disabled'});return;}
@@ -484,6 +505,8 @@ export function createCoreServer(options:CoreServerOptions) {
       fail(404,'not_found','Not found');
     }catch(err){if(voiceUpload&&!req.complete&&!req.destroyed)req.resume();errorResponse(res,err);}
   });
+  try{if(options.intelligenceFixture)intelligence=new FixtureIntelligenceHost(store,auth,options.intelligenceFixture,()=>server.address());}
+  catch(error){previews?.close();throw error;}
   // Node ordinarily sends 100 Continue before running the request handler.
   // For the dedicated larger ingress, wait until owner/scope/config and the
   // declared length have actually been admitted. Preserve other endpoints'
@@ -554,6 +577,7 @@ export function createCoreServer(options:CoreServerOptions) {
   return {
     server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,
     async stop():Promise<void>{
+      await intelligence?.close();
       await managed?.close();
       for(const close of [...liveClosers])close();
       for(const ws of wss.clients)ws.terminate();
