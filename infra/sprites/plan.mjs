@@ -19,6 +19,7 @@ const isObject = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const validCents = x => Number.isSafeInteger(x) && x > 0 && x <= 100;
 const slug = x => typeof x === "string" && /^[a-z][a-z0-9-]{1,62}$/.test(x) && !/^(fm2|fly-token|sk-)/.test(x);
 const exactPin = x => typeof x === "string" && /^[a-f0-9]{40}$/.test(x);
+const digest = x => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
 const iso = x => typeof x === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(x) && Number.isFinite(Date.parse(x));
 const dollars = cents => (cents / 100).toFixed(2);
 const specFields = new Set(["schema","organization","core","runner","sourceCommit","creditCents","coreCapCents","runnerCapCents","creditObservedAt","trialExpiresAt"]);
@@ -60,7 +61,7 @@ const targetedExec=(org,name,args,timeout="2m",dir)=>["fly","sprites","exec","-o
 const policyPath = (role,stage) => role==="core"&&stage==="bootstrap"?"infra/sprites/network-core-bootstrap.json":"infra/sprites/network-denied.json";
 const createArgs=(s,role)=> {
   const cfg=ROLE_CONFIG[role];
-  return fly(s.organization,["create",s[role],"--no-start","--skip-console","--max-cpus",String(cfg.maxCpus),"--max-ram-gb",String(cfg.maxRamGb),"--idle-timeout","30s","--label",cfg.roleLabel,...(cfg.ephemeral?["--ephemeral-disk"]:[])]);
+  return fly(s.organization,["create",s[role],"--no-start","--skip-console","--max-cpus",String(cfg.maxCpus),"--max-ram-gb",String(cfg.maxRamGb),"--idle-timeout","30s","--label",cfg.roleLabel,"--required-label",cfg.roleLabel,...(cfg.ephemeral?["--ephemeral-disk"]:[])]);
 };
 const capArgs=(s,role)=>fly(s.organization,["spend-limit","set",s[role],dollars(s[role+"CapCents"])]);
 const configArgs=(s,role)=>fly(s.organization,["config","update",s[role],"--auto-idle","--idle-timeout","30s","--url-auth","sprite","--private-access","admins"]);
@@ -78,9 +79,11 @@ export function createPlan(input) {
     cmd("list",fly(org,["list","--json"]),"Confirm dedicated Sprites 2 org and exact available names. Manually inspect real credit expiry and no payment method."),
     cmd("create-core",createArgs(s,"core"),"Names absent, budget approved, no-start and skip-console both required."),
     cmd("cap-core",capArgs(s,"core"),"Fresh creation confirmed; before exec, console, services, file push, or policy."),
-    cmd("inspect-core-cap",audit(org,s.core),"Read exact raw 2026-12-01 GET JSON; also operator spend-limit show."),
+    cmd("show-core-cap",fly(org,["spend-limit",s.core]),"Read operator-visible spend limit; no work if unknown."),
+    cmd("inspect-core-cap",audit(org,s.core),"Read exact raw 2026-12-01 GET JSON; no work if unknown."),
     cmd("create-runner",createArgs(s,"runner"),"Core cap verified, runner name absent, no-start, isolated ephemeral disk."),
     cmd("cap-runner",capArgs(s,"runner"),"Fresh creation confirmed; before any waking operation."),
+    cmd("show-runner-cap",fly(org,["spend-limit",s.runner]),"Read operator-visible spend limit; no work if unknown."),
     cmd("inspect-runner-cap",audit(org,s.runner),"Read exact raw GET; both limits must be known and unreached."),
     cmd("private-core",configArgs(s,"core"),"Fresh cap and scope read-back; no public URL."),
     cmd("private-runner",configArgs(s,"runner"),"Fresh cap and scope read-back; no public URL."),
@@ -88,6 +91,8 @@ export function createPlan(input) {
     cmd("deny-runner-egress",policyArgs(s,"runner","sealed"),"Verified cap; no connectors, service grants, cloud credentials or Core data."),
     cmd("inspect-core-policy",inspectPolicy(org,s.core),"Confirm exact registry-only policy, no unexpected grants."),
     cmd("inspect-runner-policy",inspectPolicy(org,s.runner),"Confirm deny-all, no connectors or service grants."),
+    cmd("inspect-core-scope",fly(org,["info",s.core]),"Review private access, labels, service grants and connector access. This fixture stage has no grants or connectors."),
+    cmd("inspect-runner-scope",fly(org,["info",s.runner]),"Review no services, no inbound/outbound service grants, no connectors including wildcard org grants."),
     cmd("check-source-pin",["git","cat-file","-e",pin+"^{commit}"],"Operator must review exact public candidate commit. No dirty checkout or moving branch reference."),
     cmd("archive",["git","archive","--format=tar.gz","--output",filename,pin],"Public committed release only; review committed paths for secrets and archive members; new local output path only."),
     cmd("local-archive-digest",["sha256sum",filename],"Record SHA-256 next to release commit; do not copy private local state."),
@@ -147,7 +152,9 @@ function assessSprite(s,role,entry,stage,now) {
   const threshold=amount-Math.max(5,Math.ceil(amount*0.2));
   if(cap.month_spend_cents>=threshold) return stop("merlin-soft-threshold");
   if(!["cold","warm","running","suspended"].includes(sprite.status))return hold("sprite-unhealthy");
-  if(!Array.isArray(sprite.labels)||!sprite.labels.includes(cfg.roleLabel))return hold("role-label-missing");
+  if(!Array.isArray(sprite.labels)||!sprite.labels.includes(cfg.roleLabel)||
+     !isObject(sprite.access_policy)||!Array.isArray(sprite.access_policy.required_labels)||
+     sprite.access_policy.required_labels.length!==1||sprite.access_policy.required_labels[0]!==cfg.roleLabel) return hold("role-label-or-access-policy-missing");
   if(!isObject(sprite.config)||sprite.config.max_cpus!==cfg.maxCpus||sprite.config.max_ram_gb!==cfg.maxRamGb||
      sprite.config.ephemeral_disk!==cfg.ephemeral||sprite.config.auto_idle!==true||sprite.config.idle_timeout_ms!==30_000) return hold("resource-or-idle-unverified");
   if(!isObject(sprite.url_settings)||sprite.url_settings.auth!=="sprite"||
@@ -155,23 +162,33 @@ function assessSprite(s,role,entry,stage,now) {
      !isObject(sprite.services)||Object.keys(sprite.services).length!==0) return hold("private-unregistered-endpoint-required");
   if(entry.adminOnlyConfirmed!==true||entry.noGrantsConfirmed!==true||entry.noCredentialsConfirmed!==true) return hold("manual-scope-review-required");
   if(stage!=="configure"){
-    const expected=role==="core"&&stage==="bootstrap"?BOOTSTRAP_POLICY:DENY_POLICY;
+    const expected=role==="core"&&["bootstrap","extract"].includes(stage)?BOOTSTRAP_POLICY:DENY_POLICY;
     if(canonicalPolicy(entry.policy)!==canonicalPolicy(expected))return hold("network-policy-mismatch");
   }
   return {role,decision:"allow",reason:"read-back-consistent",status:sprite.status,limitCents:amount,estimatedCents:cap.month_spend_cents,softStopCents:threshold};
 }
 export function evaluateGate(input,evidence,{stage="bootstrap",now=Date.now()}={}) {
   const s=parseSpec(input);
-  if(!["configure","bootstrap","sealed"].includes(stage))throw new Error("Unknown guarded stage.");
+  if(!["configure","bootstrap","extract","sealed"].includes(stage))throw new Error("Unknown guarded stage.");
   const account=checkAccount(s,now);
   if(!account.ok) return {mode:"offline-evidence-check",decision:"hold",reason:account.reason,liveCalls:0};
   if(!isObject(evidence)||!cliSatisfies(evidence.cliVersion)||evidence.noCardConfirmed!==true||evidence.dedicatedOrgConfirmed!==true||
      !Number.isSafeInteger(evidence.archiveBytes)||evidence.archiveBytes<0||
      (evidence.archiveBytes>16*1024*1024&&!cliSatisfies(evidence.cliVersion,MIN_LARGE_PUSH_CLI)))return {mode:"offline-evidence-check",decision:"hold",reason:"operator-or-cli-unverified",liveCalls:0};
   const results=["core","runner"].map(role=>assessSprite(s,role,evidence[role],stage,now));
-  const decision=results.some(r=>r.decision==="stop")?"stop":results.every(r=>r.decision==="allow")?"allow":"hold";
+  let decision=results.some(r=>r.decision==="stop")?"stop":results.every(r=>r.decision==="allow")?"allow":"hold";
+  let releaseReason;
+  if(["extract","sealed"].includes(stage)){
+    const r=evidence.release;
+    if(!isObject(r)||r.sourceCommit!==s.sourceCommit||!digest(r.localSha256)||!digest(r.remoteSha256)||
+      r.localSha256!==r.remoteSha256||r.releaseDirectory!=="/home/sprite/merlin-"+s.sourceCommit||
+      r.reviewed!==true||(stage==="sealed"&&(r.buildPassed!==true||r.integrationPassed!==true))){
+      if(decision!=="stop")decision="hold";
+      releaseReason="release-pin-digest-or-verification-mismatch";
+    }
+  }
   // Allow is consistency of manually supplied evidence, not remote attestation or authorization.
-  return {mode:"offline-evidence-check",decision,stage,results,sourceCommit:s.sourceCommit,liveCalls:0,notHardAccountCap:true};
+  return {mode:"offline-evidence-check",decision,stage,results,...(releaseReason?{releaseReason}:{}),sourceCommit:s.sourceCommit,liveCalls:0,notHardAccountCap:true};
 }
 // Pure calculator. Input measurements must be measured separately and labelled.
 // CPU time uses cumulative CPU seconds; conservative RAM*wall-hours upper estimate.
