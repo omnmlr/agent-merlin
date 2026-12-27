@@ -384,3 +384,75 @@ PCM playback, no autoplay, revoke, loss of an actual successful response and
 read-only reconciliation, exhausted budget, role loss, transcribe-only denial,
 viewer/standalone no discovery, and zero external calls. The public fixture
 continues to run offline.
+
+### Owner-only structured design (private staging)
+
+The dedicated WorkOS staging build discovers the fixed owner design capability
+only in the current authenticated owner project. The disabled/denied response
+does not create a local demo, enable a generic action, or expose another
+credential path. The public standalone build never discovers it.
+
+When the operator enables the registered structured-design host, the owner can
+open **Create design** in Workspace options. This is a deliberately bounded
+document (plain heading, button text, width and height in CSS pixels), not
+generated HTML or an agent/code dispatch. The canvas reconstructs only the
+validated typed document; this view is labelled *typed values*, not independent
+measurement. Selecting its primary button opens the contextual Design drawer.
+
+An explicit correction such as "Set width to 180px and keep height" requests
+independent measurement and an inert proposal. Unsupported/ambiguous corrections
+remain inert. The drawer presents exact selection, source revision, change and
+preserved checks, including digest binding on demand. The owner must review the
+proposal and separately click **Approve exact dimension edit**. Applied receipt
+and independent verification are different states: the latter needs a separate
+**Verify current design independently** action on the exact current pin.
+Results show individual expected/observed values, or blocked/uncertain rather
+than success without evidence. A changed pin cannot authorize an old proposal.
+Lost proposal/approval responses permit explicit read-only lookup of the
+original request; the UI never resubmits the mutation. Private review state is
+held in memory for the current owner/project only, not saved to browser storage.
+
+With the Core owner-design contract, reviewed Chromium, openssl and certutil:
+
+```sh
+CHROMIUM_PATH=/absolute/path/to/reviewed/chromium npm run test:browser:owner-design-ui -w @merlin/web
+```
+
+The test uses the actual staging build, ephemeral loopback TLS plus a private
+temporary CA trust store, signed synthetic WorkOS responses, and two independent
+sandboxed Chromium observations. It checks unsupported-language denial, explicit
+owner review, actual width/height changes with preservation, genuine lost
+response after committed approval and exact read-only reconciliation, current
+role loss, and no external/service/model calls. It is not qualification of a
+live WorkOS identity, public deployment, or arbitrary website/agent editing.
+
+### Deliberate canvas ink (prototype)
+The original local website fixture keeps a passive blue pointer trail within its own sandbox. In **Inspect** mode, use **Circle object**, then draw one closed loop with mouse or touch around the visible CTA, heading, or product card. It uses the existing inspector and clears the old selection when drawing begins. Unclosed, ambiguous, stale, off-screen, or empty selections abort; Escape or the toggle cancels. Ordinary mode keeps clicks and scrolling, reduced-motion disables the passive trail, and keyboard activation/direct inspection remains available. No action, proposal, provider request, or state edit occurs from drawing. This prototype does not inspect arbitrary or cross-origin sites, generated managed preview frames, or the private typed owner document. These need separately scoped observation support.
+
+Browser check: `CHROMIUM_PATH=/path/to/qualified/chromium node apps/web/tests/ink-browser.mjs` from repository root.
+
+### Local call interaction rehearsal
+
+Run `npm run demo:web` and open `http://127.0.0.1:4711/?fixture=1&call-demo=1`.
+Expand the wizard controls and choose **Start local call rehearsal**. This explicitly
+opt-in development-only fixture demonstrates listening, simulated turn,
+thinking, speaking, interruption, quiet, mute and hangup. It does not request
+the microphone, synthesize/play audio, invoke a model/provider, dispatch work,
+write project state or use Core. The public and staging builds do not expose it.
+The existing recorded-voice workflow is unchanged. A real live call is not yet
+qualified. Tests: `npm run test -w @merlin/web`; for the browser test use a local
+sandbox-capable Chromium: `CHROMIUM_PATH=/path/to/chromium node apps/web/tests/call-rehearsal-browser.mjs`.
+
+### Local fixture Christmas mode
+
+In the local fixture's compact wizard, open the direction composer and submit
+“Turn on the Christmas lights”, “Christmas mode”, or “Put on your ugly Christmas sweater”.
+The wizard wears an original deliberately gaudy CSS knit, and the canvas gets
+multicolored bulbs, snowflakes and candy stripes. Explicit “Turn Christmas mode off”
+or the temporary Workspace options command removes every decoration. Normal mode
+does not change; festive mode is session-local and clears on workspace change.
+Questions, unrelated Christmas discussion and object-bound directions are not
+presentation commands. This is intentionally a typed local fixture feature;
+no agent dispatch, voice activity, audio, remote assets or provider integration.
+Reduced-motion preferences disable the decorative animation. Browser smoke:
+`node apps/web/tests/christmas-browser.mjs` (sandboxed Chromium required).

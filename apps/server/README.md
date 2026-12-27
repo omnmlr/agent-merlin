@@ -761,3 +761,112 @@ canonical action event, then restarts both stores and recovers exactly one
 immutable receipt without any duplicate effect. Separate tests cover owner
 revocation before nested admission, stale choices/steps, default disabled,
 private storage and writer lock.
+
+### Actual owner-created structured design (separate opt-in staging capability)
+
+**Status:** bounded deterministic design agent with real owner-created typed data,
+durable atomic edit and independent rendered evidence. This is neither a live
+model, generic editor, executable artifact runner nor qualification of a real
+hosted WorkOS account. There is no mutation through the generic action registry.
+
+Off by default. The standalone trusted host requires the existing dedicated
+`MERLIN_AUTH_MODE=workos-staging` and `MERLIN_STAGING_WEB=1`, a verified owner in
+the enrolled organization, and explicit operator configuration:
+
+```text
+MERLIN_OWNER_DESIGN_MODE=workos-staging-structured
+MERLIN_OWNER_DESIGN_CHROMIUM_PATH=/absolute/reviewed/sandbox-capable/chromium
+```
+
+The executable must already exist on the trusted host. Core requires an absolute,
+regular, executable, non-group/world-writable operator path and the existing
+sandboxed Chromium runtime; no disabled sandbox, remote browser, runtime install,
+arbitrary user executable, generated code, caller selectors, URLs, filesystem
+paths, custom action registry, managed agent, or local fixture authority is
+accepted. If the host does not have reviewed Chromium with working sandboxing,
+keep the capability disabled; do not weaken isolation or widen egress. Provider
+auth uses exactly the existing WorkOS staging session, enrolled tenant, active
+role ceiling, project membership, raw Host/Origin/CSRF, and current rechecks.
+The local tests use signed synthetic WorkOS responses; no external provider
+request, model, real account, billing or remote execution occurs.
+
+One actual document per owner-created project: fixed `merlin.structured-design/v1`
+with plain-text heading/button label and integer CSS-pixel width/height 16–1024.
+The server renders a closed script-free fixed template, stores immutable exact
+render bytes and browser-bundle manifest pins, and publishes a canonical project
+surface `owner-structured-design-v1` of kind preview, with no actions. Project
+members may see the actual design document via ordinary project ACLs. Private
+instructions, measured selections, evidence, proposals, approvals and receipts
+are **not** in public project event streams. The only selected element is
+`cta` (primary button); fixed content, color and the specified opposite
+dimension are protected. Current structured approved shared requirements enter
+the compiler. Prior private approvals are per-operation historical evidence,
+not permanent locks on both dimensions.
+
+All routes below are same-origin `/api/projects/:projectId/design` with current
+verified owner only. JSON request bodies are limited to 4 KiB; generic API limit
+is unchanged. Queries are forbidden except exact historical receipt lookup.
+In the examples, `P` is exact current project revision, `S` exact surface
+revision, and `D` current browser-bundle SHA-256. Browser-supplied measurements,
+role, selection properties, review objects, artifact bytes/hashes as authority,
+approval events or data-source claims are never trusted.
+
+| Method and suffix | Request | Response |
+|---|---|---|
+| GET (none) | — | `{enabled:false,mode:'disabled'}` by default, otherwise `{enabled:true,mode:'workos-staging-structured',limits,design:null\|{document,project,surface,pin}}`. Limits include min/max dimension, maxText 80, maxInstruction 400, maxProposals 64, maxCommits 32. |
+| POST (none) | `{requestId,expectedProjectRevision:P,heading,buttonText,width,height}` | 201 `{state:{document,project,surface,pin},replayed:false}`; exact repeat returns 200 original creation history, never another document. |
+| POST `/proposals` | `{requestId,expectedProjectRevision:P,expectedSurfaceRevision:S,artifactSha256:D,objectId:'cta',instruction}` | 201 `{requestId,plan,selection,replayed:false}`; exact repeated request returns history, no second measurement. |
+| GET `/proposals/requests/:requestId` | — | 200 exact owner's historical proposal view or `{status:'unknown',requestId}`. |
+| POST `/proposals/:proposalDigest/approve` | `{requestId,selectionDigest,decision:'approve'}` | 201 `{receipt,replayed:false,verification:'not-run'}`; exact duplicate returns original receipt 200; mismatched reuse, stale pin, wrong selection or already-applied proposal 409. |
+| GET `/receipts/:requestId?proposalDigest=...&selectionDigest=...` | exact previously reviewed values | 200 `{status:'applied',receipt}` or `{status:'unknown',requestId}`. Use read-only lookup after lost approval response; never infer success or replay a mutation from unknown. |
+| POST `/receipts/:requestId/verify` | `{reviewDigest}` | 200 actual `OwnerDesignOutcome`: verified/failed (exact immutable receipt + independent measurements), blocked (e.g. historical candidate, unavailable isolation), or uncertain. This is a separate bounded read-only remeasurement, not another edit. |
+| GET `/artifacts/:revision/:artifactSha256` | exact immutable historical or current artifact revision + bundle SHA | 200 `{artifact,document,contentType:'text/html; charset=utf-8',encoding:'base64',contentBase64,rawHtmlSha256}`; no matching pin 404. JSON data only, never served as an executable/same-origin HTML route. Raw HTML digest and bundle manifest hash are different. |
+
+`pin` is the package's exact `OwnerDesignPin`: `{projectRevision,surfaceId,
+surfaceRevision,objectId,artifact}`. The initial document's surface starts at
+revision zero. A measured proposal does not change project/surface revision.
+`plan.status` may be proposed (with an inert `proposalDigest`, `selectionDigest`,
+one typed change and its retained checks), clarification (ask for one exact
+dimension and the other unchanged; a new explicit instruction uses a new
+request ID), or rejected. For example: **Set width to 180px and keep height**.
+A preview can display the actual structured document; the canonical surface's
+`renderedMeasurements:false` means its typed values are data, not measurement
+proof. Only the independent verification outcome is measured evidence.
+Do not inject decoded HTML into an executable app surface.
+
+SQLite v9 stores the original document, immutable artifact bytes/pins, canonical
+private observation/correction/approval records, their content-bound proposal,
+review and historical receipt. Admission reauthenticates after asynchronous
+measurement, then checks current tenant, owner, project/surface/selection/pin in
+the same SQLite transaction as the one approved dimension write, candidate
+publication, project/surface revision and receipt. One effect per reviewed plan
+and exact request fingerprint. Current provider role is resolved immediately
+before synchronous admission; Core never grants provider authority itself.
+Historical receipts and old artifact bytes are retained and validated after
+restart; no subsequent edit overwrites them. A receipt is not a verified
+candidate. A later project/surface change makes an old receipt historical for
+verification; no automatic replay. One browser measurement at a time per host.
+No automatic background measurement, external URL, custom HTML, provider
+dispatch or model calls. Verification may be explicitly rerun while exact
+candidate remains current; it does not create another mutation or durable
+verification claim.
+
+Local qualification uses the normal strict Core suite and a separately invoked
+actual Chromium proof (with only controlled fixed render bytes and actual
+synthetic signed WorkOS HTTP integration; final receipt is persisted by Core):
+
+```sh
+npm run typecheck --workspace @merlin/server
+npm test --workspace @merlin/server
+MERLIN_OWNER_DESIGN_TEST_CHROMIUM=/absolute/qualified/chromium \
+  node --experimental-strip-types --test --test-name-pattern='Owner structured design' apps/server/test/workos-auth.test.ts
+```
+
+The browser test independently measures an owner-created 148×44 button, applies
+only an explicitly approved 180×44 edit, verifies it, restarts the real SQLite
+host and verifies again, then applies and measures 180×72. It exercises
+stale/forged selection, cross-tenant and revoked owner, revocation during capture,
+same-origin ingress, concurrent duplicate, prior artifact bytes and read-only
+historical lookup. The configured browser and actual private WorkOS/Fly staging
+ingress remain deployment-specific gates. No live hosted agent or model is
+claimed from these tests.

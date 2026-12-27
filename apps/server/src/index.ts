@@ -11,6 +11,8 @@ import { createCoreServer } from './server.ts';
 import type { FixtureIdentity } from './auth.ts';
 import type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
 export type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
+export type { OwnerDesignHostConfig } from './owner-design-host.ts';
+export type { DesignDocument } from './owner-design-state.ts';
 
 export { createCoreServer } from './server.ts';
 export { CoreStore } from './store.ts';
@@ -103,6 +105,12 @@ async function start(): Promise<void> {
     if(!fixture||!projectId||!stateDirectory)throw new Error('Explicit local intelligence fixture requires MERLIN_INTELLIGENCE_PROJECT_ID and MERLIN_INTELLIGENCE_STATE_DIR');
     intelligenceFixture={mode:'fixture',projectId,ownerId:'fixture-owner',stateDirectory};
   }else if(intelligenceMode!=='disabled')throw new Error('Intelligence mode must be disabled or fixture');
+  const designMode=process.env.MERLIN_OWNER_DESIGN_MODE??'disabled';
+  const ownerDesign=designMode==='workos-staging-structured'?{
+    mode:'workos-staging-structured' as const,chromiumPath:process.env.MERLIN_OWNER_DESIGN_CHROMIUM_PATH??''
+  }:undefined;
+  if(designMode!=='disabled'&&(!ownerDesign||!stagingWeb||fixture||!ownerDesign.chromiumPath))
+    throw Error('Owner structured design requires explicit WorkOS staging web and fixed operator Chromium path');
   let core:ReturnType<typeof createCoreServer>;
   try{
     const sponsor=await resolveSponsorOperator(process.env,{store,auth,stagingScopes});
@@ -113,7 +121,7 @@ async function start(): Promise<void> {
       console.log('Merlin sponsor configuration validated '+JSON.stringify(sponsor.summary));
       store.close();return;
     }
-    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host,intelligenceFixture,stagingWebDirectory});
+    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host,intelligenceFixture,stagingWebDirectory,ownerDesign});
     if(sponsor.host)console.log('Merlin sponsor operator configured '+JSON.stringify(sponsor.summary));
   }catch(error){store.close();throw error;}
   core.server.listen(port,host,()=>{const address=core.server.address();console.log('Merlin Core '+authMode+' listening on '+host+':'+(typeof address==='object'&&address?address.port:port));});

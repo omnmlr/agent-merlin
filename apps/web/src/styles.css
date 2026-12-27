@@ -2317,3 +2317,26 @@ button[hidden],div[hidden],aside[hidden] {
 .staging-signin h1{font-size:clamp(42px,9vw,60px);margin:0;line-height:1}
 .staging-signin p{margin:0;line-height:1.55}
 .staging-signin .button{text-decoration:none;justify-content:center}
+
+/* Actual structured document and contextual private owner review. No idle chrome. */
+.app-shell[data-drawer=design]{--drawer:365px}
+.structured-design-surface{background:#f8f9fb;color:#192333}
+.structured-design-label{display:flex;justify-content:space-between;gap:10px;padding:10px 16px;background:#181c20;color:#bec5cc;font-family:var(--mono);font-size:10px}
+.structured-design-scroll{overflow:auto;max-height:560px;min-height:220px}
+.structured-design-document{padding:40px;min-width:100%;min-height:240px;box-sizing:border-box;font:16px Arial,sans-serif}
+.structured-design-document h2{margin:0 0 24px;font:700 32px Arial,sans-serif;overflow-wrap:anywhere;color:#192333}
+.structured-design-document button{display:block;box-sizing:border-box;margin:0;padding:0;border:0;border-radius:8px;background:#5044c8;color:white;font:600 16px Arial,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:crosshair}
+.structured-design-document button:disabled{opacity:1;cursor:default}
+.structured-design-document button[aria-pressed=true]{outline:2px solid #2684d8;outline-offset:4px}
+.owner-design-panel{display:grid;gap:12px}.owner-design-section{display:grid;gap:11px;padding:12px 0;border-top:1px solid #353d44;font-size:12px}.owner-design-section h3{font-size:16px;line-height:1.4;margin:0;font-weight:600}.owner-design-section p{margin:0;overflow-wrap:anywhere}.owner-design-row,.owner-design-check>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.owner-design-dimensions{display:grid;grid-template-columns:1fr 1fr;gap:12px}.owner-design-selection,.owner-design-change{display:flex;align-items:center;gap:6px;padding:9px 11px;background:#10212b;border:1px solid #335367;border-radius:10px;color:#addef6}.owner-design-change{align-items:flex-start;flex-direction:column}.owner-design-checks{display:grid;gap:6px}.owner-design-check{padding:9px 10px;border:1px solid #37414a;border-radius:9px;font-size:11px}.owner-design-check code{display:block;margin-top:4px;white-space:normal;overflow-wrap:anywhere;color:#aeb7bf}.owner-design-panel .voice-detail dd{overflow-wrap:anywhere}
+
+/* Deliberate ink is fixture-scoped; normal preview interaction remains intact. */
+.fixture-ink-wrap{position:relative}
+.fixture-ink-tools{display:flex;align-items:center;gap:.55rem;padding:.35rem .65rem;background:#11151d;color:#ccefff;font-size:11px}
+.fixture-ink-tools button{font:inherit;background:transparent;border:1px solid #36556e;border-radius:6px;padding:.3rem .55rem;color:#ccefff;white-space:nowrap;cursor:pointer}
+.fixture-ink-tools button[aria-pressed=true]{border-color:#74dcff;box-shadow:0 0 6px #2ba9ff66}
+.fixture-ink-tools button:focus-visible{outline:2px solid #74dcff;outline-offset:2px}
+.fixture-ink-status{min-width:0;overflow-wrap:anywhere}
+
+/* A circle is a spatial gesture: settle the canvas immediately while armed. */
+.canvas-stage:has(.fixture-ink-wrap[data-ink-active=true]){transition:none}

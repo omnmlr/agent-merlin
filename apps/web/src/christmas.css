@@ -1,0 +1,52 @@
+/* Entirely optional, deliberately tacky celebrations. Nothing affects normal mode. */
+.app-shell[data-christmas=true] .christmas-decor{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:-1;background:radial-gradient(ellipse at 0 70%,#f51b503b,transparent 26%),radial-gradient(ellipse at 100% 40%,#78f40035,transparent 28%)}
+.christmas-garland{position:absolute;top:55px;left:2%;width:96%;height:34px;display:flex;align-items:center;justify-content:space-around;border-top:4px dashed #63b427;border-radius:0 0 40% 40%;background:linear-gradient(180deg,#22441650,transparent)}
+.christmas-garland i{position:relative;width:16px;height:27px;display:block;border-radius:40% 40% 50% 50%;box-shadow:0 0 14px currentColor,0 0 5px currentColor;filter:saturate(1.4)}
+.christmas-garland i::before{content:"";position:absolute;width:12px;height:7px;background:#365f30;left:2px;top:-5px;border-radius:2px}
+.christmas-tinsel{position:absolute;top:94px;bottom:12px;width:15px;background:repeating-linear-gradient(20deg,#00df43 0 2px,#9aff53 2px 4px,#ffe83c 4px 6px,#cb1238 6px 8px);box-shadow:0 0 19px #d1ff2a94;border-radius:40%;opacity:.88}
+.christmas-tinsel-left{left:3px;transform:rotate(-.7deg)}.christmas-tinsel-right{right:3px;transform:rotate(.7deg)}
+.christmas-baubles{position:absolute;inset:87px 0 auto;height:150px}
+.christmas-baubles i{position:absolute;top:0;width:1px;border-left:2px solid currentColor;transform-origin:top;animation:merlin-festive-sway 4s ease-in-out infinite alternate}
+.christmas-baubles b{position:absolute;left:-16px;bottom:-14px;display:grid;place-items:center;width:33px;height:33px;border-radius:50%;background:radial-gradient(circle at 28% 22%,#fff 0,transparent 25%),repeating-linear-gradient(35deg,currentColor 0 7px,#ffe348 8px 11px);border:2px solid #f8e78c;box-shadow:0 0 16px currentColor;font-size:20px;color:inherit;text-shadow:1px 1px #000;-webkit-text-stroke:1px #55124b}
+.christmas-flakes{position:absolute;inset:21% 5% 4%;opacity:.72}
+.christmas-flakes span{position:absolute;text-shadow:0 0 12px currentColor;animation:merlin-festive-drift 10s ease-in-out infinite alternate}
+.christmas-cane{position:absolute;bottom:27px;width:51px;height:120px;filter:drop-shadow(0 0 9px #ff325b)}
+.christmas-cane-left{left:31px;transform:rotate(-18deg)}.christmas-cane-right{right:31px;transform:scaleX(-1) rotate(-18deg)}
+.christmas-candy-rail{position:absolute;bottom:0;width:100%;height:13px;background:repeating-linear-gradient(135deg,#f6f1dc 0 10px,#c42229 10px 20px);box-shadow:0 -4px 26px #ff453856}
+.christmas-knit{pointer-events:none;position:absolute;left:50%;top:71px;transform:translateX(-50%);width:153px;height:111px;z-index:2;filter:drop-shadow(0 5px 5px #000d) drop-shadow(0 0 6px #fae74763);animation:merlin-holiday-fit .7s cubic-bezier(.2,1.25,.3,1) both}
+.app-shell[data-christmas=true][data-composer=compact]{--dock-space:239px}
+.app-shell[data-christmas=true] .command-dock[data-open=false]{min-height:222px}
+.app-shell[data-christmas=true] .command-dock[data-open=false] .presence-trigger{width:187px;height:188px}
+.app-shell[data-christmas=true] .command-dock[data-open=false] .presence-trigger .presence{width:138px;height:138px}
+.app-shell[data-christmas=true] .command-dock[data-open=false] .compact-caption{top:178px}
+.app-shell[data-christmas=true] .command-dock[data-open=true] .christmas-knit{top:44%;width:72px;height:52px;animation:none}
+.app-shell[data-christmas=true][data-call-rehearsal=true]{--dock-space:320px}
+.app-shell[data-christmas=true] .call-rehearsal{top:240px}
+@keyframes merlin-holiday-fit{from{opacity:0;transform:translateX(-50%) translateY(-22px) rotate(-10deg) scale(.58)}to{opacity:1;transform:translateX(-50%) translateY(0) rotate(0) scale(1)}}
+@keyframes merlin-festive-drift{to{transform:translate(9px,22px) rotate(12deg)}}
+@keyframes merlin-festive-sway{from{transform:rotate(-9deg)}to{transform:rotate(9deg)}}
+@media(max-width:640px){
+ .christmas-garland{top:51px}.christmas-garland i{width:8px;height:16px}.christmas-garland i::before{width:6px;height:5px;top:-3px;left:1px}
+ .christmas-baubles{inset:76px 0 auto}.christmas-baubles b{width:24px;height:24px;left:-12px;font-size:14px}
+ .christmas-tinsel{width:8px}.christmas-cane{width:32px;height:75px}.christmas-cane-left{left:14px}.christmas-cane-right{right:14px}
+ .christmas-knit{top:59px;width:126px;height:91px}
+ .app-shell[data-christmas=true][data-composer=compact]{--dock-space:203px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false]{min-height:193px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false] .presence-trigger{width:155px;height:162px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false] .presence-trigger .presence{width:114px;height:114px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false] .compact-caption{top:148px}
+ .app-shell[data-christmas=true] .command-dock[data-open=true] .christmas-knit{top:43%;width:49px;height:36px}
+ .app-shell[data-christmas=true][data-call-rehearsal=true]{--dock-space:286px}
+ .app-shell[data-christmas=true] .call-rehearsal{top:203px}
+}
+@media(max-height:570px){
+ .christmas-knit{top:43px;width:100px;height:73px}
+ .app-shell[data-christmas=true][data-composer=compact]{--dock-space:169px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false]{min-height:158px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false] .presence-trigger{width:122px;height:130px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false] .presence-trigger .presence{width:85px;height:85px}
+ .app-shell[data-christmas=true] .command-dock[data-open=false] .compact-caption{top:115px}
+ .app-shell[data-christmas=true][data-call-rehearsal=true]{--dock-space:246px}
+ .app-shell[data-christmas=true] .call-rehearsal{top:168px}
+}
+@media(prefers-reduced-motion:reduce){.christmas-flakes span,.christmas-baubles i,.christmas-knit{animation:none}}

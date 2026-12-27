@@ -53,7 +53,7 @@ export function StagingSession(){
     window.addEventListener('focus',focus);document.addEventListener('visibilitychange',focus);
     return()=>{stopped=true;controller?.abort();clearInterval(interval);window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',focus);};
   },[]);
-  if(view.kind==='verified')return <App key={view.identity.id+':'+view.identity.role} onStagingSignOut={()=>void signOut()}/>;
+  if(view.kind==='verified')return <App key={view.identity.id+':'+view.identity.role} onStagingSignOut={()=>void signOut()} stagingIdentity={view.identity}/>;
   return <main className="staging-signin"><section aria-label="Private WorkOS staging">
     <p className="tiny-label">AGENT MERLIN · PRIVATE STAGING</p>
     <h1>Merlin</h1>

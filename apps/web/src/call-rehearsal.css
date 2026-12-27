@@ -1,0 +1,14 @@
+/* Opt-in local rehearsal only. Existing resting presence, grid and Ink untouched. */
+.app-shell[data-call-rehearsal=true] { --dock-space:240px; }
+.app-shell[data-call-rehearsal=true] .command-dock { min-height:220px; }
+.call-rehearsal { pointer-events:auto; position:absolute; top:141px; left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100vw - 24px); padding:8px 10px; border-radius:16px; background:#10151be8; border:1px solid #35495b; color:#e0e8ef; display:grid; gap:5px; justify-items:center; z-index:1; }
+.call-rehearsal-disclaimer{font-size:10px;color:#a8b8c6;}
+.call-rehearsal-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;}
+.call-rehearsal-actions button,.call-rehearsal-entry{font:inherit;font-size:12px;font-weight:500;background:#1c2934;color:#ddecf6;min-height:44px;padding:6px 9px;border:1px solid #3b5365;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:4px;}
+.call-rehearsal-actions button[aria-pressed=true]{background:#274258;border-color:#87d7ff;}
+.call-rehearsal-actions button:focus-visible,.call-rehearsal-entry:focus-visible{outline:2px solid #90d6f9;outline-offset:2px;}
+.call-rehearsal-actions button:disabled{opacity:.45;cursor:not-allowed;}
+.call-rehearsal-actions .call-rehearsal-end{background:#42252f;border-color:#87536a;color:#ffdce6;}
+.call-rehearsal-entry{margin:3px 0 0 auto;}
+@media(max-width:640px){.app-shell[data-call-rehearsal=true] { --dock-space:225px; }.call-rehearsal{top:128px;padding:6px;}.call-rehearsal-actions button{padding:5px 7px;font-size:11px;}}
+@media(max-height:570px){.app-shell[data-call-rehearsal=true] { --dock-space:195px; }.call-rehearsal{top:111px;}}

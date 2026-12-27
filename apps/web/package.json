@@ -22,7 +22,8 @@
     "test:browser:preview-canvas": "node --experimental-strip-types tests/workspace-preview-canvas-browser.mjs",
     "test:browser:subpath": "node tests/subpath-browser.mjs",
     "test:browser:staging": "npm run build:staging && npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types tests/staging-browser.mjs",
-    "test:browser:reply-ui": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types tests/reply-ui-browser.mjs"
+    "test:browser:reply-ui": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types tests/reply-ui-browser.mjs",
+    "test:browser:owner-design-ui": "npm run build:staging && npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types tests/owner-design-browser.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
