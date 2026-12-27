@@ -1,0 +1,33 @@
+import {mountLightForm} from './light-form.js';
+
+const comparison=document.querySelector('#compare');
+const stage=document.querySelector('#proof-stage');
+const status=document.querySelector('#compare-status');
+const revisionButtons=[...document.querySelectorAll('.revision-button')];
+function updateComparison(value){
+  const amount=Math.max(0,Math.min(100,Math.round(Number(value)||0)));
+  stage.style.setProperty('--compare',amount+'%');
+  stage.dataset.split=String(amount>0&&amount<100);
+  comparison.value=String(amount);
+  const message=amount===0?'Showing revision 1':amount===100?'Showing revision 0':`Comparing ${amount}% original · ${100-amount}% updated`;
+  status.textContent=message;comparison.setAttribute('aria-valuetext',message);
+  for(const button of revisionButtons){
+    const active=button.dataset.revision==='0'?amount===100:amount===0;
+    button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));
+  }
+}
+comparison.addEventListener('input',()=>updateComparison(comparison.value));
+for(const button of revisionButtons)button.addEventListener('click',()=>updateComparison(button.dataset.revision==='0'?100:0));
+updateComparison(comparison.value);
+
+const canvas=document.querySelector('#light-form'),host=document.querySelector('#hero-art');
+const motionButton=document.querySelector('#motion-control'),motionLabel=document.querySelector('#motion-label');
+let paused=false;
+const renderer=mountLightForm(canvas,host,state=>{
+  paused=state.paused;host.dataset.paused=String(state.paused);
+  motionButton.disabled=!state.available||state.reduced;
+  motionButton.setAttribute('aria-pressed',String(state.paused));
+  motionLabel.textContent=!state.available?'Static light study':state.reduced?'Reduced motion':state.paused?'Resume motion':'Pause motion';
+});
+motionButton.addEventListener('click',()=>renderer.pause(!paused));
+window.addEventListener('pagehide',event=>{if(!event.persisted)renderer.dispose();},{once:true});
