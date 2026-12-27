@@ -1,0 +1,17 @@
+{
+  "name": "@merlin/workspace-preview",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Host-authorized immutable static workspace preview snapshots",
+  "engines": {"node": ">=22.13"},
+  "exports": {".": {"types": "./src/index.ts", "import": "./src/index.ts"}},
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test:browser": "node --experimental-strip-types test/browser.mjs"
+  },
+  "dependencies": {"@merlin/protocol": "0.0.1"},
+  "devDependencies": {"@types/node": "^22.18.0", "typescript": "^5.9.3", "playwright": "^1.51.0"}
+}
