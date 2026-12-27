@@ -19,7 +19,7 @@ npm run replay
 npm run test:browser:core
 ~~~
 
-The first test command runs the original six implementation lanes. The
+The workspace and integration tests cover the independently integrated implementation lanes. The
 integration suite exercises actual Core HTTP and committed SSE through the
 same HttpWorkspace adapter used by the browser, shared service state,
 idempotency, scoped permissions, stale feedback, durable restart, and an
@@ -27,7 +27,7 @@ explicit synthetic Codex app-server subprocess whose observable fixture
 events are persisted in Core. Neither set requires any real provider key.
 
 The replay prints actual and expected behavior, committed event evidence,
-and the still-uncompiled approval. On the deliberate original baseline the
+and the approval in this deliberately unchanged baseline replay (not the separate intent-evidence host). On the deliberate original baseline the
 service regression reports 4/5 passing scenario groups. This is not a green
 product release. npm run replay -- --assert returns failure if the service
 regression is red; normal replay exits zero when it successfully captures
@@ -75,8 +75,7 @@ loopback Core. It prints only non-secret project/surface identifiers. The
 standalone Core CLI and repeated seed command were verified against a fresh
 local database; the second seed reused the first project.
 
-Open http://127.0.0.1:4711 (without the fixture query override) and choose
-Connect; provide the configured local owner token. The token remains in
+Open http://127.0.0.1:4711 (without the fixture query override), open the connection status control in the header (Offline or Local fixture), choose Connect to Core, and provide the configured local owner token. The token remains in
 browser memory; reconnect after a full browser reload. Choose the seeded
 project. Its synthetic test surface shows actual and expected reservation
 state, input messages, mismatches and independently evaluated regression
@@ -88,7 +87,8 @@ results.
    consequence of that defect.
 3. Select an observation and enter your correction. Preserve feedback as a
    proposed requirement and approve it as owner. This is an actual persisted
-   user event and requirement, not an executable assertion yet. The proposal
+   user event and requirement in the basic message fixture, not the separate
+   owner-reviewed intent-evidence workflow. The proposal
    binds exact text and selection to the recorded feedback event; stale or
    mismatched evidence is rejected. After the surface advances, approval
    remains linked to the historical revision rather than claiming current
@@ -103,13 +103,16 @@ The standalone CLI binds to loopback in fixture mode. Do not expose this
 fixture or its token publicly. Permission and provider activation are
 different operations; production needs its own qualification.
 
-## Not yet shipped or qualified
-
-- Intent compiler in packages/intent is a separate reserved work lane.
-  Approved feedback in this candidate remains uncompiled.
-- The agent adapter has an actual Codex app-server transport and deterministic
-  fixture tests; UI command dispatch, supported real worker entitlement,
-  model use and a verified real agent repair are not part of this demo.
+## Separate tested workflows and live qualification
+- The intent compiler and trusted local evidence host now have actual
+  independent browser gates. See [judge/demo guide](judge-demo.md). Their
+  owner-reviewed measurement verification is distinct from the original
+  uncompiled baseline replay described above.
+- The managed-command UI and immutable preview path are tested through a
+  real deterministic synthetic app-server subprocess. A standard CLI
+  message-fixture launch does not configure the trusted preview/evidence
+  hosts; the dedicated browser gates do. Real worker entitlement, actual
+  live model use and a verified live agent repair remain separate gates.
 - Live Box, Pinecone, Deepgram, WorkOS and Fly authentication/connector
   availability have not been verified here. The integration package has
   provider-independent local tests, not sponsor award evidence.
@@ -135,4 +138,4 @@ isolation, revisioned styling, preserved feedback, approval, project/reload and
 voice shell passed without browser page errors. The bundled browser executable
 was provided from a disposable test environment (not a project dependency).
 See docs/verification.md for reproducible browser commands and the CI gates.
-The GitHub Actions workflow has not been independently observed running yet.
+Inspect the [actual CI runs](https://github.com/omnmlr/agent-merlin/actions/workflows/ci.yml) for the exact commit. On main `277c991`, the hosted run reached the intent browser gate and failed to start its sandboxed downloaded Chromium on the Ubuntu runner; later gates did not run. The local checks and hosted run are not interchangeable.

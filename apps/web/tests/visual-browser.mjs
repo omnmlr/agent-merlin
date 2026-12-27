@@ -133,6 +133,7 @@ try{
   assert.equal(await page.evaluate(()=>{const el=document.querySelector('.wizard-float');return el?getComputedStyle(el).animationName:document.querySelector('.presence')?.dataset.motion==='reduced'?'none':'animated';}),'none');
   await page.emulateMedia({reducedMotion:'no-preference'});await page.mouse.click(30,150);await page.mouse.move(2,12);await pause(1450);
   assert.equal(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','pointer resting state has no outline');
+  assert.equal(await page.locator('.compact-caption strong').evaluate(el=>getComputedStyle(el).textDecorationLine),'none','idle name remains unmarked');
   await page.screenshot({path:join(out,'merlin-01-aurora-idle.png')});
   assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),0);
@@ -142,13 +143,17 @@ try{
   await directionField.fill('Retain this unsubmitted draft.');await page.keyboard.press('Escape');
   assert.equal(await directionField.count(),0);
   await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
-  assert.notEqual(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','keyboard Escape focus remains visible');assert(await page.locator('.draft-pin[title="Unsent draft"]').isVisible());assert(await page.getByRole('status',{name:'Merlin presence'}).getByText(/Draft kept/).count()>0);
+  assert.equal(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','keyboard focus never encloses Merlin in a box');
+  const keyboardFocus=await page.locator('.compact-caption').evaluate(el=>({name:getComputedStyle(el.querySelector('strong')).textDecorationLine,thickness:getComputedStyle(el.querySelector('strong')).textDecorationThickness,accent:getComputedStyle(el.querySelector('.presence-status-line')).color}));
+  assert.deepEqual(keyboardFocus,{name:'underline',thickness:'2px',accent:'rgb(141, 207, 255)'},'visible keyboard-only name underline and status accent');
+  await page.screenshot({path:join(out,'merlin-azure-keyboard-focus.png')});assert(await page.locator('.draft-pin[title="Unsent draft"]').isVisible());assert(await page.getByRole('status',{name:'Merlin presence'}).getByText(/Draft kept/).count()>0);
   await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();assert.equal(await directionField.inputValue(),'Retain this unsubmitted draft.');
   assert(await presenceNode.evaluate(el=>el===document.querySelector('.presence-art canvas')),'same procedural presence stays mounted through bloom');
   await pause(500);await page.screenshot({path:join(out,'merlin-06-aurora-expanded.png')});
   await page.getByRole('button',{name:'Collapse Merlin controls'}).click();
   assert.equal(await directionField.count(),0);await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
   assert.equal(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','pointer dismissal does not box the at-rest familiar');
+  assert.equal(await page.locator('.compact-caption strong').evaluate(el=>getComputedStyle(el).textDecorationLine),'none','pointer dismissal does not show keyboard underline');
   assert(!(await request('/api/projects/'+empty.id+'/events?after=0')).events.some(e=>e.type==='user.direction'));
   console.log('PASS no permanent composer or microphone, keyboard open, Escape collapse, draft preserved, no hidden send');
   console.log('PASS true black Field, pointer-responsive dots, reduced-motion static canvas and inert orb');
@@ -205,10 +210,17 @@ try{
   const website=await newPage({width:1600,height:1000});
   await website.goto(url+'?fixture=1');
   await website.getByRole('button',{name:'Connection settings: Local fixture'}).waitFor();
-  const cta=website.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'});
+  const websiteFrame=website.frameLocator('iframe[title="Website preview — isolated preview"]');
+  // The fixture DOM may be visible before its nonce-bound host render has
+  // arrived. Wait for the real frame's inspect-mode handshake (not a sleep,
+  // retry or fabricated click), then require the exact committed selection.
+  await websiteFrame.locator('body.inspect').waitFor({state:'attached'});
+  const cta=websiteFrame.getByRole('button',{name:'Explore collection',exact:true});
   await cta.click();
   const inspector=website.getByRole('complementary',{name:'Selected object inspector'});
   await inspector.waitFor();
+  assert.match(await inspector.innerText(),/hero\.cta\s*·\s*r0/);
+  await websiteFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
   await pause(500);
   const previewBox=await website.locator('[data-surface="forme-preview"]').boundingBox(),inspectBox=await inspector.boundingBox();
   assert(previewBox&&inspectBox&&previewBox.x+previewBox.width<=inspectBox.x+2,'context drawer does not cover focal desktop website');
@@ -228,9 +240,14 @@ try{
   const mobileRect={x:43,y:130,w:210,h:120};assert(await tinted(phone,mobileRect)>30,'actual touch swipe leaves luminous path');
   await phone.screenshot({path:join(out,'merlin-08-aurora-touch.png')});await pause(1400);assert.equal(await tinted(phone,mobileRect),0);
   await phone.getByRole('button',{name:'Open interactive example'}).click();
-  await phone.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'}).click();
+  const phoneFrame=phone.frameLocator('iframe[title="Website preview — isolated preview"]');
+  await phoneFrame.locator('body.inspect').waitFor({state:'attached'});
+  await phoneFrame.getByRole('button',{name:'Explore collection',exact:true}).click();
   const sheet=phone.getByRole('complementary',{name:'Selected object inspector'});
-  await sheet.waitFor();await pause(450);
+  await sheet.waitFor();
+  assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
+  await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
+  await pause(450);
   assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   const mobileBox=await sheet.boundingBox(),composeBox=await phone.locator('.presence-dock').boundingBox();
   assert(mobileBox&&composeBox&&mobileBox.x>=0&&mobileBox.x+mobileBox.width<=390&&mobileBox.y>=composeBox.y+composeBox.height-3);

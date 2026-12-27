@@ -2218,7 +2218,6 @@ button[hidden],div[hidden],aside[hidden] {
 .app-shell[data-composer=expanded]{--dock-space:210px}
 .composer-zone{bottom:max(18px,calc(env(safe-area-inset-bottom) + 14px))}
 .command-dock{min-height:125px}
-.app-shell[data-input-mode=pointer] .presence-trigger:focus-visible{outline:none}
 @media(max-width:640px){.app-shell{--dock-space:137px}.app-shell[data-composer=expanded]{--dock-space:192px}.composer-zone{bottom:max(16px,calc(env(safe-area-inset-bottom) + 12px))}.command-dock{min-height:114px}}
 @media(max-height:570px){.app-shell{--dock-space:129px}.app-shell[data-composer=expanded]{--dock-space:177px}.composer-zone{bottom:max(12px,env(safe-area-inset-bottom))}.command-dock{min-height:112px}.command-dock .compact-caption{top:61px}}
 
@@ -2283,8 +2282,15 @@ button[hidden],div[hidden],aside[hidden] {
 .button{border-radius:10px}
 .button.primary{background:#abd8ef;color:#0b1c25;border-color:#c3eaff;box-shadow:none}
 .button.primary:hover:not(:disabled){background:#c6eaff}
-.command-dock .presence-trigger:focus-visible{outline:2px solid #8dcfff;outline-offset:3px}
-.app-shell[data-input-mode=pointer] .presence-trigger:focus-visible{outline:none}
+/* Only the presence button drops the surrounding focus box. The actual
+   keyboard-focused name receives a high-contrast 2px underline and the
+   status label brightens; other controls retain their existing focus styles. */
+.command-dock .presence-trigger:focus-visible{outline:none}
+.app-shell[data-input-mode=keyboard] .presence-trigger:focus-visible ~ .compact-caption strong,
+.app-shell[data-input-mode=keyboard] .presence-trigger:focus-visible ~ .composer .presence-caption strong{text-decoration:underline 2px #8dcfff;text-underline-offset:3px;text-decoration-skip-ink:none}
+.app-shell[data-input-mode=keyboard] .presence-trigger:focus-visible ~ .compact-caption .presence-status-line,
+.app-shell[data-input-mode=keyboard] .presence-trigger:focus-visible ~ .composer .presence-status-line{color:#8dcfff}
+.app-shell[data-input-mode=keyboard] .presence-trigger:focus-visible ~ .compact-caption .presence-status-line svg{color:currentColor}
 @media(min-width:1050px){.app-shell:not([data-drawer=none]) .canvas-stage{right:calc(var(--drawer) + var(--edge) + 20px)}}
 @media(max-width:1049px){.inspector,.activity-panel,.managed-panel{top:auto;bottom:max(14px,env(safe-area-inset-bottom));max-height:calc(100% - var(--dock-space) - 22px)} .app-shell[data-composer=expanded]{--dock-top:61px;--dock-space:254px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:285px}.command-dock{width:min(540px,100%)}}
 @media(max-width:640px){:root{--edge:12px}.app-shell{--dock-space:149px;--dock-top:max(10px,env(safe-area-inset-top))}.app-shell[data-composer=expanded]{--dock-space:239px;--dock-top:max(53px,calc(env(safe-area-inset-top) + 47px))}.app-shell[data-presence=review]{--dock-space:179px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:270px}.app-header{height:53px;padding:0 9px}.workspace-identity,.header-actions{margin-top:2px;gap:4px}.workspace-identity{max-width:31vw}.project-name{max-width:25vw}.project-button{font-size:10px}.connection-chip{font-size:9px;max-width:none}.header-actions .tool-trigger{width:36px;height:44px}.command-dock{min-width:144px;min-height:130px;width:min(100%,540px)}.command-dock .presence-trigger{width:136px;height:124px}.command-dock .presence-trigger .presence{width:82px;height:82px}.command-dock .compact-caption{top:69px;padding:7px 10px 8px;min-width:115px;min-height:51px;border-radius:16px}.presence-caption strong{font-size:15px}.presence-caption>span{font-size:10px}.command-dock[data-open=true]{min-height:165px}.command-dock[data-open=true] .presence-trigger .presence{width:65px;height:65px}.command-dock[data-open=true] .presence-trigger{width:61px;height:61px;left:36px;top:52%;transform:translate(-50%,-50%) scale(.8)}.command-dock .composer{padding:11px 11px 10px}.command-dock .composer-top,.command-dock .composer-main,.command-dock .composer-foot,.command-dock .composer-context{padding-left:54px}.command-dock .composer textarea{font-size:16px;height:51px}.command-dock .composer textarea::placeholder{font-size:12px}.canvas-stage{left:8px;right:8px;padding:8px 4px 12px}.inspector,.activity-panel,.managed-panel{left:10px;right:10px;max-width:none;width:auto;border-radius:18px;padding:14px;max-height:calc(100% - var(--dock-space) - 20px)}

@@ -4,31 +4,41 @@ An open-source, persistent visual collaboration environment for humans and their
 
 **Status:** local integration prototype in development for Fly.io Hack-mas 2026. Shared protocol, authenticated Core, adaptive canvas, managed-agent transport, sponsor adapters and a synthetic message-service demonstrator have been assembled. No live provider inference, deployed Sprite, or completed sponsor integration is claimed.
 
-## Try the local prototype
+## Try Merlin locally — no account or model key needed
 
-Node 24.24.0 is the verified development/CI runtime (Node 22.13+ required).
+Use Node 24.24.0 (Node 22.13+ required). From a new checkout:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
+npm run demo:web
+```
+
+Open **http://127.0.0.1:4711/?fixture=1**. This is an interactive browser-local
+fixture, not a running model: select an object in the included website,
+change its color or corners, apply the change, and inspect the resulting
+revision. No provider, Core connection, or cloud account is required.
+
+## Verify the real local workflow
+
+```sh
 npm run typecheck
 npm run build
-npm test
-npm run test:integration
+npm run test:all
 npm run replay
 ```
 
-The replay uses actual authenticated localhost Core and the shared synthetic
-reservation service. It intentionally reports the baseline cancellation
-defect, compares actual and independently specified expected outcomes, and
-records approved but **uncompiled** visual feedback. An exit status of zero
-means the evidence harness worked, not that the defect is fixed.
+The replay deliberately keeps the original synthetic message-service defect
+(4/5 behavior groups pass). A zero harness exit confirms it observed the
+mismatch and preserved the approval; it does **not** mean a worker fixed it.
 
-For a standalone browser fixture, run `npm run demo:web` and open
-http://127.0.0.1:4711/?fixture=1. For the authenticated persistent Core and
-message-service simulator, follow [local integration demo](docs/integration-demo.md).
-See [verification](docs/verification.md) for CI and browser test instructions,
-including npm run test:browser:core (real Chromium against authenticated
-loopback Core and the shared synthetic message service).
+For a distinct real browser verification of managed synthetic worker output,
+immutable previews, owner-reviewed correction evidence and local duplex
+audio, see [the judge/demo guide](docs/judge-demo.md). These workflows have
+independent tests, not a live model or sponsor claim. To interact with the
+authenticated persistent message fixture, follow the
+[local integration demo](docs/integration-demo.md). The
+[verification guide](docs/verification.md) details the test gates and
+[specific hosted CI results](https://github.com/omnmlr/agent-merlin/actions/workflows/ci.yml).
 
 **License:** [MIT](LICENSE). Third-party dependencies and any separately identified assets remain subject to their own licenses.
 
@@ -43,7 +53,12 @@ Merlin turns ongoing agent work into real, interactive workspaces. A person can 
 - `packages/protocol` — stable shared contracts for events, surfaces, artifacts, actions, selection and revisions.
 - `packages/agent-adapters` — supported managed-agent interfaces, starting with Codex; future ACP/MCP adapters.
 - `packages/integrations` — Fly/Sprites, Box, Pinecone, Deepgram, WorkOS adapters and explicit capability checks.
-- `packages/intent` — verified visual-feedback-to-requirement and replay compiler (separate hard problem).
+- `packages/intent` — visual-feedback compiler with explicit owner review and independently measured verification.
+- `packages/evidence-runtime` — pinned, bounded Chromium observation of local reviewed artifacts.
+- `packages/intelligence` — local intent coordination and durable fixture receipt reconciliation; Core includes a default-disabled owner-only fixture host.
+- `packages/workspace-preview` — immutable, scoped preview publication.
+- `packages/voice-runtime` — private recorded audio, reviewed reply playback and tested local duplex transport.
+- `packages/presence-visual` — the approved blue Merlin character, lossless local artwork, accessible animated presence and state.
 - `examples/` — synthetic, disposable sample projects whose behavior can be demonstrated and tested.
 - `tests/` — integration, regression, permissions and end-to-end gates.
 - `docs/` — decisions, demo plan, setup and limitations.
