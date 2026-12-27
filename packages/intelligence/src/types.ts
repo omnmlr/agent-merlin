@@ -10,6 +10,7 @@ export interface Job {
   order: number;
   request: Exclude<Proposal, { kind: 'show' }>;
   target: Anchor | null;
+  selection?: Selection;
   after: string[];
   replaces?: string;
   phase: Phase;
@@ -48,15 +49,16 @@ export interface ToolProposal {
   effect: 'unknown';
 }
 
+type Instruction = { prompt: string; target: Anchor | null; selection: Selection | null };
 type Managed =
   | { kind: 'open'; workerId: string }
   | { kind: 'resume'; sessionId: string; threadId: string }
-  | { kind: 'submit'; sessionId: string; threadId: string; prompt: string }
-  | { kind: 'steer'; sessionId: string; threadId: string; expectedTurnId: string; prompt: string }
+  | ({ kind: 'submit'; sessionId: string; threadId: string } & Instruction)
+  | ({ kind: 'steer'; sessionId: string; threadId: string; expectedTurnId: string } & Instruction)
   | { kind: 'interrupt'; sessionId: string; threadId: string; expectedTurnId: string };
 
 export type Command = {
-  requestId: string; projectId: string; jobId: string; basis: string;
+  requestId: string; projectId: string; projectRevision: number; jobId: string; basis: string;
 } & (Managed | { kind: 'action'; request: ActionRequest });
 
 export type Receipt =

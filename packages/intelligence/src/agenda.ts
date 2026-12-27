@@ -10,7 +10,7 @@ const quiet = (reason: string): Next => ({ kind: 'quiet', reason });
 function ticket(s: State, jobId: string, op: string) {
   const basis = contextKey(s);
   const requestId = digest([s.projectId, s.actorId, jobId, job(s, jobId)?.attempt ?? 0, op, basis]);
-  return { projectId: s.projectId, jobId, requestId, basis };
+  return { projectId: s.projectId, projectRevision: s.workspace!.project.revision, jobId, requestId, basis };
 }
 
 /** The only free-form prompt text comes from a user instruction or their explicit choice.
@@ -57,6 +57,7 @@ function control(s: State, j: Job, kind: 'interrupt' | 'steer'): Next {
   if (j.target && !currentTarget(s, j)) return blocked('stale_target', j);
   const edit = j.edits.find(e => !e.delivered)!;
   return { kind: 'dispatch', command: {
+    target: j.target, selection: j.selection ?? null,
     ...ticket(s, j.id, edit.id), ...base, kind, prompt: handoff(s, j, edit.text),
   } };
 }
@@ -109,6 +110,7 @@ function ready(s: State, r: Registry, j: Job): Next {
   if (prompt.length > 24000) return blocked('handoff_too_large', j);
   return { kind: 'dispatch', command: {
     ...ticket(s, j.id, 'submit'), kind: 'submit', sessionId: a.sessionId, threadId: a.threadId, prompt,
+    target: j.target, selection: j.selection ?? null,
   } };
 }
 

@@ -35,8 +35,8 @@ export function anchor(s: State, surfaceId?: string, objectId?: string): Anchor 
   const current = surface(s, id);
   check(current, 'missing_surface');
   const object = objectId ?? (s.selection?.surfaceId === id ? s.selection.objectId : undefined);
-  if (object && s.selection?.objectId !== object) {
-    const objects = current.state.objects;
+  if (object) {
+    const objects = current.state.selectableObjects ?? current.state.objects;
     check(record(objects) && Object.hasOwn(objects, object), 'missing_object');
   }
   return { surfaceId: id, revision: current.revision, ...(object ? { objectId: object } : {}) };

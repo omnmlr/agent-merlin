@@ -14,6 +14,8 @@ export interface CoreOptions {
   projectId: string;
   request: CoreTransport;
   managed?: 'fixture';
+  /** Opt into Core's owner-private instruction journal and exact selection contract. */
+  lineage?: 'v1';
   projectObjects?: (surface: Surface) => JsonRecord;
   isolate?: Host['isolate'];
   lookup?: Host['lookup'];
@@ -76,9 +78,10 @@ export class CoreHost implements Host {
         project, cursor, agents,
         surfaces: view.surfaces.map(raw => {
           const s = parseSurface(raw);
-          const projection = this.#options.projectObjects?.(structuredClone(s)) ?? s.state.objects;
+          const projection = this.#options.projectObjects?.(structuredClone(s)) ?? s.state.objects ?? s.state.selectableObjects;
           // Never make arbitrary artifact bodies part of a model prompt or a durable input.
           const state: JsonRecord = projection === undefined ? {} : { objects: parseJsonRecord(projection) };
+          if (s.state.selectableObjects !== undefined) state.selectableObjects = parseJsonRecord(s.state.selectableObjects);
           return { ...s, state };
         }),
         requirements: view.requirements.map(parseRequirement),
@@ -117,6 +120,7 @@ export class CoreHost implements Host {
     let path: string, body: JsonRecord;
     try {
       const current = await this.read(signal);
+      check(c.projectRevision === current.project.revision, 'stale_project');
       if (c.kind === 'action') {
         const s = current.surfaces.find(v => v.id === c.request.surfaceId);
         const { request } = validateActionRequest(s, c.request);
@@ -144,7 +148,17 @@ export class CoreHost implements Host {
             check(c.expectedTurnId === a.activeTurnId, 'turn_mismatch');
             body.expectedTurnId = c.expectedTurnId;
           }
-          if (c.kind === 'submit' || c.kind === 'steer') body.prompt = c.prompt;
+          if (c.kind === 'submit' || c.kind === 'steer') {
+            if (c.target) {
+              const target = current.surfaces.find(v => v.id === c.target!.surfaceId);
+              check(target?.revision === c.target.revision, 'stale_target');
+            }
+            body.prompt = c.prompt;
+            if (this.#options.lineage === 'v1') {
+              check(!c.target?.objectId || c.selection?.objectId === c.target.objectId, 'selection_required');
+              body.selection = c.selection ? parseJsonRecord(c.selection) : null;
+            }
+          }
         }
       }
     } catch {
@@ -156,7 +170,7 @@ export class CoreHost implements Host {
     const result = response(reply.body);
     if (![200, 201].includes(reply.status)) {
       const code = result.error && response(result.error).code;
-      if (['stale_revision', 'turn_mismatch', 'managed_agent_detached'].includes(String(code))) {
+      if (['stale_revision', 'turn_mismatch', 'managed_agent_detached', 'stale_selection', 'unverified_selection'].includes(String(code))) {
         return { status: 'rejected', code: 'stale' };
       }
       if (reply.status === 401 || reply.status === 403) return { status: 'rejected', code: 'denied' };

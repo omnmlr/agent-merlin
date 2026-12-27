@@ -55,12 +55,14 @@ export async function studio({ flags = '', isolate } = {}) {
   try {
     await open();
     for (const item of workspace().surfaces) {
+      if (item.id === 'editor') item.state.selectableObjects = { chip: { width: 88, y: 42 } };
       core.registerSurface(projectId, { ...item, projectId, revision: 0 });
     }
-    const host = new CoreHost({ projectId, actorId, managed: 'fixture', request: transport(owner), isolate });
+    const lineage = typeof store.preparedManagedInstruction === 'function' ? 'v1' : undefined;
+    const host = new CoreHost({ projectId, actorId, managed: 'fixture', request: transport(owner), isolate, lineage });
     const database = join(root, 'engine.sqlite');
     return {
-      host, actorId, projectId, database, root,
+      host, actorId, projectId, database, root, lineage,
       viewer: new CoreHost({ projectId, actorId: viewer.id, request: transport(viewer) }),
       request: transport(owner), store: () => store,
       engine: () => new Intelligence({
@@ -73,6 +75,7 @@ export async function studio({ flags = '', isolate } = {}) {
       publish(values) {
         const current = store.getSurface(projectId, 'editor');
         Object.assign(current.state.objects.chip, values);
+        Object.assign(current.state.selectableObjects.chip, values);
         current.artifact.revision++;
         current.artifact.uri = 'artifact://studio/' + current.artifact.revision;
         return core.registerSurface(projectId, current, current.revision);

@@ -88,6 +88,9 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
   const next: Job = {
     id, order: s.lastUserSeq, request: p, target, after, phase: 'queued', edits: [], attempt: 0, expected,
   };
+  if (target?.objectId && s.selection?.surfaceId === target.surfaceId && s.selection.objectId === target.objectId) {
+    next.selection = s.selection;
+  }
   if (p.kind === 'work' && p.intentId) next.intentId = p.intentId;
   if (previous && p.kind === 'work' && p.relation === 'replace') {
     check(!after.includes(previous.id), 'contradictory_dependency');
@@ -115,6 +118,13 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
       const current = surface(s, selected.surfaceId);
       check(current, 'missing_surface');
       assertSelectionRevision(current, selected);
+      const manifest = current.state.selectableObjects;
+      const objects = parseJsonRecord(manifest ?? current.state.objects);
+      check(Object.hasOwn(objects, selected.objectId), 'missing_object');
+      const observed = parseJsonRecord(objects[selected.objectId]);
+      check(Object.entries(selected.properties).every(([k, v]) =>
+        Object.hasOwn(observed, k) && digest(observed[k]) === digest(v)) &&
+        (manifest === undefined || digest(observed) === digest(selected.properties)), 'unverified_selection');
       s.focus = { surfaceId: selected.surfaceId, mode: 'inspect' };
       s.selection = selected;
       break;
@@ -156,8 +166,13 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
         j.target?.surfaceId === p.surfaceId && !j.intentId && current?.revision === p.revision &&
         j.target.revision < p.revision, 'unsafe_rebind');
       if (j.target.objectId) {
-        const objects = parseJsonRecord(current.state.objects);
+        const objects = parseJsonRecord(current.state.selectableObjects ?? current.state.objects);
         check(Object.hasOwn(objects, j.target.objectId), 'missing_object');
+        if (j.selection) {
+          check(s.selection?.surfaceId === current.id && s.selection.objectId === j.target.objectId,
+            'reselect_required');
+          j.selection = s.selection;
+        }
       }
       check(!conflicts(s, j.expected, j.id).length, 'conflicting_direction');
       j.target.revision = p.revision;

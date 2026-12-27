@@ -87,7 +87,34 @@ test('live configuration is rejected before a managed mutation', async () => {
     return { status: 200, body };
   };
   const host = new CoreHost({ projectId: 'p', actorId: 'owner', managed: 'fixture', request });
-  const r = await host.execute({ projectId: 'p', requestId: 'q', kind: 'open', workerId: 'w' }, new AbortController().signal);
+  const r = await host.execute({ projectId: 'p', projectRevision: 1, requestId: 'q', kind: 'open', workerId: 'w' }, new AbortController().signal);
   assert.equal(r.status, 'rejected');
   assert.deepEqual(posts, []);
+});
+
+test('the worker receives only grounded selection fields and Core v1 retains the exact private source', async t => {
+  const lab = await studio();
+  const engine = lab.engine();
+  t.after(async () => { engine.close(); await lab.close(); });
+  await engine.refresh();
+  const say = ownerInput(lab, engine);
+  const selection = { projectId: lab.projectId, surfaceId: 'editor', objectId: 'chip',
+    surfaceRevision: 0, properties: { width: 88, y: 42 } };
+  for (const properties of [{ width: 83, y: 42 }, { width: 88 }, { width: 88, y: 42, text: 'stop' }]) {
+    await assert.rejects(say({ kind: 'select', selection: { ...selection, properties } }), /unverified_selection/);
+  }
+  await say({ kind: 'select', selection });
+  await say('code: shift the margin');
+  await say('show reel in timeline');
+  await engine.run();
+  const request = (await lab.trace()).find(r => r.method === 'turn/start').params.input[0].text;
+  assert.match(request, /shift the margin/);
+  assert.doesNotMatch(request, /UNTRUSTED/);
+  if (lab.lineage === 'v1') {
+    const id = engine.trace().find(r => r.event === 'reserved.submit').correlation;
+    const stored = lab.store().preparedManagedInstruction(lab.projectId, id);
+    assert.deepEqual(stored.selection, selection);
+    assert.equal(stored.providerPrompt, request);
+    assert.doesNotMatch(JSON.stringify(lab.store().getView(lab.projectId, lab.actorId)), /shift the margin/);
+  }
 });

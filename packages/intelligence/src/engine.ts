@@ -105,7 +105,7 @@ export class Intelligence {
       const details = result.checks.filter(c => !c.passed).map(c => c.objectId + '/' + c.property);
       const violated = s.protections.filter(f => valueAt(s, f) !== f.value);
       for (const f of violated) details.push(f.objectId + '/' + f.property);
-      grade(s, target, { revision, verdict: violated.length ? 'failed' : result.status, details,
+      grade(s, target, { revision, verdict: violated.length ? 'failed' : result.status, details: [...new Set(details)],
         ...(result.status === 'needs_review' ? { reviewId: result.reviewId } : {}) });
     }, j.id);
   }
