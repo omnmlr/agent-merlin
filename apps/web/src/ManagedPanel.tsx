@@ -27,7 +27,7 @@ export function ManagedPanel(props:Props){
   const [clock,setClock]=useState(Date.now());
   const running=useRef(false),fetchVersion=useRef(0);
   const valid=()=>alive.current&&latest.current.client===api&&latest.current.snapshot.role==='owner'&&latest.current.snapshot.project.id===projectId;
-  const active=()=>valid()&&latest.current.status==='live';
+  const active=()=>valid()&&latest.current.status==='live'&&latest.current.visible;
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;fetchVersion.current++;};},[]);
   useEffect(()=>{
     fetchVersion.current++;running.current=false;
