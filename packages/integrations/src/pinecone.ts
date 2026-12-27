@@ -12,6 +12,7 @@ export function pineconeNamespace(scope: ProjectScope): string {
   return "merlin-" + hash(JSON.stringify([p.tenantId,p.projectId]));
 }
 const headers = {"X-Pinecone-Api-Version":"2026-10","content-type":"application/json"};
+const documentFields = ["tenantId","projectId","kind","sourceId","revision","title","body"] as const;
 export class PineconeMemory {
   #gateway: GatewayClient; #index: string; #scope: Readonly<ProjectScope>; #namespace: string; #authorize: AuthorizeOperation;
   constructor(gateway: GatewayClient, config: {scope:ProjectScope; indexName:string; authorize:AuthorizeOperation}) {
@@ -21,7 +22,7 @@ export class PineconeMemory {
     this.#namespace=pineconeNamespace(this.#scope); this.#authorize=config.authorize;
   }
   availability() { return this.#gateway.availability(); }
-  #path(operation: "upsert" | "search") { return "/indexes/"+this.#index+"/namespaces/"+this.#namespace+"/documents/"+operation; }
+  #path(operation: "upsert" | "search" | "fetch") { return "/indexes/"+this.#index+"/namespaces/"+this.#namespace+"/documents/"+operation; }
   async checkIndex(): Promise<{name:string; ready:boolean}> {
     await authorize(this.#authorize,{provider:"pinecone",operation:"verify-index",scope:this.#scope});
     const result=record(await this.#gateway.json("/indexes/"+this.#index,{headers,retryReads:true}),"pinecone");
@@ -31,7 +32,7 @@ export class PineconeMemory {
     return {name:this.#index,ready:result.status.ready};
   }
   #toDocument(input:MemoryRecord) {
-    if (!kindOf(input.kind) || !Number.isSafeInteger(input.revision) || input.revision<0) invalid("pinecone","Invalid memory record.");
+    if (!isRecord(input) || !kindOf(input.kind) || !Number.isSafeInteger(input.revision) || input.revision<0) invalid("pinecone","Invalid memory record.");
     // Unapproved corrections don't belong in trusted memory.
     if (input.kind==="correction" && input.approved!==true) throw new IntegrationError("pinecone","approval_required","Correction must be approved before semantic indexing.");
     if (input.kind==="tool" && input.approved!==true) throw new IntegrationError("pinecone","approval_required","Tool must be approved before semantic indexing.");
@@ -40,11 +41,15 @@ export class PineconeMemory {
       tenantId:this.#scope.tenantId,projectId:this.#scope.projectId,kind:input.kind,sourceId,revision:input.revision,
       title:boundedText(input.title,"pinecone",512,"title"),body:boundedText(input.body,"pinecone",12000,"summary")};
   }
-  async upsert(inputs: readonly MemoryRecord[]): Promise<{ids:string[]; upsertedCount:number; freshness:"accepted-not-readback-verified"}> {
+  #documents(inputs: readonly MemoryRecord[]) {
     if (!Array.isArray(inputs) || inputs.length<1 || inputs.length>16) invalid("pinecone","A batch must contain 1–16 memory records.");
     const documents=inputs.map(input=>this.#toDocument(input));
+    if (new Set(documents.map(doc=>doc._id)).size!==documents.length) invalid("pinecone","Duplicate records in batch.");
+    return documents;
+  }
+  async upsert(inputs: readonly MemoryRecord[]): Promise<{ids:string[]; upsertedCount:number; freshness:"accepted-not-readback-verified"}> {
+    const documents=this.#documents(inputs);
     const ids=documents.map(doc=>doc._id);
-    if (new Set(ids).size!==ids.length) invalid("pinecone","Duplicate records in batch.");
     const body=jsonBody({documents},"pinecone");
     await authorize(this.#authorize,{provider:"pinecone",operation:"memory-upsert",scope:this.#scope,count:documents.length,bytes:Buffer.byteLength(body)});
     const result=record(await this.#gateway.json(this.#path("upsert"),{method:"POST",headers,body,timeoutMs:30000}),"pinecone");
@@ -52,12 +57,49 @@ export class PineconeMemory {
     this.#gateway.markVerified();
     return {ids,upsertedCount:documents.length,freshness:"accepted-not-readback-verified"};
   }
+  /**
+   * Verify a trusted host's exact approved snapshots using the Documents API
+   * fetch-by-ID operation, not another embedded search or write. Missing IDs
+   * are not evidence of failure, success, or a reason to re-upsert. A separate
+   * explicit authorized request can reconcile later. The host must obtain
+   * snapshots from canonical storage and revalidate approvals before delivery.
+   */
+  async verifyReadback(inputs: readonly MemoryRecord[]): Promise<{
+    observedIds:string[];notObservedIds:string[];
+    freshness:"exact-documents-observed"|"documents-not-observed"
+  }> {
+    const documents=this.#documents(inputs);
+    if(inputs.some(input=>input.approved!==true))throw new IntegrationError("pinecone","approval_required","Readback requires currently approved memory snapshots.");
+    const expected=new Map(documents.map(doc=>[doc._id,doc]));
+    const body=jsonBody({ids:[...expected.keys()],include_fields:documentFields},"pinecone");
+    await authorize(this.#authorize,{provider:"pinecone",operation:"memory-readback",scope:this.#scope,count:documents.length,bytes:Buffer.byteLength(body)});
+    // Fetch-by-ID is an HTTP POST (read units may be billed). Never auto-retry,
+    // paginate, or resend an earlier upsert after an error or missing ID.
+    const result=record(await this.#gateway.json(this.#path("fetch"),{method:"POST",headers,body,timeoutMs:30000}),"pinecone");
+    if(result.namespace!==this.#namespace||!isRecord(result.documents)||(result.pagination!==undefined&&result.pagination!==null))
+      badResponse("pinecone","Readback returned an unexpected namespace or document map.");
+    const seen=new Set<string>();
+    for(const [id,value] of Object.entries(result.documents)){
+      const wanted=expected.get(id);
+      if(!wanted)badResponse("pinecone","Readback returned an unrequested document.");
+      const doc=record(value,"pinecone");
+      if(doc.tenantId!==this.#scope.tenantId||doc.projectId!==this.#scope.projectId)
+        throw new IntegrationError("pinecone","restricted","Memory readback returned data outside its project scope.");
+      if(doc._id!==id||documentFields.some(field=>doc[field]!==wanted[field]))
+        throw new IntegrationError("pinecone","integrity","Readback document did not match its approved snapshot.");
+      seen.add(id);
+    }
+    const observedIds=documents.map(doc=>doc._id).filter(id=>seen.has(id));
+    const notObservedIds=documents.map(doc=>doc._id).filter(id=>!seen.has(id));
+    this.#gateway.markVerified();
+    return {observedIds,notObservedIds,freshness:notObservedIds.length?"documents-not-observed":"exact-documents-observed"};
+  }
   async search(query:string, options:{kind?:MemoryKind; topK?:number}={}):Promise<MemoryHit[]> {
     const text=boundedText(query,"pinecone",4000,"search query"), topK=options.topK??5;
     if (!Number.isSafeInteger(topK)||topK<1||topK>20|| (options.kind!==undefined&&!kindOf(options.kind))) invalid("pinecone","Invalid search limits.");
     const filters:Record<string,unknown>[]=[{tenantId:{$eq:this.#scope.tenantId}},{projectId:{$eq:this.#scope.projectId}}];
     if(options.kind)filters.push({kind:{$eq:options.kind}});
-    const body=jsonBody({top_k:topK,score_by:[{type:"embed",fields:["body"],query:text}],include_fields:["tenantId","projectId","kind","sourceId","revision","title","body"],filter:{$and:filters}},"pinecone");
+    const body=jsonBody({top_k:topK,score_by:[{type:"embed",fields:["body"],query:text}],include_fields:documentFields,filter:{$and:filters}},"pinecone");
     await authorize(this.#authorize,{provider:"pinecone",operation:"memory-search",scope:this.#scope,count:topK,bytes:Buffer.byteLength(body)});
     const result=record(await this.#gateway.json(this.#path("search"),{method:"POST",headers,body,timeoutMs:30000}),"pinecone");
     if (result.namespace!==this.#namespace || !Array.isArray(result.matches) || result.matches.length>topK) badResponse("pinecone","Search returned an unexpected namespace or result count.");
@@ -68,6 +110,13 @@ export class PineconeMemory {
       if(m.tenantId!==this.#scope.tenantId||m.projectId!==this.#scope.projectId) throw new IntegrationError("pinecone","restricted","Memory search returned data outside its project scope.");
       if(!kindOf(m.kind)||(options.kind&&m.kind!==options.kind)||typeof m.sourceId!=="string"||typeof m._id!=="string"||typeof m._score!=="number"||!Number.isFinite(m._score)||
         !Number.isSafeInteger(m.revision)||Number(m.revision)<0||typeof m.title!=="string"||typeof m.body!=="string") badResponse("pinecone","Malformed memory match.");
+      // Match fields originate at the provider; enforce the same byte/ID
+      // bounds used at admission before returning candidates to the host.
+      try {
+        boundedId(m.sourceId,"pinecone","source ID");
+        boundedText(m.title,"pinecone",512,"title");
+        boundedText(m.body,"pinecone",12000,"summary");
+      } catch { badResponse("pinecone","Memory match exceeds its admitted field bounds."); }
       const expectedId=hash(JSON.stringify([this.#scope.tenantId,this.#scope.projectId,m.kind,m.sourceId,m.revision]));
       if(m._id!==expectedId) badResponse("pinecone","Memory match identity did not validate.");
       return {id:m._id,sourceId:m.sourceId,kind:m.kind,revision:Number(m.revision),title:m.title,body:m.body,score:m._score};
