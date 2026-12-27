@@ -15,6 +15,9 @@ import { providerInstruction, verifyCanonicalSelection } from './managed-lineage
 import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
 import type { ApprovalPreview } from '@agent-merlin/agent-adapters';
 import type { Selection } from './types.ts';
+import type { Candidate,CompileInput,CompileResult,VerificationResult } from '@merlin/intent';
+import { INTENT_CAPTURE_LIMIT,INTENT_VERIFICATION_LIMIT } from './intent-evidence-contract.ts';
+import type { CompileTrustedIntent,IntentApprovalReceipt,IntentApprovedPlan,IntentCapture,IntentCorrectionReceipt,IntentEvidenceSource,IntentReviewAdmission,IntentVerification,PendingIntentCapture } from './intent-evidence-contract.ts';
 
 type Row = Record<string, unknown>;
 type StoredAction = { subject_id: string; fingerprint: string; receipt: string };
@@ -51,7 +54,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>6){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>7){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -139,7 +142,48 @@ export class CoreStore {
           html_bytes BLOB NOT NULL, event_id TEXT NOT NULL REFERENCES events(id),
           PRIMARY KEY(project_id,revision), UNIQUE(project_id,session_id,turn_id), UNIQUE(project_id,request_id)
         );
-        PRAGMA user_version = 6; COMMIT;
+        CREATE TABLE IF NOT EXISTS intent_private_events (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, owner_id TEXT NOT NULL,
+          id TEXT NOT NULL UNIQUE, seq INTEGER NOT NULL, timestamp TEXT NOT NULL,
+          source TEXT NOT NULL CHECK(source IN ('user','system')), type TEXT NOT NULL, payload TEXT NOT NULL,
+          PRIMARY KEY(project_id,seq)
+        );
+        CREATE TABLE IF NOT EXISTS intent_captures (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, owner_id TEXT NOT NULL,
+          id TEXT NOT NULL, request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL,
+          observation_event_id TEXT NOT NULL REFERENCES intent_private_events(id), capture_sha256 TEXT NOT NULL, data TEXT NOT NULL,
+          PRIMARY KEY(project_id,id), UNIQUE(project_id,request_id)
+        );
+        CREATE TABLE IF NOT EXISTS intent_corrections (
+          project_id TEXT NOT NULL, capture_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+          request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL, data TEXT NOT NULL,
+          answer_request_id TEXT, answer_fingerprint TEXT, answer_data TEXT,
+          PRIMARY KEY(project_id,capture_id), UNIQUE(project_id,request_id), UNIQUE(project_id,answer_request_id),
+          FOREIGN KEY(project_id,capture_id) REFERENCES intent_captures(project_id,id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS intent_requirements (
+          project_id TEXT NOT NULL, requirement_id TEXT NOT NULL, capture_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+          plan_hash TEXT NOT NULL, proposal_event_id TEXT NOT NULL REFERENCES events(id), proposed_revision INTEGER NOT NULL,
+          approval_request_id TEXT, approval_event_id TEXT REFERENCES events(id),
+          PRIMARY KEY(project_id,requirement_id), UNIQUE(project_id,capture_id), UNIQUE(project_id,approval_request_id),
+          FOREIGN KEY(project_id,requirement_id) REFERENCES requirements(project_id,id) ON DELETE CASCADE,
+          FOREIGN KEY(project_id,capture_id) REFERENCES intent_captures(project_id,id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS intent_verifications (
+          project_id TEXT NOT NULL, id TEXT NOT NULL, owner_id TEXT NOT NULL, request_id TEXT NOT NULL,
+          request_fingerprint TEXT NOT NULL, requirement_id TEXT NOT NULL, event_id TEXT NOT NULL REFERENCES intent_private_events(id), data TEXT NOT NULL,
+          PRIMARY KEY(project_id,id), UNIQUE(project_id,request_id),
+          FOREIGN KEY(project_id,requirement_id) REFERENCES intent_requirements(project_id,requirement_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS intent_reviews (
+          project_id TEXT NOT NULL, verification_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+          request_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL, review_id TEXT NOT NULL,
+          decision TEXT NOT NULL CHECK(decision IN ('approve','reject')), review_event_id TEXT NOT NULL REFERENCES intent_private_events(id),
+          result_verification_id TEXT,
+          PRIMARY KEY(project_id,verification_id), UNIQUE(project_id,request_id),
+          FOREIGN KEY(project_id,verification_id) REFERENCES intent_verifications(project_id,id) ON DELETE CASCADE
+        );
+        PRAGMA user_version = 7; COMMIT;
       `);
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
     this.sponsorState=new SponsorState(this.db,this);
@@ -252,7 +296,7 @@ export class CoreStore {
   appendInternalEvent(projectId:string,source:Exclude<Source,'user'>,type:string,payload:unknown):Event {
     if(!['merlin','agent','system'].includes(source)) fail(400,'invalid_source','Internal event source is not supported');
     // Only canonical transactional mutation methods may emit state receipts.
-    if(['surface.created','surface.updated','action.completed','requirement.proposed','requirement.approved','agent.session.detached'].includes(type))
+    if(type.startsWith('intent.')||['surface.created','surface.updated','action.completed','requirement.proposed','requirement.approved','agent.session.detached'].includes(type))
       fail(400,'reserved_event_type','State events must be emitted by the authoritative Core mutation');
     const body=asObject(payload,'internal event');
     if(Object.hasOwn(body,'adapterEventId')||Object.hasOwn(body,'adapterTimestamp'))fail(400,'reserved_event_payload','Managed adapter provenance is assigned only by durable managed ingestion');
@@ -385,6 +429,7 @@ export class CoreStore {
     if(new Set(evidenceIds).size!==evidenceIds.length) fail(400,'invalid_evidence','Requirement evidence IDs must be unique');
     const r:Requirement={id:randomUUID(),projectId,title:str(o.title,'title',140),status:'proposed',evidenceIds,spec:jsonObject(o.spec,'spec')};
     protocolBoundary(sharedRequirement,r,'requirement');
+    if(r.spec.format==='merlin.intent/v0')fail(400,'reserved_intent_plan','Compiled intent requires an authoritative browser capture and separate intent approval');
     return this.write(events=>{
       this.requireRole(projectId,subjectId,['owner','collaborator']);
       for(const evidenceId of evidenceIds) if(!this.getEvent(projectId,evidenceId)) fail(400,'invalid_evidence','Evidence event is unavailable in this project');
@@ -399,6 +444,7 @@ export class CoreStore {
     return this.write(events=>{
       this.requireRole(projectId,subjectId,['owner']);
       const r=this.getRequirement(projectId,rid);
+      if(r.spec.format==='merlin.intent/v0')fail(409,'reserved_intent_approval','Compiled intent must use its exact source-bound approval route');
       if(r.status==='approved') return {requirement:r,event:null,replayed:true};
       if(r.status!=='proposed') fail(409,'invalid_status','Only a proposed requirement may be approved');
       // A valid earlier proposal stays historical when its surface advances;
@@ -739,6 +785,299 @@ export class CoreStore {
       this.db.prepare(`INSERT INTO managed_preview_pins(project_id,revision,sha256,owner_id,session_id,turn_id,request_id,expected_revision,lineage,published,surface,html_bytes,event_id)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(projectId,pin.revision,pin.sha256,ownerId,sessionId,turnId,requestId,expectedRevision,JSON.stringify(lineage),JSON.stringify(published),JSON.stringify(surface),htmlBytes,event.id);
       return {surface,event,pin,replayed:false};
+    });
+  }
+
+  /** Exact current managed fixture bytes only; no path, URL fetch or arbitrary
+   * surface may enter the browser evidence runtime. */
+  currentIntentPreview(projectId:string,ownerId:string,expectedRevision:number,sha256:string):StoredManagedPreview {
+    this.requireRole(projectId,ownerId,['owner']);
+    if(this.projectScope(projectId)!==null)fail(403,'intent_fixture_only','Browser evidence is restricted to controlled local fixture projects');
+    const current=this.getSurface(projectId,MANAGED_PREVIEW_SURFACE_ID);
+    if(current.revision!==expectedRevision||current.artifact?.sha256!==sha256)fail(409,'stale_intent_source','Published managed preview changed');
+    const row=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? AND revision=? AND sha256=?').get(projectId,ownerId,expectedRevision,sha256) as Row|undefined;
+    if(!row)fail(409,'unverified_intent_source','Exact current managed preview pin is unavailable');
+    const stored=this.previewRow(row),manifest=stored.published.manifest,artifact=stored.published.artifact;
+    const htmlSha256=createHash('sha256').update(stored.htmlBytes).digest('hex'),manifestSha256=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+    const file=manifest.files[0];
+    if(stored.lineage.mode!=='fixture'||manifest.version!==1||manifest.scriptMode!=='disabled'||manifest.entrypoint!==MANAGED_PREVIEW_ENTRYPOINT||manifest.files.length!==1||
+      !file||file.path!==MANAGED_PREVIEW_ENTRYPOINT||file.bytes!==stored.htmlBytes.length||file.sha256!==htmlSha256||manifestSha256!==sha256||
+      artifact.sha256!==sha256||artifact.revision!==expectedRevision||fingerprint(jsonObject(current))!==fingerprint(jsonObject(stored.surface)))
+      fail(409,'unverified_intent_source','Published preview manifest, exact bytes and canonical surface do not match');
+    return stored;
+  }
+  private assertIntentSource(projectId:string,ownerId:string,source:IntentEvidenceSource,expectedProjectRevision=source.project.revision):void {
+    const now=this.getProject(projectId);
+    if(now.id!==source.project.id||now.title!==source.project.title||now.revision!==expectedProjectRevision)
+      fail(409,'stale_intent_project','Project changed; refresh exact observation or candidate');
+    const retained=this.currentIntentPreview(projectId,ownerId,source.pin.revision,source.pin.sha256),candidate=source.candidate;
+    const hash=createHash('sha256').update(retained.htmlBytes).digest('hex');
+    if(source.pin.projectId!==projectId||fingerprint(jsonObject(source.pin))!==fingerprint(jsonObject(retained.published.pin))||
+      fingerprint(jsonObject(source.staticArtifact))!==fingerprint(jsonObject(retained.published.artifact))||source.htmlSha256!==hash||
+      source.publicationEventId!==retained.eventId||fingerprint(jsonObject(source.lineage))!==fingerprint(jsonObject(retained.lineage))||
+      candidate.projectId!==projectId||candidate.projectRevision!==source.project.revision||candidate.surfaceId!==MANAGED_PREVIEW_SURFACE_ID||candidate.initialRevision!==source.pin.revision||
+      candidate.artifact.kind!=='browser-bundle'||candidate.artifact.revision!==source.pin.revision||!/^[a-f0-9]{64}$/.test(candidate.artifact.sha256??'')||candidate.artifact.uri!=='merlin://bundle/'+candidate.artifact.sha256)
+      fail(409,'unverified_intent_source','Retained manifest and browser bundle lineage differ');
+  }
+  /** Canonical full intent evidence uses an owner-private independent sequence.
+   * Public project SSE/WS receives only scoped recording receipts, not raw DOM
+   * projections, typed draft corrections or candidate report details. */
+  private appendIntentPrivate(projectId:string,ownerId:string,source:'system'|'user',type:string,payload:unknown):Event {
+    this.requireRole(projectId,ownerId,['owner']);
+    const seq=Number(this.db.prepare('SELECT COALESCE(MAX(seq),0)+1 AS seq FROM intent_private_events WHERE project_id=?').get(projectId)?.seq);
+    const event:Event={id:randomUUID(),projectId,seq,timestamp:this.now().toISOString(),source,type:eventType(type),payload:eventPayload(source,type,payload)};
+    protocolBoundary(sharedEvent,event,'private intent evidence');
+    this.db.prepare('INSERT INTO intent_private_events(project_id,owner_id,id,seq,timestamp,source,type,payload) VALUES(?,?,?,?,?,?,?,?)')
+      .run(projectId,ownerId,event.id,event.seq,event.timestamp,event.source,event.type,JSON.stringify(event.payload));return event;
+  }
+  private getIntentPrivateEvent(projectId:string,ownerId:string,eventId:string):Event|null {
+    this.requireRole(projectId,ownerId,['owner']);
+    const row=this.db.prepare('SELECT * FROM intent_private_events WHERE project_id=? AND owner_id=? AND id=?').get(projectId,ownerId,eventId) as Row|undefined;
+    return row?this.eventFromRow(row):null;
+  }
+  private recordIntentSummary(projectId:string,type:string,source:Event,fields:JsonObject,events:Event[]):void {
+    this.append(projectId,'system',type,{...fields,privateEvidenceId:source.id,evidenceSha256:fingerprint(jsonObject(source))},events);
+  }
+  private captureRow(row:Row):IntentCapture {
+    const data=decoded<IntentCapture>(row),observation=this.getIntentPrivateEvent(String(row.project_id),String(row.owner_id),String(row.observation_event_id));
+    if(data.captureId!==row.id||data.ownerId!==row.owner_id||data.requestId!==row.request_id||data.requestFingerprint!==row.request_fingerprint||
+      data.source.project.id!==row.project_id||fingerprint(jsonObject(data))!==row.capture_sha256||!observation||observation.type!=='intent.observed'||observation.source!=='system'||fingerprint(jsonObject(observation))!==fingerprint(jsonObject(data.observation)))
+      fail(500,'intent_storage_invalid','Stored capture and canonical observation are inconsistent');
+    return data;
+  }
+  getIntentCapture(projectId:string,ownerId:string,captureId:string):IntentCapture {
+    this.requireRole(projectId,ownerId,['owner']);
+    const row=this.db.prepare('SELECT * FROM intent_captures WHERE project_id=? AND owner_id=? AND id=?').get(projectId,ownerId,captureId) as Row|undefined;
+    if(!row)fail(404,'intent_capture_not_found','Capture not found');return this.captureRow(row);
+  }
+  existingIntentCapture(projectId:string,ownerId:string,requestId:string,requestFingerprint:string):IntentCapture|null {
+    this.requireRole(projectId,ownerId,['owner']);
+    const row=this.db.prepare('SELECT * FROM intent_captures WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+    if(!row)return null;
+    if(row.owner_id!==ownerId||row.request_fingerprint!==requestFingerprint)fail(409,'idempotency_conflict','Capture request ID has different content');
+    return this.captureRow(row);
+  }
+  commitIntentCapture(projectId:string,ownerId:string,input:PendingIntentCapture):IntentCapture {
+    const {source,captureId,requestId,requestFingerprint,observationPayload}=input;
+    if(input.ownerId!==ownerId)fail(403,'forbidden','Current owner required');
+    const surface=parseSurface(input.surface,projectId),selection=protocolBoundary(sharedSelection,input.selection,'measured selection'),payload=jsonObject(observationPayload);
+    const objects=jsonObject(surface.state.objects,'measured objects'),candidate=source.candidate;
+    if(surface.id!==MANAGED_PREVIEW_SURFACE_ID||surface.kind!=='preview'||surface.revision!==source.pin.revision||surface.actions.length||!surface.artifact||
+      fingerprint(jsonObject(surface.artifact))!==fingerprint(jsonObject(candidate.artifact))||selection.projectId!==projectId||selection.surfaceId!==surface.id||selection.surfaceRevision!==surface.revision||
+      !Object.hasOwn(objects,selection.objectId)||fingerprint(jsonObject(objects[selection.objectId]))!==fingerprint(jsonObject(selection.properties))||
+      fingerprint(jsonObject(payload))!==fingerprint(jsonObject({objectId:selection.objectId,projectRevision:source.project.revision,surfaceId:surface.id,surfaceRevision:surface.revision,artifact:surface.artifact,objects,setupId:input.setupId,initialRevision:candidate.initialRevision,status:'completed',steps:[]})))
+      fail(409,'invalid_intent_observation','Measured capture and exact bundle do not agree');
+    return this.write(events=>{
+      const old=this.existingIntentCapture(projectId,ownerId,requestId,requestFingerprint);if(old)return old;
+      this.assertIntentSource(projectId,ownerId,source);
+      const count=Number(this.db.prepare('SELECT COUNT(*) AS n FROM intent_captures WHERE project_id=?').get(projectId)?.n);
+      if(count>=INTENT_CAPTURE_LIMIT)fail(429,'intent_capture_limit','Capture retention limit reached');
+      const observation=this.appendIntentPrivate(projectId,ownerId,'system','intent.observed',payload);
+      this.recordIntentSummary(projectId,'intent.captureRecorded',observation,{captureId,surfaceId:surface.id,surfaceRevision:surface.revision,publicationEventId:source.publicationEventId,manifestSha256:source.pin.sha256,bundleSha256:candidate.artifact.sha256!},events);
+      const {observationPayload:_,...rest}=input;
+      const data:IntentCapture={...rest,surface,selection,observation};
+      this.db.prepare('INSERT INTO intent_captures(project_id,owner_id,id,request_id,request_fingerprint,observation_event_id,capture_sha256,data) VALUES(?,?,?,?,?,?,?,?)')
+        .run(projectId,ownerId,captureId,requestId,requestFingerprint,observation.id,fingerprint(jsonObject(data)),JSON.stringify(data));
+      return data;
+    });
+  }
+  private checkCorrectionReceipt(projectId:string,capture:IntentCapture,row:Row,column='data'):IntentCorrectionReceipt {
+    const data=decoded<IntentCorrectionReceipt>(row,column),correction=this.getIntentPrivateEvent(projectId,capture.ownerId,data.correction.id);
+    if(data.captureId!==capture.captureId||!correction||correction.source!=='user'||correction.type!=='intent.corrected'||correction.payload.observationId!==capture.observation.id||fingerprint(jsonObject(correction))!==fingerprint(jsonObject(data.correction)))
+      fail(500,'intent_storage_invalid','Stored correction does not match canonical evidence');
+    if(data.answer){const answer=this.getIntentPrivateEvent(projectId,capture.ownerId,data.answer.id);if(!answer||answer.source!=='user'||answer.type!=='intent.answered'||answer.payload.correctionId!==correction.id||fingerprint(jsonObject(answer))!==fingerprint(jsonObject(data.answer)))fail(500,'intent_storage_invalid','Stored answer is inconsistent');}
+    if((data.result.status==='proposed')!==!!data.proposal)fail(500,'intent_storage_invalid','Compiler receipt and proposal differ');
+    if(data.proposal){
+      if(data.result.status!=='proposed'||fingerprint(jsonObject(data.result.requirement))!==fingerprint(jsonObject(data.proposal.requirement)))fail(500,'intent_storage_invalid','Compiler plan and durable proposal differ');
+      const proposed=this.getEvent(projectId,data.proposal.event.id);
+      const authority=this.db.prepare('SELECT * FROM intent_requirements WHERE project_id=? AND capture_id=? AND owner_id=?').get(projectId,capture.captureId,capture.ownerId) as Row|undefined;
+      if(!proposed||proposed.type!=='requirement.proposed'||proposed.source!=='merlin'||fingerprint(jsonObject(proposed))!==fingerprint(jsonObject(data.proposal.event))||
+        fingerprint(jsonObject(proposed.payload.requirement))!==fingerprint(jsonObject(data.proposal.requirement))||!authority||authority.proposal_event_id!==proposed.id||authority.requirement_id!==data.proposal.requirement.id||authority.proposed_revision!==data.proposal.projectRevision)
+        fail(500,'intent_storage_invalid','Stored proposal lineage is inconsistent');
+    }
+    return data;
+  }
+  private compileCapturedIntent(capture:IntentCapture,correction:Event,answer:Event|undefined,compile:CompileTrustedIntent,events:Event[]):IntentCorrectionReceipt {
+    const projectId=capture.source.project.id,ownerId=capture.ownerId;
+    const input:CompileInput={project:capture.source.project,surface:capture.surface,selection:capture.selection,observation:capture.observation,correction,...(answer?{answer}:{}),protected:capture.protected};
+    // Compiler accepts evidence only from the durable host capture and owner
+    // events above, never browser/agent-supplied observations or plan bodies.
+    const result=compile(input),data:IntentCorrectionReceipt={captureId:capture.captureId,correction,...(answer?{answer}:{}),result,replayed:false};
+    if(result.status==='proposed'){
+      const r=protocolBoundary(sharedRequirement,result.requirement,'compiled requirement');
+      const evidenceIds=[capture.observation.id,correction.id,...(answer?[answer.id]:[])],planHash=r.spec.planHash;
+      if(r.projectId!==projectId||r.status!=='proposed'||r.spec.format!=='merlin.intent/v0'||typeof planHash!=='string'||!/^[a-f0-9]{64}$/.test(planHash)||r.id!=='intent-'+planHash||JSON.stringify(r.evidenceIds)!==JSON.stringify(evidenceIds))
+        fail(409,'invalid_intent_plan','Compiler proposal does not bind exact canonical source');
+      this.db.prepare('INSERT INTO requirements(project_id,id,data) VALUES(?,?,?)').run(projectId,r.id,JSON.stringify(r));this.bumpProject(projectId);
+      const event=this.append(projectId,'merlin','requirement.proposed',{requirement:jsonObject(r),subjectId:ownerId},events),projectRevision=this.getProject(projectId).revision;
+      this.db.prepare('INSERT INTO intent_requirements(project_id,requirement_id,capture_id,owner_id,plan_hash,proposal_event_id,proposed_revision) VALUES(?,?,?,?,?,?,?)')
+        .run(projectId,r.id,capture.captureId,ownerId,planHash,event.id,projectRevision);
+      data.proposal={requirement:r,event,projectRevision};
+    }
+    return data;
+  }
+  correctIntent(projectId:string,ownerId:string,captureId:string,requestId:string,requestFingerprint:string,text:string,compile:CompileTrustedIntent):IntentCorrectionReceipt {
+    return this.write(events=>{
+      const capture=this.getIntentCapture(projectId,ownerId,captureId);
+      const old=this.db.prepare('SELECT * FROM intent_corrections WHERE project_id=? AND (capture_id=? OR request_id=? OR answer_request_id=?)').get(projectId,captureId,requestId,requestId) as Row|undefined;
+      if(old){if(old.capture_id!==captureId||old.request_id!==requestId||old.request_fingerprint!==requestFingerprint||old.owner_id!==ownerId)fail(409,'intent_correction_exists','Capture already has a correction; replay its exact request or take a new capture');return {...this.checkCorrectionReceipt(projectId,capture,old),replayed:true};}
+      this.assertIntentSource(projectId,ownerId,capture.source);
+      const correction=this.appendIntentPrivate(projectId,ownerId,'user','intent.corrected',{observationId:capture.observation.id,channel:'text',text});
+      this.recordIntentSummary(projectId,'intent.correctionRecorded',correction,{captureId},events);
+      const receipt=this.compileCapturedIntent(capture,correction,undefined,compile,events);
+      this.db.prepare('INSERT INTO intent_corrections(project_id,capture_id,owner_id,request_id,request_fingerprint,data) VALUES(?,?,?,?,?,?)')
+        .run(projectId,captureId,ownerId,requestId,requestFingerprint,JSON.stringify(receipt));return receipt;
+    });
+  }
+  answerIntent(projectId:string,ownerId:string,captureId:string,requestId:string,requestFingerprint:string,choiceId:string,compile:CompileTrustedIntent):IntentCorrectionReceipt {
+    return this.write(events=>{
+      const capture=this.getIntentCapture(projectId,ownerId,captureId);
+      const row=this.db.prepare('SELECT * FROM intent_corrections WHERE project_id=? AND capture_id=? AND owner_id=?').get(projectId,captureId,ownerId) as Row|undefined;
+      if(!row)fail(404,'intent_correction_not_found','Capture must have a typed correction');
+      const original=this.checkCorrectionReceipt(projectId,capture,row);
+      if(row.answer_request_id){if(row.answer_request_id!==requestId||row.answer_fingerprint!==requestFingerprint)fail(409,'intent_answer_exists','Capture already has a distinct answer');return {...this.checkCorrectionReceipt(projectId,capture,row,'answer_data'),replayed:true};}
+      if(this.db.prepare('SELECT 1 FROM intent_corrections WHERE project_id=? AND (request_id=? OR answer_request_id=?)').get(projectId,requestId,requestId))fail(409,'idempotency_conflict','Answer request ID already used');
+      if(original.result.status!=='clarification'||!original.result.choices.some(choice=>choice.id===choiceId))fail(409,'invalid_intent_choice','Choose an exact current clarification alternative');
+      this.assertIntentSource(projectId,ownerId,capture.source);
+      const answer=this.appendIntentPrivate(projectId,ownerId,'user','intent.answered',{correctionId:original.correction.id,choiceId});
+      this.recordIntentSummary(projectId,'intent.answerRecorded',answer,{captureId},events);
+      const receipt=this.compileCapturedIntent(capture,original.correction,answer,compile,events);
+      this.db.prepare('UPDATE intent_corrections SET answer_request_id=?,answer_fingerprint=?,answer_data=? WHERE project_id=? AND capture_id=?')
+        .run(requestId,requestFingerprint,JSON.stringify(receipt),projectId,captureId);return receipt;
+    });
+  }
+  getIntentCorrection(projectId:string,ownerId:string,captureId:string):IntentCorrectionReceipt {
+    const capture=this.getIntentCapture(projectId,ownerId,captureId);
+    const row=this.db.prepare('SELECT * FROM intent_corrections WHERE project_id=? AND owner_id=? AND capture_id=?').get(projectId,ownerId,captureId) as Row|undefined;
+    if(!row)fail(404,'intent_correction_not_found','Capture has no correction');
+    return this.checkCorrectionReceipt(projectId,capture,row,row.answer_data?'answer_data':'data');
+  }
+  private intentRequirementAuthority(projectId:string,ownerId:string,requirementId:string):{row:Row;requirement:Requirement;capture:IntentCapture} {
+    this.requireRole(projectId,ownerId,['owner']);
+    const row=this.db.prepare('SELECT * FROM intent_requirements WHERE project_id=? AND requirement_id=? AND owner_id=?').get(projectId,requirementId,ownerId) as Row|undefined;
+    if(!row)fail(404,'intent_requirement_not_found','Authoritative intent requirement not found');
+    const requirement=this.getRequirement(projectId,requirementId),capture=this.getIntentCapture(projectId,ownerId,String(row.capture_id));
+    const event=this.getEvent(projectId,String(row.proposal_event_id));
+    if(requirement.spec.format!=='merlin.intent/v0'||requirement.spec.planHash!==row.plan_hash||requirement.evidenceIds[0]!==capture.observation.id||
+      !event||event.source!=='merlin'||event.type!=='requirement.proposed'||event.payload.subjectId!==ownerId||fingerprint(jsonObject(event.payload.requirement))!==fingerprint(jsonObject({...requirement,status:'proposed'})))
+      fail(500,'intent_storage_invalid','Intent requirement and immutable proposal differ');
+    return {row,requirement,capture};
+  }
+  getIntentProposal(projectId:string,ownerId:string,requirementId:string):{requirement:Requirement;capture:IntentCapture} {
+    const {requirement,capture}=this.intentRequirementAuthority(projectId,ownerId,requirementId);return {requirement,capture};
+  }
+  approveIntent(projectId:string,ownerId:string,requirementId:string,requestId:string,planHash:string):IntentApprovalReceipt {
+    return this.write(events=>{
+      const {row,requirement,capture}=this.intentRequirementAuthority(projectId,ownerId,requirementId);
+      if(row.plan_hash!==planHash)fail(409,'intent_plan_changed','Review the exact current compiled plan hash');
+      if(row.approval_event_id){
+        const event=this.getEvent(projectId,String(row.approval_event_id));
+        if(row.approval_request_id!==requestId)fail(409,'intent_already_approved','Replay exact original approval request');
+        if(!event||event.source!=='user'||event.type!=='requirement.approved'||event.payload.subjectId!==ownerId||requirement.status!=='approved'||fingerprint(jsonObject(event.payload.requirement))!==fingerprint(jsonObject(requirement)))fail(500,'intent_storage_invalid','Approval event differs from requirement');
+        return {requirement,event,replayed:true};
+      }
+      if(requirement.status!=='proposed'||this.db.prepare('SELECT 1 FROM intent_requirements WHERE project_id=? AND approval_request_id=?').get(projectId,requestId))fail(409,'invalid_intent_approval','Current exact proposed plan is required');
+      this.assertIntentSource(projectId,ownerId,capture.source,Number(row.proposed_revision));
+      requirement.status='approved';this.db.prepare('UPDATE requirements SET data=? WHERE project_id=? AND id=?').run(JSON.stringify(requirement),projectId,requirementId);this.bumpProject(projectId);
+      const event=this.append(projectId,'user','requirement.approved',{requirement:jsonObject(requirement),subjectId:ownerId},events);
+      this.db.prepare('UPDATE intent_requirements SET approval_request_id=?,approval_event_id=? WHERE project_id=? AND requirement_id=?').run(requestId,event.id,projectId,requirementId);
+      return {requirement,event,replayed:false};
+    });
+  }
+  approvedIntent(projectId:string,ownerId:string,requirementId:string):IntentApprovedPlan {
+    const {row,requirement,capture}=this.intentRequirementAuthority(projectId,ownerId,requirementId);
+    const event=row.approval_event_id?this.getEvent(projectId,String(row.approval_event_id)):null;
+    if(requirement.status!=='approved'||!event||event.type!=='requirement.approved'||event.source!=='user'||event.payload.subjectId!==ownerId||fingerprint(jsonObject(event.payload.requirement))!==fingerprint(jsonObject(requirement)))
+      fail(403,'intent_approval_required','Separate authoritative owner plan approval required');
+    return {capture,requirement,proposalEventId:String(row.proposal_event_id),approvalEventId:event.id};
+  }
+  private intentVerificationRow(row:Row):IntentVerification {
+    const data=decoded<IntentVerification>(row),event=this.getIntentPrivateEvent(String(row.project_id),String(row.owner_id),String(row.event_id));
+    if(data.verificationId!==row.id||data.ownerId!==row.owner_id||data.requestId!==row.request_id||data.requestFingerprint!==row.request_fingerprint||data.requirementId!==row.requirement_id||
+      !event||event.type!=='intent.verified'||event.source!=='system'||fingerprint(jsonObject(event))!==fingerprint(jsonObject(data.event))||
+      event.payload.verificationId!==data.verificationId||event.payload.requirementId!==data.requirementId||event.payload.approvalEventId!==data.approvalEventId||event.payload.captureId!==data.captureId||
+      fingerprint(jsonObject(event.payload.source))!==fingerprint(jsonObject(data.source))||fingerprint(jsonObject(event.payload.report))!==fingerprint(jsonObject(data.report))||
+      (data.review?fingerprint(jsonObject(event.payload.review))!==fingerprint(jsonObject(data.review)):event.payload.review!==undefined))fail(500,'intent_storage_invalid','Stored candidate verification is inconsistent');
+    return data;
+  }
+  getIntentVerification(projectId:string,ownerId:string,verificationId:string):IntentVerification {
+    this.requireRole(projectId,ownerId,['owner']);
+    const row=this.db.prepare('SELECT * FROM intent_verifications WHERE project_id=? AND owner_id=? AND id=?').get(projectId,ownerId,verificationId) as Row|undefined;
+    if(!row)fail(404,'intent_verification_not_found','Candidate verification not found');return this.intentVerificationRow(row);
+  }
+  /** Server-owned evidence service access: original private human judgment
+   * only for the exact recorded reviewed verification, not a new render. */
+  getIntentReviewEvent(projectId:string,ownerId:string,verificationId:string):Event {
+    const v=this.getIntentVerification(projectId,ownerId,verificationId),r=v.review;
+    if(!r)fail(404,'intent_review_not_found','Verification has no authenticated human judgment');
+    const record=this.db.prepare('SELECT * FROM intent_reviews WHERE project_id=? AND owner_id=? AND verification_id=? AND result_verification_id=?').get(projectId,ownerId,r.verificationId,verificationId) as Row|undefined;
+    const event=this.getIntentPrivateEvent(projectId,ownerId,r.reviewEventId);
+    if(!record||record.review_event_id!==r.reviewEventId||record.review_id!==r.reviewId||record.decision!==r.decision||!event||event.type!=='intent.reviewed'||event.source!=='user'||event.payload.reviewId!==r.reviewId||event.payload.decision!==r.decision)
+      fail(500,'intent_storage_invalid','Reviewed candidate and private human judgment are inconsistent');
+    return event;
+  }
+  existingIntentVerification(projectId:string,ownerId:string,requestId:string,requestFingerprint:string):IntentVerification|null {
+    this.requireRole(projectId,ownerId,['owner']);
+    const row=this.db.prepare('SELECT * FROM intent_verifications WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+    if(!row)return null;
+    if(row.owner_id!==ownerId||row.request_fingerprint!==requestFingerprint)fail(409,'idempotency_conflict','Verification request ID has different content');
+    return {...this.intentVerificationRow(row),replayed:true};
+  }
+  /** Exact independent human decision. Persist once before read-only fresh
+   * replay. Pending decision can resume the same explicit request, never
+   * decide a new candidate or silently synthesize a review event. */
+  beginIntentReview(projectId:string,ownerId:string,verificationId:string,requestId:string,requestFingerprint:string,reviewId:string,decision:'approve'|'reject'):IntentReviewAdmission {
+    return this.write(events=>{
+      const previous=this.getIntentVerification(projectId,ownerId,verificationId);
+      if(previous.report.status!=='needs_review'||previous.report.reviewId!==reviewId||previous.review)fail(409,'invalid_intent_review','Review the exact pending subjective result');
+      const approval=this.approvedIntent(projectId,ownerId,previous.requirementId);
+      if(approval.approvalEventId!==previous.approvalEventId)fail(409,'stale_intent_approval','Original plan approval changed');
+      const old=this.db.prepare('SELECT * FROM intent_reviews WHERE project_id=? AND (verification_id=? OR request_id=?)').get(projectId,verificationId,requestId) as Row|undefined;
+      if(old){
+        if(old.owner_id!==ownerId||old.verification_id!==verificationId||old.request_id!==requestId||old.request_fingerprint!==requestFingerprint||old.review_id!==reviewId||old.decision!==decision)fail(409,'intent_review_exists','Replay the exact original subjective review decision');
+        const event=this.getIntentPrivateEvent(projectId,ownerId,String(old.review_event_id));
+        if(!event||event.type!=='intent.reviewed'||event.source!=='user'||event.payload.reviewId!==reviewId||event.payload.decision!==decision)fail(500,'intent_storage_invalid','Stored human decision is inconsistent');
+        const replayed=old.result_verification_id?this.getIntentVerification(projectId,ownerId,String(old.result_verification_id)):null;
+        const binding={verificationId,reviewEventId:event.id,reviewId,decision};
+        if(replayed&&(!replayed.review||fingerprint(jsonObject(replayed.review))!==fingerprint(jsonObject(binding))))fail(500,'intent_storage_invalid','Stored human review result is inconsistent');
+        if(!replayed)this.assertIntentSource(projectId,ownerId,previous.source);
+        return {binding,event,previous,replayed};
+      }
+      if(this.db.prepare('SELECT 1 FROM intent_verifications WHERE project_id=? AND request_id=?').get(projectId,requestId))fail(409,'idempotency_conflict','Review request ID already used for a verification');
+      this.assertIntentSource(projectId,ownerId,previous.source);
+      const event=this.appendIntentPrivate(projectId,ownerId,'user','intent.reviewed',{reviewId,decision});
+      const binding={verificationId,reviewEventId:event.id,reviewId,decision};
+      this.recordIntentSummary(projectId,'intent.reviewRecorded',event,{verificationId,requirementId:previous.requirementId,captureId:previous.captureId},events);
+      this.db.prepare('INSERT INTO intent_reviews(project_id,verification_id,owner_id,request_id,request_fingerprint,review_id,decision,review_event_id) VALUES(?,?,?,?,?,?,?,?)')
+        .run(projectId,verificationId,ownerId,requestId,requestFingerprint,reviewId,decision,event.id);
+      return {binding,event,previous,replayed:null};
+    });
+  }
+  commitIntentVerification(projectId:string,ownerId:string,input:Omit<IntentVerification,'event'|'replayed'>):IntentVerification {
+    const {source,report,requestId,requestFingerprint,requirementId}=input;
+    return this.write(events=>{
+      const old=this.existingIntentVerification(projectId,ownerId,requestId,requestFingerprint);if(old)return old;
+      const pendingReview=this.db.prepare('SELECT * FROM intent_reviews WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+      if(input.review){
+        const r=input.review;
+        if(!pendingReview||pendingReview.owner_id!==ownerId||pendingReview.verification_id!==r.verificationId||pendingReview.review_event_id!==r.reviewEventId||pendingReview.review_id!==r.reviewId||pendingReview.decision!==r.decision||pendingReview.request_fingerprint!==requestFingerprint||pendingReview.result_verification_id)
+          fail(409,'invalid_intent_review','No exact current private owner review admission');
+        const original=this.getIntentVerification(projectId,ownerId,r.verificationId);
+        if(original.requirementId!==requirementId||fingerprint(jsonObject(original.source))!==fingerprint(jsonObject(source)))fail(409,'stale_intent_review','Human review is for a different candidate');
+        if(report.status==='passed'&&(r.decision!=='approve'||report.human!=='approved'||report.reviewEventId!==r.reviewEventId)||report.status==='failed'&&report.reason==='human_rejection'&&(r.decision!=='reject'||report.reviewEventId!==r.reviewEventId)||report.status==='needs_review')
+          fail(409,'invalid_intent_review','Replay result does not bind exact owner judgment');
+      }else if(pendingReview)fail(409,'idempotency_conflict','Verification ID is already used for a human review');
+      const approved=this.approvedIntent(projectId,ownerId,requirementId);
+      if(input.ownerId!==ownerId||input.captureId!==approved.capture.captureId||input.approvalEventId!==approved.approvalEventId)fail(409,'stale_intent_approval','Candidate plan lineage changed');
+      this.assertIntentSource(projectId,ownerId,source);
+      if(report.status!=='blocked'&&(report.requirementId!==requirementId||fingerprint(jsonObject(report.candidate))!==fingerprint(jsonObject(source.candidate))))fail(409,'invalid_intent_report','Measured verification does not match exact candidate');
+      if(Number(this.db.prepare('SELECT COUNT(*) AS n FROM intent_verifications WHERE project_id=?').get(projectId)?.n)>=INTENT_VERIFICATION_LIMIT)fail(429,'intent_verification_limit','Verification retention limit reached');
+      const event=this.appendIntentPrivate(projectId,ownerId,'system','intent.verified',{verificationId:input.verificationId,requirementId,approvalEventId:input.approvalEventId,captureId:input.captureId,source:jsonObject(source),report:jsonObject(report),...(input.review?{review:jsonObject(input.review)}:{})});
+      this.recordIntentSummary(projectId,'intent.verificationRecorded',event,{verificationId:input.verificationId,requirementId,captureId:input.captureId,status:report.status,surfaceRevision:source.pin.revision,manifestSha256:source.pin.sha256,bundleSha256:source.candidate.artifact.sha256!},events);
+      const data:IntentVerification={...input,event,replayed:false};
+      this.db.prepare('INSERT INTO intent_verifications(project_id,id,owner_id,request_id,request_fingerprint,requirement_id,event_id,data) VALUES(?,?,?,?,?,?,?,?)')
+        .run(projectId,input.verificationId,ownerId,requestId,requestFingerprint,requirementId,event.id,JSON.stringify(data));
+      if(input.review)this.db.prepare('UPDATE intent_reviews SET result_verification_id=? WHERE project_id=? AND request_id=? AND result_verification_id IS NULL').run(input.verificationId,projectId,requestId);return data;
     });
   }
 

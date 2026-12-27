@@ -10,6 +10,8 @@ import { ManagedAgentManager } from './managed-agents.ts';
 import { SponsorHost } from './sponsor-host.ts';
 import { WorkspacePreviewHost } from './preview-host.ts';
 import type { WorkspacePreviewHostConfig } from './preview-host.ts';
+import { IntentEvidenceHost } from './intent-evidence-host.ts';
+import type { IntentEvidenceHostConfig } from './intent-evidence-host.ts';
 import { isVoiceCaptureUpload,VOICE_CAPTURE_MAX_JSON_BYTES } from './voice-ingress.ts';
 import type { SponsorHostConfig } from './sponsor-host.ts';
 import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts';
@@ -28,6 +30,8 @@ export interface CoreServerOptions {
   sponsorHost?:SponsorHostConfig;
   /** Explicit scoped host-owned preview staging. Default disabled. */
   previewHost?:WorkspacePreviewHostConfig;
+  /** Explicit controlled local browser evidence. Default disabled. */
+  intentEvidence?:IntentEvidenceHostConfig;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -118,6 +122,9 @@ export function createCoreServer(options:CoreServerOptions) {
   if(auth.browserOrigin&&(origins.size!==1||!origins.has(auth.browserOrigin)))throw new Error('Cookie authentication requires the exact configured same origin only');
   for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
   const previews=options.previewHost?new WorkspacePreviewHost(store,auth,managed,options.previewHost):null;
+  // Evidence uses only durable managed preview pins; no generic URL or file renderer.
+  let intents:IntentEvidenceHost|null=null;
+  try{if(options.intentEvidence){if(!previews)throw new Error('Intent evidence requires configured managed preview host');intents=new IntentEvidenceHost(store,auth,options.intentEvidence);}}catch(error){previews?.close();throw error;}
   const liveClosers=new Set<()=>void>();
   const wss=new WebSocketServer({noServer:true,maxPayload:16*1024,handleProtocols:protocols=>protocols.has('merlin.v0')?'merlin.v0':false});
 
@@ -305,6 +312,18 @@ export function createCoreServer(options:CoreServerOptions) {
         requireProjectRole(projectId,who,['owner']);
         const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
+      }
+      if(parts[4]==='intents'){
+        requireProjectRole(projectId,who,['owner']);
+        if(req.method==='GET'&&parts.length===5){responseJSON(res,200,intents?intents.capabilities(projectId,who):{enabled:false,mode:'disabled'});return;}
+        if(!intents)fail(503,'intent_disabled','Browser evidence is disabled until explicitly configured');
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        const result=await intents.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce():null,reauthorize);
+        responseJSON(res,result.status,result.body);return;
       }
       if(parts[4]==='previews'){
         requireProjectRole(projectId,who,['owner']);
@@ -515,7 +534,7 @@ export function createCoreServer(options:CoreServerOptions) {
   });
 
   return {
-    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,
     async stop():Promise<void>{
       await managed?.close();
       for(const close of [...liveClosers])close();

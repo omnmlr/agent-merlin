@@ -34,7 +34,8 @@
     "test:browser:preview-client": "npm run test:browser:preview-client --workspace @merlin/web",
     "test:browser:preview-canvas": "npm run test:browser:preview-canvas --workspace @merlin/web",
     "test:browser:intelligence": "npm run test:browser --workspace @merlin/intelligence",
-    "test:voice:intelligence": "npm run test:voice --workspace @merlin/intelligence"
+    "test:voice:intelligence": "npm run test:voice --workspace @merlin/intelligence",
+    "test:browser:intent-evidence": "npm run test:browser:intent-evidence --workspace @merlin/server"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",
