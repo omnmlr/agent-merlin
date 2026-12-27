@@ -285,6 +285,8 @@ publisher repositories; full plain-text licenses are in [`licenses/`](licenses/)
 - Instrument Serif regular and italic: [Instrument/instrument-serif](https://github.com/Instrument/instrument-serif/tree/65c0ef225f386a3c7e87570a4aa9cc0262c2fd81), copyright 2022 Instrument Serif Project Authors.
 - Instrument Sans variable width/weight: [Instrument/instrument-sans](https://github.com/Instrument/instrument-sans/tree/7fa22308a3d0c94ee2b3cd537a1196b65db34a3e), copyright 2022 Instrument Sans Project Authors.
 
+Azure uses the two original variable WOFF2 files from the official [Geist v1.7.2 package](https://www.npmjs.com/package/geist/v/1.7.2) ([publisher source](https://github.com/vercel/geist-font)). The tarball registry SHA-512 integrity is `sha512-Gu5lDFa3pLRyoBlBPf0QIFHVdWAnpco7fS1bJm41jyLPFoguBgiubseUN2oLXMgqZ7uxAxDoXcHMhCY/fOTTgg==`; source `LICENSE.txt` is preserved verbatim as `licenses/Geist-OFL.txt`, also included in the distributed JSON notice. The prior Instrument font binaries and licenses are retained for legacy assets.
+
 Fonts are served solely by the local app; no runtime font/CDN/provider access.
 The original CSS-native presence fallback is inert and reduced-motion safe.
 The visual check uses actual desktop/mobile Chromium, explicit compact

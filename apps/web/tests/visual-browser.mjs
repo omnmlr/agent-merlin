@@ -69,7 +69,7 @@ try{
   await page.getByRole('heading',{name:'Empty canvas'}).waitFor();
   await page.waitForFunction(()=>document.querySelector('.merlin-background')?.dataset.renderer==='canvas');
   await page.waitForFunction(()=>document.querySelector('.presence-caption')?.dataset.state==='Standing by');
-  await page.waitForFunction(()=>['webgl2','canvas2d'].includes(document.querySelector('.presence')?.dataset.renderer));
+  await page.waitForFunction(()=>document.querySelector('.presence')?.dataset.renderer==='canvas2d'&&document.querySelector('.presence')?.dataset.artwork==='ready');
   assert(await page.locator('.presence-art canvas').count()===1);
   const presenceNode=await page.locator('.presence-art canvas').elementHandle();
   assert(presenceNode);
@@ -131,7 +131,8 @@ try{
   assert.equal(await page.evaluate(()=>document.querySelector('.merlin-background canvas').toDataURL()),still);
   assert(wizardStill.equals(await page.locator('.presence-art').screenshot()),'procedural familiar is visually static under reduced motion');
   assert.equal(await page.evaluate(()=>{const el=document.querySelector('.wizard-float');return el?getComputedStyle(el).animationName:document.querySelector('.presence')?.dataset.motion==='reduced'?'none':'animated';}),'none');
-  await page.emulateMedia({reducedMotion:'no-preference'});await page.mouse.move(2,12);await pause(600);
+  await page.emulateMedia({reducedMotion:'no-preference'});await page.mouse.click(30,150);await page.mouse.move(2,12);await pause(1450);
+  assert.equal(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','pointer resting state has no outline');
   await page.screenshot({path:join(out,'merlin-01-aurora-idle.png')});
   assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),0);

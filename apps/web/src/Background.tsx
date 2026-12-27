@@ -108,7 +108,7 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
       const anchorY=(height%spacing)*0.5+shift.y;
       // A faint straight neutral lattice and brighter intersection dots are
       // genuinely visible on black, including reduced-motion displays.
-      context.beginPath();context.strokeStyle='rgba(180,180,180,.082)';context.lineWidth=1;
+      context.beginPath();context.strokeStyle='rgba(180,180,180,.11)';context.lineWidth=1;
       for(let x=anchorX-spacing;x<width+spacing;x+=spacing){const q=Math.floor(x)+.5;context.moveTo(q,0);context.lineTo(q,height);}
       for(let y=anchorY-spacing;y<height+spacing;y+=spacing){const q=Math.floor(y)+.5;context.moveTo(0,q);context.lineTo(width,q);}
       context.stroke();

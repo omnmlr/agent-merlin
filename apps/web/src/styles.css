@@ -1,13 +1,19 @@
 /* AZURE / A quiet black workspace, with Merlin as its single visual presence. */
 @font-face {
-  font-family:'Instrument Sans';
-  src:url('/fonts/InstrumentSans-Variable.woff2') format('woff2');
-  font-weight:400 700;
+  font-family:'Geist Sans';
+  src:url('/fonts/Geist-Variable.woff2') format('woff2');
+  font-weight:100 900;
+  font-display:swap
+}
+@font-face {
+  font-family:'Geist Mono';
+  src:url('/fonts/GeistMono-Variable.woff2') format('woff2');
+  font-weight:100 900;
   font-display:swap
 }
 :root {
   color-scheme:dark;
-  font-family:'Instrument Sans',system-ui,sans-serif;
+  font-family:'Geist Sans',system-ui,sans-serif;
   background:#000;
   color:#f1f2f3;
   font-synthesis:none;
@@ -20,8 +26,8 @@
   --accent:#dde5ee;
   --warn:#f1d1a2;
   --error:#fac0bb;
-  --serif:'Instrument Sans',system-ui,sans-serif;
-  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  --serif:'Geist Sans',system-ui,sans-serif;
+  --mono:'Geist Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
   --shadow:0 28px 80px #000b;
   --edge:clamp(20px,4vw,68px);
   --drawer:340px
@@ -2231,7 +2237,7 @@ button[hidden],div[hidden],aside[hidden] {
 .tool-trigger{border-radius:12px;color:#a5afb7}
 .tool-trigger:hover,.tool-trigger[aria-expanded=true]{color:#c6edff;border-color:#383d42;background:#15191d}
 .workspace::after{display:none}
-.merlin-background{background-image:radial-gradient(circle,#383838 .88px,transparent 1.05px),linear-gradient(#101010 1px,transparent 1px),linear-gradient(90deg,#101010 1px,transparent 1px);background-size:27px 27px;background-position:center}
+.merlin-background{background-image:radial-gradient(circle,#383838 .88px,transparent 1.05px),linear-gradient(#141414 1px,transparent 1px),linear-gradient(90deg,#141414 1px,transparent 1px);background-size:27px 27px;background-position:center}
 .merlin-background[data-renderer=canvas]{background-image:none}
 .canvas-stage{top:var(--dock-space);bottom:max(14px,calc(env(safe-area-inset-bottom) + 12px));padding:8px 10px 13px;transition:top .36s cubic-bezier(.18,.8,.21,1),right .26s cubic-bezier(.22,.72,.25,1)}
 .canvas-stage.empty{padding:0}
@@ -2241,16 +2247,17 @@ button[hidden],div[hidden],aside[hidden] {
 .command-dock[data-open=true]{min-height:174px}
 .command-dock .presence-trigger{width:152px;height:136px;align-content:start;padding-top:0;left:50%;top:0;border-radius:24px;filter:none}
 .command-dock .presence-trigger:hover{filter:drop-shadow(0 0 9px #27acff22)}
-.command-dock .presence-trigger .presence{width:80px;height:80px}
+.command-dock .presence-trigger .presence{width:92px;height:92px}
 .command-dock .presence-trigger .draft-pin{right:16px;top:80px;background:#89d8ff;box-shadow:0 0 7px #2db7ff66}
 .command-dock .compact-caption{top:76px;left:50%;right:auto;transform:translateX(-50%);width:max-content;min-width:127px;max-width:180px;min-height:56px;gap:4px;padding:8px 13px 9px;border-radius:18px;background:rgba(29,31,33,.9);backdrop-filter:blur(14px);border:1px solid #34383c;box-shadow:0 4px 18px #0005;z-index:4}
-.presence-caption strong,.composer-top .presence-caption strong{font-family:'Instrument Sans',system-ui,sans-serif;font-size:16px;font-weight:650;letter-spacing:-.025em;font-style:normal;color:#edf2f6;line-height:1.12}
+.presence-caption strong,.composer-top .presence-caption strong{font-family:'Geist Sans',system-ui,sans-serif;font-size:16px;font-weight:650;letter-spacing:-.025em;font-style:normal;color:#edf2f6;line-height:1.12}
 .presence-caption>span{color:#a8b0b7;line-height:1.25;font-size:11px;letter-spacing:0}
 .presence-status-line{display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
 .presence-status-line svg{flex:none;color:#a4adb5}
 .app-shell[data-presence=working] .presence-status-line,.app-shell[data-presence=recording] .presence-status-line{color:#9dd9f7}
 .app-shell[data-presence=review] .presence-status-line{color:var(--warn)}
 .app-shell[data-presence=review] .presence-caption strong{color:#edf2f6}
+.command-dock[data-open=true] .presence-trigger .presence{width:84px;height:84px}
 .command-dock[data-open=true] .presence-trigger{left:53px;top:51%;width:84px;height:84px;align-content:center;transform:translate(-50%,-50%) scale(.91)}
 .command-dock[data-open=true]::before{border-color:#5672888c;border-top-color:#accfe6ae;border-radius:29px 21px 31px 24px / 27px 24px 30px 25px;background:linear-gradient(135deg,#45647946,#253d4d38 16%,#151a21f2 40%,#171f27f2 78%,#58879840);box-shadow:inset 0 1px 10px #d5ecff1c,0 5px 25px #2c98dc18,0 18px 65px #000d}
 .command-dock::after{background:linear-gradient(90deg,transparent,#8ed3f99c,#e7f7ffcf,#73bcf675,transparent);box-shadow:0 0 11px #5fb8f66e}
@@ -2269,8 +2276,8 @@ button[hidden],div[hidden],aside[hidden] {
 .app-shell[data-presence=review][data-composer=expanded]{--dock-space:248px}
 .inspector,.activity-panel,.managed-panel{top:var(--dock-space);bottom:auto;max-height:calc(100% - var(--dock-space) - 22px);border-radius:18px;background:rgba(20,23,26,.97);border:1px solid #343c43;box-shadow:0 18px 64px #0009;z-index:10}
 .managed-panel>.panel-top{background:#171b1f}
-.inspector h2,.activity-panel h2,.modal h2{font-family:'Instrument Sans',system-ui,sans-serif;font-size:20px;font-weight:600;color:#eef2f5;letter-spacing:-.025em}
-.managed-status strong,.generic-surface h3,.simulator h3,.empty-surface h3,.voice-current>strong,.managed-review .panel-top h3{font-family:'Instrument Sans',system-ui,sans-serif;font-size:22px;font-weight:550;letter-spacing:-.025em}
+.inspector h2,.activity-panel h2,.modal h2{font-family:'Geist Sans',system-ui,sans-serif;font-size:20px;font-weight:600;color:#eef2f5;letter-spacing:-.025em}
+.managed-status strong,.generic-surface h3,.simulator h3,.empty-surface h3,.voice-current>strong,.managed-review .panel-top h3{font-family:'Geist Sans',system-ui,sans-serif;font-size:22px;font-weight:550;letter-spacing:-.025em}
 .voice-time>strong{font-family:var(--mono);font-size:34px}
 .tiny-label{font-family:var(--mono);letter-spacing:.075em;font-size:10px}
 .button{border-radius:10px}
@@ -2280,8 +2287,13 @@ button[hidden],div[hidden],aside[hidden] {
 .app-shell[data-input-mode=pointer] .presence-trigger:focus-visible{outline:none}
 @media(min-width:1050px){.app-shell:not([data-drawer=none]) .canvas-stage{right:calc(var(--drawer) + var(--edge) + 20px)}}
 @media(max-width:1049px){.inspector,.activity-panel,.managed-panel{top:auto;bottom:max(14px,env(safe-area-inset-bottom));max-height:calc(100% - var(--dock-space) - 22px)} .app-shell[data-composer=expanded]{--dock-top:61px;--dock-space:254px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:285px}.command-dock{width:min(540px,100%)}}
-@media(max-width:640px){:root{--edge:12px}.app-shell{--dock-space:149px;--dock-top:max(10px,env(safe-area-inset-top))}.app-shell[data-composer=expanded]{--dock-space:239px;--dock-top:max(53px,calc(env(safe-area-inset-top) + 47px))}.app-shell[data-presence=review]{--dock-space:179px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:270px}.app-header{height:53px;padding:0 9px}.workspace-identity,.header-actions{margin-top:2px;gap:4px}.workspace-identity{max-width:31vw}.project-name{max-width:25vw}.project-button{font-size:10px}.connection-chip{font-size:9px;max-width:none}.header-actions .tool-trigger{width:36px;height:44px}.command-dock{min-width:144px;min-height:130px;width:min(100%,540px)}.command-dock .presence-trigger{width:136px;height:124px}.command-dock .presence-trigger .presence{width:72px;height:72px}.command-dock .compact-caption{top:69px;padding:7px 10px 8px;min-width:115px;min-height:51px;border-radius:16px}.presence-caption strong{font-size:15px}.presence-caption>span{font-size:10px}.command-dock[data-open=true]{min-height:165px}.command-dock[data-open=true] .presence-trigger{width:61px;height:61px;left:36px;top:52%;transform:translate(-50%,-50%) scale(.8)}.command-dock .composer{padding:11px 11px 10px}.command-dock .composer-top,.command-dock .composer-main,.command-dock .composer-foot,.command-dock .composer-context{padding-left:54px}.command-dock .composer textarea{font-size:16px;height:51px}.command-dock .composer textarea::placeholder{font-size:12px}.canvas-stage{left:8px;right:8px;padding:8px 4px 12px}.inspector,.activity-panel,.managed-panel{left:10px;right:10px;max-width:none;width:auto;border-radius:18px;padding:14px;max-height:calc(100% - var(--dock-space) - 20px)}
+@media(max-width:640px){:root{--edge:12px}.app-shell{--dock-space:149px;--dock-top:max(10px,env(safe-area-inset-top))}.app-shell[data-composer=expanded]{--dock-space:239px;--dock-top:max(53px,calc(env(safe-area-inset-top) + 47px))}.app-shell[data-presence=review]{--dock-space:179px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:270px}.app-header{height:53px;padding:0 9px}.workspace-identity,.header-actions{margin-top:2px;gap:4px}.workspace-identity{max-width:31vw}.project-name{max-width:25vw}.project-button{font-size:10px}.connection-chip{font-size:9px;max-width:none}.header-actions .tool-trigger{width:36px;height:44px}.command-dock{min-width:144px;min-height:130px;width:min(100%,540px)}.command-dock .presence-trigger{width:136px;height:124px}.command-dock .presence-trigger .presence{width:82px;height:82px}.command-dock .compact-caption{top:69px;padding:7px 10px 8px;min-width:115px;min-height:51px;border-radius:16px}.presence-caption strong{font-size:15px}.presence-caption>span{font-size:10px}.command-dock[data-open=true]{min-height:165px}.command-dock[data-open=true] .presence-trigger .presence{width:65px;height:65px}.command-dock[data-open=true] .presence-trigger{width:61px;height:61px;left:36px;top:52%;transform:translate(-50%,-50%) scale(.8)}.command-dock .composer{padding:11px 11px 10px}.command-dock .composer-top,.command-dock .composer-main,.command-dock .composer-foot,.command-dock .composer-context{padding-left:54px}.command-dock .composer textarea{font-size:16px;height:51px}.command-dock .composer textarea::placeholder{font-size:12px}.canvas-stage{left:8px;right:8px;padding:8px 4px 12px}.inspector,.activity-panel,.managed-panel{left:10px;right:10px;max-width:none;width:auto;border-radius:18px;padding:14px;max-height:calc(100% - var(--dock-space) - 20px)}
 .managed-panel>.panel-top{margin:-14px -14px 0;padding:9px 14px;top:-14px}.receipt{max-width:100%;bottom:0}.merlin-background{background-size:24px 24px}}
 @media(max-width:360px){.project-name{max-width:23vw}.connection-chip{font-size:9px;gap:3px}.header-actions{gap:2px}.header-actions .tool-trigger{width:36px}.command-dock .composer-main{gap:3px}.command-dock .composer textarea::placeholder{font-size:11px}}
 @media(max-height:570px){.app-shell{--dock-space:133px;--dock-top:5px}.app-shell[data-composer=expanded]{--dock-space:197px;--dock-top:5px}.app-shell[data-presence=review]{--dock-space:163px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:226px}.command-dock{min-height:119px}.command-dock .presence-trigger .presence{height:63px;width:63px}.command-dock .compact-caption{top:59px}.command-dock[data-open=true]{min-height:165px}.command-dock .composer textarea{height:44px}.inspector,.activity-panel,.managed-panel{top:auto;bottom:10px;max-height:calc(100% - var(--dock-space) - 14px)}}
 @media(max-height:570px) and (max-width:1049px){.app-shell[data-composer=expanded]{--dock-space:235px;--dock-top:49px}.app-shell[data-presence=review][data-composer=expanded]{--dock-space:264px}}
+
+/* Shared canvas loads the single approved artwork; the fallback uses the very
+   same lossless derivative and stays static under reduced motion. */
+.approved-wizard-fallback{display:block;width:100%;height:100%;position:absolute;inset:0;object-fit:contain;pointer-events:none}
+.presence[data-artwork=loading] .presence-art,.presence[data-artwork=error] .presence-art{visibility:hidden}
