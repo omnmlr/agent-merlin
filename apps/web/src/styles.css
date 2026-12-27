@@ -229,3 +229,24 @@ code { font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monosp
 }
 @media(max-width:365px){.brand span:nth-child(2){font-size:17px}.brand-symbol{display:none}.project-name{max-width:27vw}.connection-chip svg{display:none}.composer-foot span:nth-child(3){max-width:170px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;}}
+
+/* Functional, scoped worker controls; not the final canvas visual study. */
+.managed-panel { width: min(380px, calc(100vw - 28px)); overflow: auto; }
+.managed-panel[hidden] { display: none; }
+.managed-panel .field textarea, .managed-panel .field select { width:100%; min-width:0; border:1px solid var(--line, #303030); border-radius:8px; background:var(--surface,#161616); color:inherit; font:inherit; padding:10px; }
+.managed-panel .field textarea { resize:vertical; }
+.managed-panel button:disabled { opacity:.48; cursor:not-allowed; }
+.managed-section { display:grid; gap:12px; padding:14px 0; }
+.managed-status, .managed-scope, .managed-review { display:grid; gap:7px; padding:12px; border:1px solid var(--line,#353535); border-radius:10px; }
+.managed-status strong { text-transform:capitalize; }
+.managed-identifiers { display:grid; gap:4px; grid-template-columns:65px minmax(0,1fr); margin:0; font-size:11px; }
+.managed-identifiers dt { opacity:.65; }
+.managed-identifiers dd { margin:0; overflow-wrap:anywhere; font-family:monospace; }
+.managed-buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.managed-buttons button { white-space:normal; min-width:0; padding-inline:8px; font-size:12px; }
+.managed-review h3, .managed-review h4, .managed-queue h3, .managed-approvals h3 { margin:0; font-size:13px; }
+.managed-review pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; margin:0; padding:8px; border-radius:6px; background:rgba(127,127,127,.09); max-height:160px; overflow:auto; }
+.managed-review code, .managed-queue code { overflow-wrap:anywhere; font-size:11px; }
+.managed-queue article { display:grid; gap:6px; margin:8px 0; }
+.managed-receipt { padding:8px; font-size:12px; border:1px solid var(--line,#353535); border-radius:8px; }
+@media (max-width: 640px){.managed-panel { width:auto; }}

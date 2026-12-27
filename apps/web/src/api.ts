@@ -1,3 +1,5 @@
+import { parseAgent, parseAgentList, parseApproval, promptReceipt } from './managed.ts';
+import type { Agent, Operation, Decision } from './managed.ts';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
@@ -91,15 +93,16 @@ export class HttpWorkspace implements WorkspaceClient {
     const events=history(data.events,id);
     const latestSeq=data.latestSeq===undefined?undefined:checked(parseRevision,data.latestSeq);
     if(latestSeq!==undefined && (events.at(-1)?.seq??0)>latestSeq)throw new ApiError('Core snapshot cursor is inconsistent.',502,'event_order');
-    return {project,surfaces,events,requirements,...(latestSeq===undefined?{}:{latestSeq}),...(Array.isArray(data.sessions)?{sessions:data.sessions}:{})};
+    const role=data.role==='owner'||data.role==='collaborator'||data.role==='viewer'?data.role:undefined;
+    return {project,surfaces,events,requirements,role,...(latestSeq===undefined?{}:{latestSeq}),...(Array.isArray(data.sessions)?{sessions:data.sessions}:{})};
   }
   async eventsSince(id: string, after: number) {
     const cursor=checked(parseRevision,after);
     return history(await this.call('/projects/' + encodeURIComponent(id) + '/events?after=' + cursor),id,cursor);
   }
-  async appendEvent(projectId: string, type: string, payload: Data) {
+  async appendEvent(projectId: string, type: string, payload: Data, clientEventId?:string) {
     const event = checkedEvent(unpack(await this.call('/projects/' + encodeURIComponent(projectId) + '/events', {
-      method: 'POST', body: JSON.stringify({ type, payload }),
+      method: 'POST', body: JSON.stringify({ type, payload, ...(clientEventId?{clientEventId}:{}) }),
     }), 'event'),projectId);
     if(event.source!=='user'||event.type!==type)throw new ApiError('Core returned an inconsistent event receipt.',502);
     return event;
@@ -126,6 +129,34 @@ export class HttpWorkspace implements WorkspaceClient {
     }), 'requirement')),projectId);
     if(result.id!==requirementId||result.status!=='approved')throw new ApiError('Core returned an inconsistent approval.',502);
     return result;
+  }
+
+  private agentPath(projectId:string,sessionId?:string){
+    return '/projects/'+encodeURIComponent(projectId)+'/agents'+(sessionId?'/'+encodeURIComponent(sessionId):'');
+  }
+  async listAgents(projectId:string){return parseAgentList(await this.call(this.agentPath(projectId)),projectId);}
+  async getAgent(projectId:string,sessionId:string){return parseAgent(asData(await this.call(this.agentPath(projectId,sessionId))).agent,projectId,sessionId);}
+  async openAgent(projectId:string,requestId:string,workerId:string){
+    const v=asData(await this.call(this.agentPath(projectId),{method:'POST',body:JSON.stringify({requestId,workerId})}));
+    const agent=parseAgent(v.agent,projectId);
+    if(agent.workerId!==workerId||v.status!=='available'||v.mode!==agent.mode||typeof v.replayed!=='boolean')throw new ApiError('Worker did not confirm a scoped session.',502);
+    return agent;
+  }
+  async controlAgent(agent:Agent,operation:Operation,requestId:string,args:Data={}){
+    const v=asData(await this.call(this.agentPath(agent.projectId,agent.sessionId)+'/'+operation,{method:'POST',body:JSON.stringify({requestId,...args})}));
+    const next=parseAgent(v.agent,agent.projectId,agent.sessionId);
+    if(next.threadId!==agent.threadId||next.workerId!==agent.workerId||next.mode!==agent.mode||typeof v.replayed!=='boolean')throw new ApiError('Managed operation receipt does not match the session.',502);
+    if(operation!=='resume'&&v.operation!==operation)throw new ApiError('Managed operation receipt does not match the request.',502);
+    const submission=operation==='submit'||operation==='steer'||operation==='queue'?promptReceipt(v.result,operation,agent.activeTurnId):undefined;
+    return {agent:next,submission,result:v.result,replayed:v.replayed};
+  }
+  async getApproval(agent:Agent,approvalId:string){
+    return parseApproval(asData(await this.call(this.agentPath(agent.projectId,agent.sessionId)+'/approvals/'+encodeURIComponent(approvalId))).approval,agent,approvalId);
+  }
+  async decideApproval(agent:Agent,approvalId:string,requestId:string,expectedDigest:string,decision:Decision){
+    const v=asData(await this.call(this.agentPath(agent.projectId,agent.sessionId)+'/approvals/'+encodeURIComponent(approvalId)+'/decide',{method:'POST',body:JSON.stringify({requestId,expectedDigest,decision})}));
+    if(v.status!=='decision-sent'||v.approvalId!==approvalId||v.decision!==decision||typeof v.replayed!=='boolean')throw new ApiError('Approval receipt does not match the request.',502);
+    return parseAgent(v.agent,agent.projectId,agent.sessionId);
   }
 
   subscribe(projectId: string, after: number, onEvent: (event: WorkspaceEvent) => void, onStatus: (status: LinkStatus) => void) {
