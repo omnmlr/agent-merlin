@@ -13,7 +13,8 @@
     "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser.mjs",
     "build:site": "node scripts/build-site.mjs",
-    "test:site": "node test/site-browser.mjs"
+    "test:site": "node test/site-browser.mjs",
+    "test:power": "node test/power-browser.mjs"
   },
   "devDependencies": {
     "vite": "^6.1.0",

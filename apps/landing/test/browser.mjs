@@ -46,6 +46,10 @@ try{
     await page.locator('#merlin-presence[data-mounted=true] canvas[data-merlin-presence=hero]').waitFor();
     assert.equal(await page.locator('.presence-float').isVisible(),false);
     assert.equal(await page.getByRole('link',{name:'Try Merlin'}).first().getAttribute('href'),'/workspace/?fixture=1');
+    if(viewport.width<=760){
+      const control=await page.locator('#motion-control').boundingBox();
+      assert.ok(control&&control.y>=0&&control.y+control.height<=viewport.height,'motion control within initial mobile fold');
+    }
     assert.equal(await page.locator('.wordmark img').first().evaluate(async img=>{await img.decode();return img.naturalWidth>0}),true);
     assert.equal(await page.locator('.skip-link').evaluate(el=>getComputedStyle(el).opacity),'0');
     await page.locator('.skip-link').focus();
@@ -62,7 +66,10 @@ try{
     metrics.push(metric);
     if(name==='desktop'||name==='mobile'){
       await page.getByRole('button',{name:'Pause motion'}).click();
-      const paused=await readFrames();await sleep(180);assert.equal(await readFrames(),paused);
+      const paused=await readFrames();const still=await page.locator('#light-form').evaluate(c=>c.toDataURL());
+      await sleep(180);assert.equal(await readFrames(),paused);
+      assert.equal(await page.locator('#light-form').evaluate(c=>c.toDataURL()),still);
+      assert.equal(await page.locator('#hero-art').getAttribute('data-motion-mode'),'manual-paused');
       await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
       await page.screenshot({path:join(output,name+'-hero.png')});
       await page.getByRole('button',{name:'Resume motion'}).click();

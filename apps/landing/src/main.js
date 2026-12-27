@@ -39,11 +39,13 @@ try{
 }
 const renderer=mountLightForm(canvas,host,state=>{
   paused=state.paused;host.dataset.paused=String(state.paused);
+  host.dataset.motionMode=!state.available?'unavailable':state.reduced?'reduced-motion':state.performance?'performance-paused':state.paused?'manual-paused':'running';
   presence?.setVisible(!state.paused||state.reduced);
   journey.pause(state.paused&&!state.reduced);
   motionButton.disabled=!state.available||state.reduced;
   motionButton.setAttribute('aria-pressed',String(state.paused));
-  motionLabel.textContent=!state.available?'Static light study':state.reduced?'Reduced motion':state.paused?'Resume motion':'Pause motion';
+  motionLabel.textContent=!state.available?'Static artwork':state.reduced?'Reduced motion':state.performance?'Resume motion · low-power pause':state.paused?'Resume motion':'Pause motion';
+  motionButton.title=state.performance?'Motion paused to keep this page responsive. Resume when you want.':'';
 });
 motionButton.addEventListener('click',()=>renderer.pause(!paused));
 window.addEventListener('pagehide',event=>{if(!event.persisted){renderer.dispose();presence?.dispose();journey.dispose();}},{once:true});

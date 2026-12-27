@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {ribbonPoint,buildGeometry,projectPoint} from '../src/light-form.js';
+import {ribbonPoint,buildGeometry,projectPoint,persistentLag} from '../src/light-form.js';
 import {orbitPoint,orbitProjection} from '../src/journey.js';
 const asset=path=>readFile(new URL('../'+path,import.meta.url));
 test('original folded ribbons are deterministic, finite, and taper to one point',()=>{
@@ -31,10 +31,10 @@ test('camera projection is finite on desktop and mobile across pointer and time 
 });
 test('captured local fixture artifacts and licensed fonts retain provenance',async()=>{
   const expected={
-    'public/proof/revision-r0.png':'e708c6b4ade9f4928a3572989c11a0d6655f0d9501b4d461ab7269fa15a42fba',
-    'public/proof/revision-r1.png':'0617849ea2475f37d405d421a58fc0a98fb985aa0bb3b4113c43072ab171fccc',
-    'public/proof/revision-r0-mobile.png':'a12d425e10da3c85b2de76b9f92735f1e7be6089ca4152dfe06accb848edd2af',
-    'public/proof/revision-r1-mobile.png':'6da0bd49a7e24d79b527ef43b464763355d93cde01af623d856290332fe465d2',
+    'public/proof/revision-r0.png':'7c95ceab63d1cc89088411bc6c6720c2beea4790dadcd38c7ed51818fbabfaeb',
+    'public/proof/revision-r1.png':'141a72e3c5bbf8b1694ff00070117d31eda3dbac87cc2e4aeb39dcd5839130ba',
+    'public/proof/revision-r0-mobile.png':'b4c038339c13b9584f5eefa6303aabfdb946f7a4c265e0191daf00ecdf1a622a',
+    'public/proof/revision-r1-mobile.png':'af2928af8f0a0407c47382c258373095a77b9b05b0261f2d068dacf283410181',
     'public/fonts/InstrumentSerif-Regular.ttf':'498efd461f6ddfcb7a111bf9a565709d2085d48201d501ead960d93e84ffbb88',
     'public/fonts/InstrumentSerif-Italic.ttf':'08939b8bdf534afec24ae0ef5e03f948940cd9a8fe08e7fecbad040e62327385',
     'public/fonts/InstrumentSans-Variable.ttf':'b24f1812584816958afcf22e22d08e44318c5e51651e25d2438efdde389b33b1',
@@ -59,4 +59,16 @@ test('scroll-driven orbit geometry makes a real finite projected 3D motion path'
     for(const [w,h] of [[1440,900],[390,844]])assert.ok(orbitProjection(p,w,h,.5).every(Number.isFinite));
   }
   assert.throws(()=>orbitPoint(4,0),RangeError);
+});
+
+test('low-power fallback requires persistent slow cadence and normal cadence recovers',()=>{
+  let samples=0;
+  for(const dt of [16,17,33,59,75,90,100])samples=persistentLag(samples,dt);
+  assert.equal(samples,0);
+  for(let i=0;i<7;i++)samples=persistentLag(samples,134);
+  assert.equal(samples,7);
+  samples=persistentLag(samples,60);assert.equal(samples,6);
+  samples=persistentLag(samples,147);samples=persistentLag(samples,188);assert.equal(samples,8);
+  for(let i=0;i<8;i++)samples=persistentLag(samples,33);
+  assert.equal(samples,0);
 });

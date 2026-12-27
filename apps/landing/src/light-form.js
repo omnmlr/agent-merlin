@@ -160,16 +160,20 @@ function drawLight(ctx,geometry,view){
   ctx.globalCompositeOperation='source-over';
   return [ax,ay];
 }
+// Persistent slow *presented frame cadence*, not one isolated scheduling stall.
+export function persistentLag(samples,deltaMs){
+  return deltaMs>100?Math.min(8,samples+1):Math.max(0,samples-1);
+}
 export function mountLightForm(canvas,host,onState=()=>{}){
-  const ctx=canvas.getContext('2d',{alpha:true});if(!ctx){onState({available:false,paused:true,reduced:false});return{pause(){},dispose(){}};}
+  const ctx=canvas.getContext('2d',{alpha:true});if(!ctx){onState({available:false,paused:true,reduced:false,performance:false});return{pause(){},dispose(){}};}
   const media=window.matchMedia('(prefers-reduced-motion: reduce)');
-  let userPaused=false,visible=true,disposed=false,frame=0,last=0,elapsed=.65,w=0,h=0,compact=false,geometry,pointerX=0,pointerY=0,aimX=0,aimY=0,frames=0,slowFrames=0,detailReduced=false;
-  const paused=()=>userPaused||media.matches;
-  const notify=()=>onState({available:true,paused:paused(),reduced:media.matches});
+  let userPaused=false,performancePaused=false,lagFrames=0,visible=true,disposed=false,frame=0,last=0,elapsed=.65,w=0,h=0,compact=false,geometry,pointerX=0,pointerY=0,aimX=0,aimY=0,frames=0,slowFrames=0,detailReduced=false;
+  const paused=()=>userPaused||performancePaused||media.matches;
+  const notify=()=>onState({available:true,paused:paused(),reduced:media.matches,performance:performancePaused});
   function paint(){
     if(disposed||!geometry||!w||!h)return;
-    pointerX=mix(pointerX,aimX,.055);pointerY=mix(pointerY,aimY,.055);
-    const [ax,ay]=drawLight(ctx,geometry,{w,h,time:elapsed,px:paused()?0:pointerX,py:paused()?0:pointerY,compact});
+    if(!paused()){pointerX=mix(pointerX,aimX,.055);pointerY=mix(pointerY,aimY,.055);}
+    const [ax,ay]=drawLight(ctx,geometry,{w,h,time:elapsed,px:pointerX,py:pointerY,compact});
     host.style.setProperty('--presence-x',ax+'px');host.style.setProperty('--presence-y',ay+'px');
     canvas.dataset.frames=String(++frames);host.dataset.ready='true';
   }
@@ -180,6 +184,10 @@ export function mountLightForm(canvas,host,onState=()=>{}){
     if(!last){last=now;paint();}
     else if(now-last>=30){
       const dt=now-last;
+      lagFrames=persistentLag(lagFrames,dt);
+      if(lagFrames>=8){
+        performancePaused=true;stop();notify();return; // preserve the last good pose, don't paint another costly frame
+      }
       if(!compact&&!detailReduced){
         slowFrames=dt>58?slowFrames+1:Math.max(0,slowFrames-1);
         if(slowFrames>=4){geometry=buildGeometry(true);detailReduced=true;canvas.dataset.detail='reduced';}
@@ -195,13 +203,21 @@ export function mountLightForm(canvas,host,onState=()=>{}){
     if(!geometry||tier!==compact){compact=tier;geometry=buildGeometry(compact||detailReduced);canvas.dataset.detail=compact||detailReduced?"reduced":"full";}
     canvas.width=Math.ceil(w*dpr);canvas.height=Math.ceil(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);paint();schedule();
   }
-  function motionChange(){stop();paint();notify();schedule();}
+  function motionChange(){stop();lagFrames=0;notify();schedule();}
   function pointer(event){if(paused()||!visible||event.pointerType==='touch')return;const rect=host.getBoundingClientRect();aimX=clamp((event.clientX-rect.left)/Math.max(1,rect.width)*2-1,-1,1);aimY=clamp((event.clientY-rect.top)/Math.max(1,rect.height)*2-1,-1,1);}
   const resize=new ResizeObserver(size);resize.observe(host);
   const intersection=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;if(visible)schedule();else stop();},{threshold:.025});intersection.observe(host);
   media.addEventListener('change',motionChange);document.addEventListener('visibilitychange',motionChange);
   window.addEventListener('pointermove',pointer,{passive:true});
   size();notify();
-  return{pause(value){userPaused=Boolean(value);motionChange();},dispose(){disposed=true;stop();resize.disconnect();intersection.disconnect();
+  return{pause(value){
+    userPaused=Boolean(value);
+    if(!userPaused){
+      // Explicit user choice: resume from the same pose, discard timing
+      // backlog, allow the device to be reassessed with the retained detail.
+      performancePaused=false;lagFrames=0;slowFrames=0;aimX=pointerX;aimY=pointerY;
+    }
+    motionChange();
+  },dispose(){disposed=true;stop();resize.disconnect();intersection.disconnect();
     media.removeEventListener('change',motionChange);document.removeEventListener('visibilitychange',motionChange);window.removeEventListener('pointermove',pointer);}};
 }

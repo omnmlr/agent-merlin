@@ -11,7 +11,7 @@ await mkdir(output,{recursive:true});
 const server=await preview({root,configFile:false,preview:{host:'127.0.0.1',port:0,strictPort:true}});
 const address=server.httpServer.address();assert(address&&typeof address!=='string');
 const origin='http://127.0.0.1:'+address.port;
-let browser;const errors=[],failed=[],external=[],api=[],resources=[];
+let browser;const errors=[],failed=[],external=[],api=[],resources=[],sockets=[];
 try{
   browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
   for(const [name,viewport] of [['desktop',{width:1440,height:900}],['mobile',{width:390,height:844}]]){
@@ -25,6 +25,9 @@ try{
       if(u.origin!==origin){external.push(u.origin);return r.abort();}
       if(u.pathname.startsWith('/api/')||u.pathname.startsWith('/preview/')){api.push(u.pathname);return r.abort();}
       resources.push(u.pathname);return r.continue();
+    });
+    await page.routeWebSocket('**/*',socket=>{
+      sockets.push(socket.url());socket.close({code:1008,reason:'Public fixture must not connect'});
     });
     await page.goto(origin);await page.evaluate(()=>document.fonts.ready);
     await page.getByRole('heading',{name:"See the work. Shape what's next."}).waitFor();
@@ -42,12 +45,21 @@ try{
     // Actual click inside the isolated browser-local fixture, not a simulated
     // successful model response or live agent/provider claim.
     {
-      await page.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'}).click();
+      const chosen=page.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'});
+      await chosen.waitFor();
+      assert.equal(await chosen.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(21, 59, 50)');
+      assert.equal(await chosen.evaluate(el=>getComputedStyle(el).borderRadius),'7px');
+      if(name==='mobile'){
+        await chosen.scrollIntoViewIfNeeded();
+        const b=await chosen.boundingBox();assert(b&&b.y>=0&&b.y+b.height<=viewport.height);
+        await page.waitForTimeout(350);
+        await page.screenshot({path:join(output,'site-mobile-visible-r0.png')});
+      }
+      await chosen.click();
       const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();
       assert.match(await inspector.innerText(),/hero\.cta/);
       await page.waitForTimeout(450);
       await page.screenshot({path:join(output,'site-'+name+'-selected.png')});
-      const chosen=page.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'});
       assert.equal(await chosen.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(21, 59, 50)');
       await inspector.getByLabel('Selected object color').fill('#a15e43');
       await inspector.getByLabel('Corner radius').fill('24');
@@ -59,16 +71,33 @@ try{
       await page.getByText('Applied to the local fixture.',{exact:true}).waitFor();
       await page.waitForTimeout(450);
       await page.screenshot({path:join(output,'site-'+name+'-corrected.png')});
+      if(name==='mobile'){
+        await inspector.getByRole('button',{name:'Clear selection',exact:true}).click();
+        await page.mouse.move(viewport.width-6,10);
+        await inspector.waitFor({state:'hidden'});
+        await chosen.scrollIntoViewIfNeeded();
+        const b=await chosen.boundingBox();assert(b&&b.y>=0&&b.y+b.height<=viewport.height);
+        // Prove the correction survived dismissing the sheet and the button is
+        // actually visible in the viewport, rather than editing screenshots. The
+        // selection is cleared only after the exact r1 receipt was verified.
+        assert.equal(await chosen.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(161, 94, 67)');
+        assert.equal(await chosen.evaluate(el=>getComputedStyle(el).borderRadius),'24px');
+        await page.waitForFunction(()=>document.querySelector('[data-surface="forme-preview"] .surface-revision')?.textContent==='r1');
+        await page.waitForTimeout(400);
+        await page.screenshot({path:join(output,'site-mobile-visible-r1.png')});
+      }
     }
     // Navigating to the workspace without the query must NOT re-enable connections.
-    await page.goto(origin+'/workspace/');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
-    assert.equal(await page.getByRole('button',{name:/Connection settings/}).count(),0);
-    assert.equal(await page.getByLabel('Local bearer token').count(),0);
+    for(const suffix of ['', '?fixture=0']){
+      await page.goto(origin+'/workspace/'+suffix);await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
+      assert.equal(await page.getByRole('button',{name:/Connection settings/}).count(),0);
+      assert.equal(await page.getByLabel('Local bearer token').count(),0);
+    }
     await page.close();
   }
   assert.ok(resources.includes('/workspace/brand/symbols.svg'));
   assert.ok(resources.some(p=>p.startsWith('/workspace/fonts/')));
   assert.ok(resources.some(p=>p.startsWith('/workspace/assets/')&&p.endsWith('.js')));
-  assert.deepEqual(api,[]);assert.deepEqual(external,[]);assert.deepEqual(failed,[]);assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({status:'PASS',directLandingCTA:true,publicWorkspaceWithoutQuery:true,realFixtureSelection:true,verifiedRenderedRevision:true,localFontsAndBrand:true,noCredentialControls:true,externalRequests:0,apiRequests:0,failedRequests:0,viewports:['desktop','mobile'],screenshots:output},null,2));
+  assert.deepEqual(api,[]);assert.deepEqual(sockets,[]);assert.deepEqual(external,[]);assert.deepEqual(failed,[]);assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({status:'PASS',directLandingCTA:true,publicWorkspaceWithoutQuery:true,realFixtureSelection:true,verifiedRenderedRevision:true,localFontsAndBrand:true,noCredentialControls:true,externalRequests:0,apiRequests:0,socketRequests:0,failedRequests:0,viewports:['desktop','mobile'],screenshots:output},null,2));
 }finally{await browser?.close();await new Promise((yes,no)=>server.httpServer.close(e=>e?no(e):yes()));}
