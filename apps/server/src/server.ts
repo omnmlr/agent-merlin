@@ -8,6 +8,7 @@ import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
 import { ManagedAgentManager } from './managed-agents.ts';
 import { SponsorHost } from './sponsor-host.ts';
+import { isVoiceCaptureUpload,VOICE_CAPTURE_MAX_JSON_BYTES } from './voice-ingress.ts';
 import type { SponsorHostConfig } from './sponsor-host.ts';
 import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts';
 import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } from './message-fixture.ts';
@@ -61,11 +62,19 @@ function unsignedParam(raw:string|null|undefined,fallback:number,label='after'):
   if(!/^(?:0|[1-9][0-9]{0,15})$/.test(raw)) fail(400,'invalid_cursor',label+' must be a nonnegative safe integer');
   return revision(Number(raw),label);
 }
-async function readBody(req:IncomingMessage):Promise<Record<string,unknown>> {
+function validateBodyHeaders(req:IncomingMessage,maxBytes:number):void{
   const type=singleHeader(req.headers['content-type'])?.split(';')[0]?.trim().toLowerCase();
-  if(type!=='application/json') fail(415,'unsupported_media_type','Use application/json');
+  if(type!=='application/json')fail(415,'unsupported_media_type','Use application/json');
   const len=singleHeader(req.headers['content-length']);
-  if(len&&Number(len)>MAX_BODY_BYTES){req.resume();fail(413,'payload_too_large','Request exceeds byte limit');}
+  if(len!==undefined){
+    if(!/^\d+$/.test(len))fail(400,'invalid_content_length','Invalid Content-Length');
+    const size=Number(len);
+    if(!Number.isSafeInteger(size)||size>maxBytes){req.resume();fail(413,'payload_too_large','Request exceeds byte limit');}
+  }
+}
+async function readBody(req:IncomingMessage,maxBytes=MAX_BODY_BYTES):Promise<Record<string,unknown>> {
+  validateBodyHeaders(req,maxBytes);
+  if(req.aborted||req.destroyed)fail(400,'request_aborted','Request was aborted');
   const bytes=await new Promise<Buffer>((resolve,reject)=>{
     const chunks:Buffer[]=[];let size=0;let settled=false;
     const cleanup=()=>{req.off('data',onData);req.off('end',onEnd);req.off('error',onError);req.off('aborted',onAborted);};
@@ -73,7 +82,7 @@ async function readBody(req:IncomingMessage):Promise<Record<string,unknown>> {
       if(settled)return;
       const chunk=Buffer.isBuffer(data)?data:Buffer.from(data);
       size+=chunk.length;
-      if(size>MAX_BODY_BYTES){
+      if(size>maxBytes){
         settled=true;cleanup();req.resume();
         reject(new CoreError(413,'payload_too_large','Request exceeds byte limit'));return;
       }
@@ -218,10 +227,13 @@ export function createCoreServer(options:CoreServerOptions) {
     heartbeat=setInterval(()=>{feed?.tick();if(!closed&&!res.write(': heartbeat\n\n')&&res.writableLength>STREAM_BUFFER_LIMIT)close();},feed?5000:KEEPALIVE_MS);heartbeat.unref();
   }
 
+  const voiceContinue=new WeakSet<IncomingMessage>();
   const server:Server=createServer(async(req,res)=>{
     secureHeaders(res);
+    let voiceUpload=false;
     try{
       const url=parseTarget(req.url);const path=url.pathname;
+      voiceUpload=isVoiceCaptureUpload(req.method,path);
       cors(req,res);
       if(req.method==='OPTIONS'){
         res.statusCode=204;res.setHeader('Access-Control-Allow-Methods','GET, POST, OPTIONS');
@@ -231,11 +243,19 @@ export function createCoreServer(options:CoreServerOptions) {
       auth.assertRequest?.(req,false);
       if(await auth.handleAuth?.(req,res,url))return;
       if(auth.browserOrigin&&(url.searchParams.has('token')||url.searchParams.has('access_token')))fail(400,'unsafe_auth','Credentials must not be in URLs');
-      // For cookie auth, complete bounded body ingestion BEFORE provider
-      // verification so a slow-uploading client cannot keep an expired or
-      // revoked authorization through the eventual write.
-      const prepared=auth.browserOrigin&&req.method==='POST'?await readBody(req):null;
-      const bodyOnce=async()=>prepared??await readBody(req);
+      if(voiceUpload){
+        // Refuse oversized declared bodies before any allocation or provider
+        // check. The larger body ceiling is limited to these two exact paths.
+        validateBodyHeaders(req,VOICE_CAPTURE_MAX_JSON_BYTES);
+        if(url.search)fail(400,'invalid_path','Voice upload does not accept query parameters');
+        const encoding=singleHeader(req.headers['content-encoding']);
+        if(req.headers['content-encoding']!==undefined&&encoding!=='identity')fail(415,'unsupported_media_type','Voice upload requires uncompressed JSON');
+      }
+      // Ordinary cookie-authenticated POSTs complete bounded body ingestion
+      // before authentication. Larger capture requests first authenticate and
+      // enforce project OWNER permission, then reauthenticate after receipt.
+      const prepared=auth.browserOrigin&&req.method==='POST'&&!voiceUpload?await readBody(req):null;
+      const bodyOnce=async(maxBytes=MAX_BODY_BYTES)=>prepared??await readBody(req,maxBytes);
       const who=await authenticate(req.headers);
       if(req.method==='GET'&&path==='/api/whoami'){responseJSON(res,200,{principal:who,authMode:auth.mode,...(auth.provider?{authProvider:auth.provider}:{})});return;}
       if(path==='/api/projects'){
@@ -291,7 +311,12 @@ export function createCoreServer(options:CoreServerOptions) {
           if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
           requireProjectRole(projectId,current,['owner']);return current;
         };
-        const result=await sponsors.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce():null,reauthorize);
+        const uploadLimit=voiceUpload?sponsors.voiceUploadLimit(projectId,who):MAX_BODY_BYTES;
+        if(voiceUpload){
+          validateBodyHeaders(req,uploadLimit);
+          if(voiceContinue.has(req)){voiceContinue.delete(req);res.writeContinue();}
+        }
+        const result=await sponsors.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce(uploadLimit):null,reauthorize);
         responseJSON(res,result.status,result.body);return;
       }
       if(parts[4]==='agents'){
@@ -396,7 +421,16 @@ export function createCoreServer(options:CoreServerOptions) {
         }
       }
       fail(404,'not_found','Not found');
-    }catch(err){errorResponse(res,err);}
+    }catch(err){if(voiceUpload&&!req.complete&&!req.destroyed)req.resume();errorResponse(res,err);}
+  });
+  // Node ordinarily sends 100 Continue before running the request handler.
+  // For the dedicated larger ingress, wait until owner/scope/config and the
+  // declared length have actually been admitted. Preserve other endpoints'
+  // ordinary Expect handling.
+  server.on('checkContinue',(req,res)=>{
+    let voice=false;try{voice=isVoiceCaptureUpload(req.method,parseTarget(req.url).pathname);}catch{/* request handler rejects malformed path */}
+    if(voice)voiceContinue.add(req);else res.writeContinue();
+    server.emit('request',req,res);
   });
   server.requestTimeout=20_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
 

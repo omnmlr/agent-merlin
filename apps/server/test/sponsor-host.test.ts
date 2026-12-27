@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { createHash,randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,8 @@ import type { FetchLike,SponsorAuthorization,SponsorLimit } from '@merlin/integr
 import { createFixtureAuthenticator } from '../src/auth.ts';
 import { CoreStore } from '../src/store.ts';
 import { createCoreServer } from '../src/server.ts';
-import type { SponsorHostConfig } from '../src/sponsor-host.ts';
+import type { SponsorHostConfig,SponsorHostProject } from '../src/sponsor-host.ts';
+import { VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS,VOICE_CAPTURE_MAX_JSON_BYTES,voiceCaptureJsonLimit } from '../src/voice-ingress.ts';
 import { sponsorTenant } from '../src/sponsor-state.ts';
 import type { Authenticator,Surface } from '../src/types.ts';
 
@@ -30,14 +32,14 @@ function wav(ms=500):Buffer {
   b.writeUInt16LE(1,22);b.writeUInt32LE(16000,24);b.writeUInt32LE(32000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);
   b.write('data',36);b.writeUInt32LE(dataBytes,40);return b;
 }
-async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Record<'box'|'pinecone'|'deepgram',Partial<SponsorLimit>>>;now?:()=>number}={}){
+async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Record<'box'|'pinecone'|'deepgram',Partial<SponsorLimit>>>;now?:()=>number;recordingMs?:number;caps?:SponsorHostProject['caps']}={}){
   const tmp=await mkdtemp(join(tmpdir(),'merlin-sponsor-core-')),db=join(tmp,'db.sqlite');
   const first=new CoreStore(db),project=first.createProject('Synthetic studio',owner),foreign=first.createProject('Other synthetic tenant',other);
   first.setMember(project.id,owner,viewer,'viewer');first.setMember(project.id,owner,collab,'collaborator');
   const scope={projectId:project.id,tenantId:sponsorTenant(null,owner)};
   const prefix='/api/projects/'+project.id,sponsor=prefix+'/sponsors';
   const artifact=Buffer.from('PRIVATE_SYNTHETIC_ARTIFACT_CONTENT');
-  const recording=wav(),speech=wav(100);
+  const recording=wav(opts.recordingMs??500),speech=wav(100);
   const wire:{provider:string;path:string;method:string}[]=[];
   const policyCalls:SponsorAuthorization[]=[];
   const index=new Map<string,Record<string,unknown>>();let boxFile:{id:string;name:string;folder:string;bytes:Buffer}|null=null;
@@ -75,7 +77,8 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
       if(path.startsWith('/v1/listen?')){
         assert.deepEqual(Buffer.from(init!.body as Uint8Array),recording);assert.equal(new Headers(init!.headers).get('content-type'),'audio/wav');
         await controls.transcribeHook?.();
-        return json({metadata:{request_id:'PRIVATE_VENDOR_ID'},results:{channels:[{alternatives:[{transcript:'PRIVATE_TRANSCRIPT_SENTINEL',words:[{word:'Private',start:.1,end:.2,confidence:.95,speaker:0},{word:'transcript',start:.2,end:.4,confidence:.9,speaker:0}]}]}]}});
+        const long=opts.recordingMs&&opts.recordingMs>1000?opts.recordingMs/1000:0;
+        return json({metadata:{request_id:'PRIVATE_VENDOR_ID'},results:{channels:[{alternatives:[{transcript:'PRIVATE_TRANSCRIPT_SENTINEL',words:[{word:'Private',start:.1,end:.2,confidence:.95,speaker:0},{word:'transcript',start:long?long-.3:.2,end:long?long-.1:.4,confidence:.9,speaker:0}]}]}]}});
       }
       if(path.startsWith('/v1/speak?')){assert.equal(JSON.parse(String(init!.body)).text,'PRIVATE_REPLY_SENTINEL');return new Response(new Uint8Array(speech),{headers:{'content-type':'audio/wav'}});}
     }
@@ -85,7 +88,7 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
     box:{gateway:new GatewayClient('box',base('box'),makeFetch('box')),folderId:'42'},
     pinecone:{gateway:new GatewayClient('pinecone',base('pinecone'),makeFetch('pinecone')),indexName:'merlin-memory'},
     deepgram:{gateway:new GatewayClient('deepgram',base('deepgram'),makeFetch('deepgram'))}},
-    limits:{box:{...limit,...opts.budget?.box},pinecone:{...limit,...opts.budget?.pinecone},deepgram:{...limit,...opts.budget?.deepgram}}}],
+    limits:{box:{...limit,...opts.budget?.box},pinecone:{...limit,...opts.budget?.pinecone},deepgram:{...limit,...opts.budget?.deepgram}},caps:opts.caps}],
     authorize:async(a)=>{policyCalls.push(a);await controls.policyHook?.(a);return a.actorId===owner&&a.stage!==controls.denyStage;},now:opts.now??(()=>Date.parse('2026-12-27T06:00:00Z'))};
   const open=async(store:CoreStore)=>{
     const core=createCoreServer({store,auth:opts.auth??auth,sponsorHost:config});core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
@@ -318,4 +321,147 @@ test('expired consent, wrong recording bytes and unconfigured connectors cannot 
     const req=await fetch('http://127.0.0.1:'+address.port+'/api/projects/'+project.id+'/sponsors/memory/search',{method:'POST',headers:{authorization:'Bearer '+token(owner),'content-type':'application/json'},body:JSON.stringify({requestId:uuid(),query:'unconfigured'})});
     assert.equal(req.status,503);
   }finally{await core.stop();missingStore.close();}
+});
+
+function partialRequestStatus(origin:string,path:string,headers:Record<string,string>):Promise<number>{
+  // Send headers only, deliberately withhold the body. A preallocation or
+  // authorization denial must respond without waiting for the advertised bytes.
+  return new Promise((resolve,reject)=>{
+    let finished=false;
+    const req=httpRequest(origin+path,{method:'POST',headers},res=>{
+      finished=true;const status=res.statusCode??0;res.resume();
+      res.once('end',()=>{resolve(status);req.destroy();});
+    });
+    req.setTimeout(3000,()=>req.destroy(new Error('Server buffered body before admission or size check')));
+    req.on('continue',()=>req.destroy(new Error('Unauthorized or oversized request received 100 Continue')));
+    req.on('error',e=>{if(!finished)reject(e);});req.flushHeaders();
+  });
+}
+function streamedRequestStatus(origin:string,path:string,headers:Record<string,string>,payload:Buffer):Promise<number>{
+  return new Promise((resolve,reject)=>{
+    let finished=false;
+    const req=httpRequest(origin+path,{method:'POST',headers},res=>{
+      finished=true;const status=res.statusCode??0;res.resume();res.once('end',()=>resolve(status));
+    });
+    req.setTimeout(3000,()=>req.destroy(new Error('Streamed upload did not settle')));
+    req.on('error',e=>{if(!finished)reject(e);});
+    // No Content-Length; exercise the incremental stream cap, not just headers.
+    for(let offset=0;offset<payload.length;offset+=65536)req.write(payload.subarray(offset,offset+65536));
+    req.end();
+  });
+}
+
+test('30-second 16k mono PCM WAV crosses actual voice JSON ingress, exact digest and consent, with one provider receipt only',async(t)=>{
+  const h=await setup(t,{recordingMs:30_000,budget:{deepgram:{maxAudioMs:60_000,maxBytes:4_000_000}}});
+  const x=h.current(),p=h.sponsor,encoded=h.recording.toString('base64');
+  assert.equal(h.recording.length,960044);assert(h.recording.length<VOICE_CAPTURE_MAX_BYTES);
+  assert.deepEqual((await x.req(p)).data.voiceCapture,{maxBytes:VOICE_CAPTURE_MAX_BYTES,maxDurationMs:VOICE_CAPTURE_MAX_MS,maxJsonBytes:VOICE_CAPTURE_MAX_JSON_BYTES});
+  const b={utteranceId:'long-owner-take',revision:1,bytesBase64:encoded,selfRecorded:true};
+  const registered=await x.req(p+'/voice/captures/register',b);assert.equal(registered.status,201,JSON.stringify(registered.data));
+  const capture=registered.data.capture;
+  assert.equal(capture.durationMs,VOICE_CAPTURE_MAX_MS);assert.equal(capture.sha256,sha(h.recording));assert.equal(capture.consentStatus,'pending');
+  const body={requestId:uuid(),utteranceId:b.utteranceId,expectedRevision:1,bytesBase64:encoded};
+  assert.equal((await x.req(p+'/voice/captures/transcribe',body)).status,403);
+  assert.equal(h.wire.length,0);
+  const grant=await x.req(p+'/voice/consents/grant',{consentId:capture.consentId,sha256:capture.sha256,confirm:true});assert.equal(grant.status,200);
+  const tr=await x.req(p+'/voice/captures/transcribe',body);assert.equal(tr.status,200,JSON.stringify(tr.data));
+  assert.equal(tr.cache,'no-store');assert.equal(tr.data.transcript.durationMs,30_000);assert.equal(tr.data.transcript.sha256,capture.sha256);
+  assert.deepEqual(tr.data.transcript.words.map((w:any)=>[w.start,w.end]),[[.1,.2],[29.7,29.9]]);
+  assert.equal(tr.data.evidence.result,'synthetic-fixture');assert.equal((await x.req(p)).data.usage.deepgram.audioMs,30_000);
+  assert.equal((await x.req(p+'/voice/captures/transcribe',body)).status,409);
+  assert.equal((await x.req(p+'/voice/captures/transcribe',{...body,requestId:uuid()})).status,409);
+  assert.equal(h.wire.filter(w=>w.path.startsWith('/v1/listen')).length,1);
+  const status=await x.req(p+'/operations/'+body.requestId);
+  assert.equal(status.data.operation.status,'complete');assert.equal(status.data.operation.evidence.refs[0].sha256,capture.sha256);
+  assert.doesNotMatch(JSON.stringify(status.data),/PRIVATE_TRANSCRIPT_SENTINEL|bytesBase64/);
+  assert.equal((await x.req(p+'/operations/'+body.requestId,undefined,viewer)).status,403);
+  assert.doesNotMatch(JSON.stringify((await x.req(h.prefix,undefined,collab)).data),/PRIVATE_TRANSCRIPT_SENTINEL|bytesBase64/);
+  // Generic and Box artifact body caps are unchanged.
+  assert.equal((await x.req(h.prefix+'/events',{type:'user.direction',payload:{text:encoded}})).status,413);
+  assert.equal((await x.req(p+'/artifacts/approve',{surfaceId:'unused',expectedSurfaceRevision:0,filename:'voice.wav',mimeType:'audio/wav',bytesBase64:encoded})).status,413);
+  assert.equal((await x.req(p+'/voice/captures/another-operation',b)).status,413);
+});
+
+test('20-second upload remains consent-bound; revocation during provider work returns no transcript and fences retries',async(t)=>{
+  const h=await setup(t,{recordingMs:20_000,budget:{deepgram:{maxAudioMs:60_000,maxBytes:4_000_000}}});
+  const x=h.current(),p=h.sponsor,bytesBase64=h.recording.toString('base64');
+  const registered=await x.req(p+'/voice/captures/register',{utteranceId:'long-revoked',revision:1,bytesBase64,selfRecorded:true});assert.equal(registered.status,201);
+  const capture=registered.data.capture;assert.equal(capture.durationMs,20_000);
+  await x.req(p+'/voice/consents/grant',{consentId:capture.consentId,sha256:capture.sha256,confirm:true});
+  h.controls.transcribeHook=async()=>{assert.equal((await x.req(p+'/voice/consents/revoke',{consentId:capture.consentId})).status,200);};
+  const body={requestId:uuid(),utteranceId:'long-revoked',expectedRevision:1,bytesBase64};
+  const denied=await x.req(p+'/voice/captures/transcribe',body);assert.equal(denied.status,403);
+  assert.doesNotMatch(JSON.stringify(denied.data),/PRIVATE_TRANSCRIPT_SENTINEL/);
+  assert.equal((await x.req(p+'/operations/'+body.requestId)).data.operation.status,'uncertain');
+  assert.equal((await x.req(p+'/voice/captures/transcribe',{...body,requestId:uuid()})).status,403);
+  assert.equal(h.wire.filter(w=>w.path.startsWith('/v1/listen')).length,1);
+});
+
+test('large voice ingress enforces exact decoded byte and frame duration caps plus canonical PCM format',async(t)=>{
+  const h=await setup(t),x=h.current(),p=h.sponsor;
+  const register=(blob:Buffer|string)=>x.req(p+'/voice/captures/register',{utteranceId:uuid(),revision:1,bytesBase64:typeof blob==='string'?blob:blob.toString('base64'),selfRecorded:true});
+  assert.equal((await register(wav(30_001))).status,413);
+  // This decoded length shares the same encoded allocation ceiling as the
+  // exact max bytes, forcing the post-decode check rather than header check.
+  const oversized=Buffer.alloc(VOICE_CAPTURE_MAX_BYTES+1);
+  assert.equal(oversized.toString('base64').length,Math.ceil(VOICE_CAPTURE_MAX_BYTES/3)*4);
+  assert.equal((await register(oversized)).status,413);
+  const stereo=wav(100);stereo.writeUInt16LE(2,22);
+  const badRiff=wav(100);badRiff.writeUInt32LE(36,4);
+  const badFrames=wav(100);badFrames.writeUInt16LE(4,32);
+  const badRate=wav(100);badRate.writeUInt32LE(8000,24);
+  const badPcm=wav(100);badPcm.writeUInt16LE(3,20);
+  const oddData=wav(100);oddData.writeUInt32LE(oddData.length-45,40);
+  for(const invalid of [stereo,badRiff,badFrames,badRate,badPcm,oddData])assert.equal((await register(invalid)).status,400);
+  const original=wav(100).toString('base64');
+  for(const invalid of ['data:audio/wav;base64,'+original,original+' ',original.slice(0,-1)])assert.equal((await register(invalid)).status,400);
+  assert.equal(h.wire.length,0);
+});
+
+test('voice header and streamed byte ceilings enforce early rejection; cookie-style owner checked before reading body',async(t)=>{
+  // This local fixture auth deliberately exposes browserOrigin so Core uses
+  // the same POST body ordering branch as a cookie-backed external auth.
+  const browserOrigin='https://merlin-staging.example.invalid';
+  const h=await setup(t,{auth:{...auth,browserOrigin}}),x=h.current(),path=h.sponsor+'/voice/captures/register';
+  const headers={'content-type':'application/json',origin:browserOrigin};
+  assert.equal(await partialRequestStatus(x.origin,path,{...headers,authorization:'Bearer '+token(owner),'content-length':String(VOICE_CAPTURE_MAX_JSON_BYTES+1)}),413);
+  assert.equal(await partialRequestStatus(x.origin,path,{...headers,authorization:'Bearer '+token(viewer),'content-length':'1000000'}),403);
+  assert.equal(await partialRequestStatus(x.origin,path,{...headers,authorization:'Bearer '+token(viewer),'content-length':'1000000',expect:'100-continue'}),403);
+  assert.equal(await partialRequestStatus(x.origin,path,{...headers,authorization:'Bearer '+token(owner),'content-length':String(VOICE_CAPTURE_MAX_JSON_BYTES+1),expect:'100-continue'}),413);
+  assert.equal(await partialRequestStatus(x.origin,path,{...headers,'content-length':'1000000'}),401);
+  assert.equal(await streamedRequestStatus(x.origin,path,{...headers,authorization:'Bearer '+token(owner)},Buffer.alloc(VOICE_CAPTURE_MAX_JSON_BYTES+1,0x20)),413);
+  assert.equal(h.wire.length,0);
+  const payload=Buffer.from(JSON.stringify({utteranceId:'expect-admitted',revision:1,bytesBase64:wav(20_000).toString('base64'),selfRecorded:true}));
+  const allowed=await new Promise<number>((resolve,reject)=>{
+    const req=httpRequest(x.origin+path,{method:'POST',headers:{...headers,authorization:'Bearer '+token(owner),'content-length':String(payload.length),expect:'100-continue'}},res=>{
+      const status=res.statusCode??0;res.resume();res.once('end',()=>resolve(status));
+    });
+    req.on('continue',()=>req.end(payload));req.on('error',reject);req.setTimeout(3000,()=>req.destroy(new Error('Admitted Expect upload stalled')));
+    req.flushHeaders();
+  });
+  assert.equal(allowed,201);
+});
+
+test('operator project audio caps can tighten the dedicated header and measured duration limits',async(t)=>{
+  const h=await setup(t,{caps:{audioBytes:48_000,audioMs:1000}}),x=h.current(),p=h.sponsor;
+  const path=p+'/voice/captures/register',headers={'content-type':'application/json',authorization:'Bearer '+token(owner)};
+  assert.deepEqual((await x.req(p)).data.voiceCapture,{maxBytes:48_000,maxDurationMs:1000,maxJsonBytes:voiceCaptureJsonLimit(48_000)});
+  assert.equal(await partialRequestStatus(x.origin,path,{...headers,'content-length':String(voiceCaptureJsonLimit(48_000)+1)}),413);
+  assert.equal((await x.req(path,{utteranceId:'too-long',revision:1,bytesBase64:wav(1200).toString('base64'),selfRecorded:true})).status,413);
+  assert.equal((await x.req(path,{utteranceId:'within-cap',revision:1,bytesBase64:wav(1000).toString('base64'),selfRecorded:true})).status,201);
+  assert.equal(h.wire.length,0);
+});
+
+test('owner revoked between initial large upload authorization and completed body cannot register capture',async(t)=>{
+  let armed=false,count=0;
+  const authDynamic:Authenticator={...auth,async authenticate(headers){
+    const principal=await auth.authenticate(headers);
+    if(principal?.id===owner&&armed&&++count>=2)return {...principal,roleCeiling:'viewer'};
+    return principal;
+  }};
+  const h=await setup(t,{auth:authDynamic,recordingMs:20_000}),x=h.current(),path=h.sponsor+'/voice/captures/register';
+  const body={utteranceId:'role-race',revision:1,bytesBase64:h.recording.toString('base64'),selfRecorded:true};
+  armed=true;assert.equal((await x.req(path,body)).status,403);assert(count>=2);
+  armed=false;const retry=await x.req(path,body);
+  assert.equal(retry.status,201);assert.equal(retry.data.capture.consentStatus,'pending');assert.equal(h.wire.length,0);
 });
