@@ -55,7 +55,11 @@ export class HttpWorkspace implements WorkspaceClient {
   readonly mode = 'api' as const;
   private readonly token: string;
   private readonly request: typeof fetch;
-  constructor(token = '', request: typeof fetch = fetch) { this.token=token; this.request=request; }
+  constructor(token = '', request: typeof fetch = (input,init)=>globalThis.fetch(input,init)) {
+    // A browser's native fetch must retain its Window receiver. Node-backed
+    // test fetch does not expose this WebIDL requirement.
+    this.token=token; this.request=request;
+  }
   private headers(json = true): Headers {
     const headers = new Headers(json ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'text/event-stream' });
     if (this.token) headers.set('Authorization', 'Bearer ' + this.token);

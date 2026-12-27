@@ -26,7 +26,9 @@ means the evidence harness worked, not that the defect is fixed.
 For a standalone browser fixture, run `npm run demo:web` and open
 http://127.0.0.1:4711/?fixture=1. For the authenticated persistent Core and
 message-service simulator, follow [local integration demo](docs/integration-demo.md).
-See [verification](docs/verification.md) for CI and browser test instructions.
+See [verification](docs/verification.md) for CI and browser test instructions,
+including npm run test:browser:core (real Chromium against authenticated
+loopback Core and the shared synthetic message service).
 
 ## Product goal
 
@@ -52,7 +54,7 @@ The first end-to-end scenario must establish: a managed agent starts a real task
 
 ## Safety and cost
 
-No provider keys, tokens, personal recordings or sensitive data in source control. Generated code is sandboxed, not part of the trusted UI. External sends, destructive actions, deployments, account purchases and spending require explicit authorization. WorkOS roles and local authorization enforce project boundaries; provider keys stay in authorized server contexts. Use fixtures until a live integration is explicitly configured, and label fixtures accurately.
+No provider keys, tokens, personal recordings or sensitive data in source control. Generated code is sandboxed, not part of the trusted UI. External sends, destructive actions, deployments, account purchases and spending require explicit authorization. Local authorization enforces project boundaries; WorkOS is a separate, unqualified authentication adapter. Provider keys stay in authorized server contexts. Use fixtures until a live integration is explicitly configured, and label fixtures accurately.
 
 The Hack-mas requirements are an eligible new personal agent running on Fly Sprites with at least one actual connector; see [official rules](https://fly.io/hackmas/). Partner integrations are planned, not asserted live. Full film/website/game tooling is an ambition; the prototype should prove a narrowly chosen actual workflow.
 

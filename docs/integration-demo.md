@@ -15,6 +15,8 @@ npm run build
 npm test
 npm run test:integration
 npm run replay
+# After installing Chromium with Playwright:
+npm run test:browser:core
 ~~~
 
 The first test command runs the original six implementation lanes. The
@@ -107,6 +109,16 @@ different operations; production needs its own qualification.
   provider-independent local tests, not sponsor award evidence.
 - No public deployment, invitation, purchase, or real user account is created.
   The core is single-process and needs production authorization and isolation.
+
+The authenticated Core browser smoke uses the production Vite preview on
+loopback, a new in-memory Core fixture and a disposable bearer. The browser
+really authenticated, rendered the four message cases, persisted the selected
+correction and approval, displayed the 4/5 intentionally failing regression,
+received an independent client's new SSE revision, and recovered approval
+after re-authentication on reload. No bearer appeared in a URL or storage,
+and there were no browser page errors. Run npm run test:browser:core after
+building and installing Playwright Chromium. MERLIN_CORE_BROWSER_PORT can
+override the loopback-only test port (default 4813).
 
 The original browser QA suite was also run against the production build with
 actual headless Chromium 158: desktop and mobile selection, drag/focus, sandbox

@@ -103,3 +103,9 @@ jobs:
             exit 1
           fi
           npm run test:browser --workspace @merlin/web
+
+      - name: Browser QA against authenticated loopback Core
+        timeout-minutes: 5
+        env:
+          MERLIN_SCREENSHOTS: ${{ runner.temp }}/merlin-screenshots
+        run: npm run test:browser:core

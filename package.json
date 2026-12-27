@@ -20,7 +20,8 @@
     "replay": "node --experimental-strip-types scripts/replay-demo.ts",
     "demo:core": "npm run start -w @merlin/server",
     "demo:web": "npm run dev -w @merlin/web -- --port 4711",
-    "demo:seed": "node scripts/seed-demo.mjs"
+    "demo:seed": "node scripts/seed-demo.mjs",
+    "test:browser:core": "npm run test:browser:core --workspace @merlin/web"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

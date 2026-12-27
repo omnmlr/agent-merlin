@@ -5,9 +5,9 @@ They do not establish that a real coding agent, a sponsor API or a public
 deployment is connected. The [Quality gates workflow](../.github/workflows/ci.yml)
 runs on pushes to main, pull requests targeting main, and manual dispatch, using
 a standard GitHub-hosted Ubuntu runner, Node 24.24.0, the committed npm lockfile,
-and no provider credentials. This workflow was added before the integration
-branch's lockfile and root commands landed; merge it with or after those
-changes. Missing dependencies, tests or browser installation fail the job.
+and no provider credentials. Missing dependencies, tests or browser
+installation fail the job. Both the standalone canvas and authenticated
+loopback Core are exercised in actual Chromium.
 
 ## Reproduce locally
 
@@ -38,8 +38,18 @@ On platforms where Playwright's OS dependency installer is not applicable, use
 the [official browser installation instructions](https://playwright.dev/docs/browsers)
 for that platform. The browser script opens the explicitly labelled local
 fixture, asserts actual desktop/mobile interaction and saves screenshots in
-`apps/web/test-results/` by default. CI uses ephemeral runner storage and does
-not upload artifacts. Browser download or assertion failures are not ignored.
+`apps/web/test-results/` by default. The separate authenticated Core browser
+smoke starts and stops its own loopback Core and preview, creates new synthetic
+credentials in memory, and tests the actual shared reducer, visual feedback,
+approval, failing regression, SSE and reconnect:
+
+```sh
+npm run test:browser:core
+```
+
+Both browser scripts support an explicitly installed Chromium executable via
+`CHROMIUM_PATH`. CI uses ephemeral runner storage and does not upload artifacts.
+Browser download or assertion failures are not ignored.
 
 ## Observable backend evidence
 
@@ -67,8 +77,9 @@ exit as success.
 - Local fixture, browser rendering and deterministic model/provider transport
   tests are distinct from actual authenticated model/provider calls. The
   initial canvas lane could not run Chromium locally when its download was
-  refused; the CI browser check is therefore required, not marked successful
-  in advance.
+  refused. The integration candidate subsequently ran actual headless Chromium
+  locally against both standalone and authenticated Core fixtures. Its two
+  browser QA suites passed, but the CI browser gate must still run independently.
 - A live repair requires actual managed-agent file changes, an independent
   regression run and unchanged approved expectations, with real endpoint and
   permission checks. A live sponsor demonstration requires genuine scoped
