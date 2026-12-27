@@ -57,19 +57,32 @@ export class ProviderConversation {
       if(v.type==='SettingsApplied'){if(!this.#welcomed||this.#phase!=='connecting')throw Error();this.#status('listening');return;}
       if(this.#phase==='connecting')throw Error();
       if(v.type==='Warning'||v.type==='LatencyReport')return;
-      if(v.type==='AgentThinking'){if(this.#phase!=='thinking')throw Error();return;}
+      if(v.type==='AgentThinking'){
+        // The documented speculative window may precede confirmed user
+        // ConversationText. Observe only the event on an active pending turn:
+        // stay listening, publish no reasoning/status, renew no idle deadline.
+        if(this.#phase!=='thinking'&&!(this.#phase==='listening'&&this.#turn>0&&this.#user===undefined))throw Error();
+        return;
+      }
       if(v.type==='UserStartedSpeaking'){
         if(['thinking','speaking','draining'].includes(this.#phase)){
           // Untagged provider PCM cannot be attributed across an interruption.
           this.#clear();this.#phase='interrupted';this.#push({kind:'interrupt',requireFreshSource:true});return;
         }
         if(this.#phase!=='listening')throw Error();
+        // A resumed speculative turn has no confirmed text or audio to
+        // release. It remains pending, as does an ordinary duplicate start.
         if(this.#turn&&!this.#user)return;
         if(this.#turn>=8){this.#end('closed');return;}
         this.#turn++;this.#user=undefined;this.#assistant=undefined;this.#replyBytes=0;this.#status('listening');return;
       }
       if(v.type==='ConversationText'){
-        if(!this.#turn||!text(v.content))throw Error();
+        // The fixed English, non-Think-Live protocol supports only standard
+        // ConversationText. Reject unrecognized fields or a nondefault
+        // conversational behavior instead of interpreting a partial as final.
+        if(!this.#turn||!text(v.content)||
+           Object.keys(v).some(k=>!['type','role','content','conversational_behavior'].includes(k))||
+           (v.conversational_behavior!==undefined&&v.conversational_behavior!=='default'))throw Error();
         if(v.role==='user'){
           if(this.#user!==undefined){if(this.#user===v.content)return;throw Error();}
           if(this.#phase!=='listening')throw Error();
