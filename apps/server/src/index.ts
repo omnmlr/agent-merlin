@@ -24,6 +24,7 @@ export type { SponsorHostConfig, SponsorHostProject } from './sponsor-host.ts';
 export type { WorkspacePreviewHostConfig } from './preview-host.ts';
 export type { IntentEvidenceHostConfig,IntentEvidenceProjectConfig,RegisteredSemanticTarget } from './intent-evidence-host.ts';
 export type { IntentEvidenceSource,IntentCapture,IntentCorrectionReceipt,IntentVerification } from './intent-evidence-contract.ts';
+export type { FixtureDecisionBinding,FixtureOperationBindingRecord,FixtureOperationKind,OperationLookupIdentity,HistoricalOperationReceipt } from './fixture-operation-receipt.ts';
 export type { ManagedPreviewReceipt,ManagedPreviewLineage } from './preview-contract.ts';
 export { VOICE_CAPTURE_MAX_BYTES, VOICE_CAPTURE_MAX_MS, VOICE_CAPTURE_MAX_JSON_BYTES } from './voice-ingress.ts';
 export type { ApprovalContext, VerifiedApprovalContext } from './managed-lineage.ts';

@@ -2,6 +2,8 @@ import { createHash,randomUUID } from 'node:crypto';
 import { parseEvent as sharedEvent, parseSelection as sharedSelection, parseRequirement as sharedRequirement, validateActionRequest as sharedAction, validateUncompiledFeedbackEvidence, nextRevision } from '@merlin/protocol';
 import { DatabaseSync } from 'node:sqlite';
 import { fail } from './errors.ts';
+import { counterFixtureActions } from './fixtures.ts';
+import { messageFixtureActions } from './message-fixture.ts';
 import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, protocolBoundary, revision, str, surface as parseSurface } from './validation.ts';
 import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOperationResponse, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
 import type { AgentEvent } from '@agent-merlin/agent-adapters';
@@ -15,6 +17,8 @@ import { providerInstruction, verifyCanonicalSelection } from './managed-lineage
 import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
 import type { ApprovalPreview } from '@agent-merlin/agent-adapters';
 import type { Selection } from './types.ts';
+import { MANAGED_PRE_EFFECT_REJECTIONS,parseFixtureDecisionBinding } from './fixture-operation-receipt.ts';
+import type { FixtureDecisionBinding,FixtureManagedAdmission,FixtureOperationBindingRecord,FixtureOperationKind,HistoricalOperationReceipt,OperationLookupIdentity } from './fixture-operation-receipt.ts';
 import type { Candidate,CompileInput,CompileResult,VerificationResult } from '@merlin/intent';
 import { INTENT_CAPTURE_LIMIT,INTENT_VERIFICATION_LIMIT } from './intent-evidence-contract.ts';
 import type { CompileTrustedIntent,IntentApprovalReceipt,IntentApprovedPlan,IntentCapture,IntentCorrectionReceipt,IntentEvidenceSource,IntentReviewAdmission,IntentVerification,PendingIntentCapture } from './intent-evidence-contract.ts';
@@ -54,7 +58,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>7){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>8){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -183,7 +187,12 @@ export class CoreStore {
           PRIMARY KEY(project_id,verification_id), UNIQUE(project_id,request_id),
           FOREIGN KEY(project_id,verification_id) REFERENCES intent_verifications(project_id,id) ON DELETE CASCADE
         );
-        PRAGMA user_version = 7; COMMIT;
+        CREATE TABLE IF NOT EXISTS fixture_operation_bindings (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('managed','action')),
+          request_id TEXT NOT NULL, actor_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL, binding_sha256 TEXT NOT NULL, receipt_sha256 TEXT, data TEXT NOT NULL,
+          PRIMARY KEY(project_id,kind,request_id)
+        );
+        PRAGMA user_version = 8; COMMIT;
       `);
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
     this.sponsorState=new SponsorState(this.db,this);
@@ -376,17 +385,131 @@ export class CoreStore {
       return {surface:s,event};
     });
   }
-  executeAction(projectId:string,subjectId:string,raw:unknown,registry:ReadonlyMap<string,RegisteredAction>):ActionReceipt {
-    const r=actionRequest(raw,projectId);
-    const hash=fingerprint(jsonObject(r));
+  private builtinFixtureAction(actionId:string):RegisteredAction|undefined {return counterFixtureActions.get(actionId)??messageFixtureActions.get(actionId);}
+  private assertFixtureProjectRevision(projectId:string,ownerId:string,binding:FixtureDecisionBinding):void {
+    this.requireRole(projectId,ownerId,['owner']);
+    if(this.projectScope(projectId)!==null)fail(403,'fixture_binding_scope','Decision binding is restricted to the local synthetic fixture');
+    const actual=this.getProject(projectId).revision;
+    if(actual!==binding.expectedProjectRevision)fail(409,'stale_revision','Project changed since the exact fixture decision',{actualProjectRevision:actual});
+  }
+  private insertFixtureBinding(record:FixtureOperationBindingRecord,receipt?:ActionReceipt):void {
+    const data=jsonObject(record);
+    this.db.prepare('INSERT INTO fixture_operation_bindings(project_id,kind,request_id,actor_id,request_fingerprint,binding_sha256,receipt_sha256,data) VALUES(?,?,?,?,?,?,?,?)')
+      .run(record.projectId,record.kind,record.requestId,record.actorId,record.requestFingerprint,fingerprint(data),receipt?fingerprint(jsonObject(receipt)):null,JSON.stringify(data));
+  }
+  private fixtureBindingRecord(projectId:string,kind:FixtureOperationKind,requestId:string):FixtureOperationBindingRecord|null {
+    const row=this.db.prepare('SELECT * FROM fixture_operation_bindings WHERE project_id=? AND kind=? AND request_id=?').get(projectId,kind,requestId) as Row|undefined;
+    if(!row)return null;
+    const data=decoded<FixtureOperationBindingRecord>(row);
+    if(data.projectId!==projectId||data.kind!==kind||data.requestId!==requestId||data.actorId!==row.actor_id||data.requestFingerprint!==row.request_fingerprint||
+      fingerprint(jsonObject(data))!==row.binding_sha256)fail(500,'fixture_receipt_corrupt','Stored fixture binding is inconsistent');
+    parseFixtureDecisionBinding(data.fixtureBinding);
+    return data;
+  }
+  private assertFixtureReplayBinding(projectId:string,actorId:string,kind:FixtureOperationKind,requestId:string,hash:string,expected:FixtureDecisionBinding):void {
+    const stored=this.fixtureBindingRecord(projectId,kind,requestId);
+    if(!stored||stored.actorId!==actorId||stored.requestFingerprint!==hash||fingerprint(jsonObject(stored.fixtureBinding))!==fingerprint(jsonObject(expected)))
+      fail(409,'idempotency_conflict','Receipt does not match original fixture decision');
+  }
+  private exactFixtureReceipt(projectId:string,kind:FixtureOperationKind,requestId:string,receipt:unknown):boolean {
+    const row=this.db.prepare('SELECT receipt_sha256 FROM fixture_operation_bindings WHERE project_id=? AND kind=? AND request_id=?').get(projectId,kind,requestId) as Row|undefined;
+    return !!row&&row.receipt_sha256===fingerprint(jsonObject(receipt));
+  }
+  private sameLookupBinding(binding:FixtureOperationBindingRecord|null,actorId:string,identity:OperationLookupIdentity):boolean {
+    if(!binding)return identity.jobId===undefined&&identity.decisionFingerprint===undefined;
+    return binding.actorId===actorId&&binding.requestFingerprint===identity.requestFingerprint&&binding.fixtureBinding.jobId===identity.jobId&&binding.fixtureBinding.decisionFingerprint===identity.decisionFingerprint;
+  }
+  /** Observations only. Exact current owner and matching subject, operation
+   * domain, wire fingerprint and (when present) decision identity are required.
+   * An absent, incomplete, uncertain, mismatched or corrupt receipt is unknown.
+   * This never creates an admission, attaches a process or retries a mutation. */
+  historicalFixtureOperation(projectId:string,ownerId:string,requestId:string,identity:OperationLookupIdentity):HistoricalOperationReceipt {
+    this.requireRole(projectId,ownerId,['owner']);
+    if(this.projectScope(projectId)!==null)fail(403,'fixture_binding_scope','Historical lookup is restricted to local synthetic fixtures');
+    const unknown:HistoricalOperationReceipt={status:'unknown',kind:identity.kind,requestId};
+    try{
+      if(identity.kind==='action'){
+        const row=this.db.prepare('SELECT * FROM action_receipts WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
+        if(!row||row.subject_id!==ownerId||row.fingerprint!==identity.requestFingerprint)return unknown;
+        const binding=this.fixtureBindingRecord(projectId,'action',requestId);
+        if(!this.sameLookupBinding(binding,ownerId,identity))return unknown;
+        const receipt=decoded<ActionReceipt>(row,'receipt'),event=this.getEvent(projectId,receipt.event.id),s=parseSurface(receipt.surface,projectId);
+        if(binding&&!this.exactFixtureReceipt(projectId,'action',requestId,receipt))return unknown;
+        if(receipt.id!==requestId||receipt.replayed!==false||!event||event.source!=='system'||!['surface.updated','action.completed'].includes(event.type)||event.payload.requestId!==requestId||
+          typeof event.payload.actionId!=='string'||!this.builtinFixtureAction(event.payload.actionId)||s.kind!=='simulator'||s.state.fixture!==true||
+          fingerprint(jsonObject(receipt.event))!==fingerprint(jsonObject(event))||fingerprint(jsonObject(event.payload.surface))!==fingerprint(jsonObject(s))||fingerprint(jsonObject(event.payload.result))!==fingerprint(jsonObject(receipt.result)))return unknown;
+        if(binding&&(binding.operation!=='action'||binding.surfaceId!==s.id||binding.actionId!==event.payload.actionId||binding.fixtureBinding.expectedThreadId!==null||
+          binding.expectedSurfaceRevision===undefined||s.revision!==binding.expectedSurfaceRevision+(event.type==='surface.updated'?1:0)))return unknown;
+        return {status:'complete',kind:'action',requestId,projectId,actorId:ownerId,historical:true,outcome:'applied',requestFingerprint:identity.requestFingerprint,binding,receipt};
+      }
+      const row=this.db.prepare('SELECT * FROM managed_operations WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
+      if(!row||row.subject_id!==ownerId||row.fingerprint!==identity.requestFingerprint||row.status!=='complete'||row.response===null)return unknown;
+      const binding=this.fixtureBindingRecord(projectId,'managed',requestId);
+      if(!this.sameLookupBinding(binding,ownerId,identity))return unknown;
+      const operation=String(row.operation),sessionId=row.session_id===null?null:String(row.session_id);
+      // Deliberately only the ordinary fixture worker controls used by the
+      // engine; private approval previews and other controls are not exposed.
+      if(!['open','resume','submit','steer','queue','interrupt'].includes(operation)||binding&&(binding.operation!==operation||binding.sessionId!==sessionId))return unknown;
+      const receipt=decoded<ManagedOperationResponse>(row,'response'),body=jsonObject(receipt.body);
+      if(binding&&!this.exactFixtureReceipt(projectId,'managed',requestId,receipt))return unknown;
+      if(body.replayed!==false||!Number.isSafeInteger(receipt.httpStatus))return unknown;
+      const result=(outcome:'accepted'|'rejected'):HistoricalOperationReceipt=>({status:'complete',kind:'managed',requestId,projectId,actorId:ownerId,historical:true,outcome,operation,sessionId,requestFingerprint:identity.requestFingerprint,binding,receipt});
+      if(receipt.httpStatus>=400){
+        const error=asObject(body.error,'historical managed error');
+        return typeof error.code==='string'&&MANAGED_PRE_EFFECT_REJECTIONS.includes(error.code)?result('rejected'):unknown;
+      }
+      if(receipt.httpStatus!==200&&receipt.httpStatus!==201)return unknown;
+      const agent=asObject(body.agent,'historical agent receipt'),{connection,...rawSnapshot}=agent,snapshot=validateManagedSnapshot(rawSnapshot);
+      if(!['attached','lost','detached'].includes(String(connection))||snapshot.mode!=='fixture'||snapshot.projectId!==projectId||sessionId!==null&&snapshot.sessionId!==sessionId)return unknown;
+      const actual=this.getManagedAgent(projectId,snapshot.sessionId);
+      if(actual.ownerId!==ownerId||actual.snapshot.mode!=='fixture'||actual.snapshot.threadId!==snapshot.threadId||actual.snapshot.workerId!==snapshot.workerId)return unknown;
+      if(binding&&(binding.workerId!==snapshot.workerId||binding.threadId!==null&&binding.threadId!==snapshot.threadId))return unknown;
+      if(operation==='open'||operation==='resume')return body.status==='available'&&body.mode==='fixture'?result('accepted'):unknown;
+      if(body.operation!==operation)return unknown;
+      if(operation==='interrupt'){
+        // Request acknowledgement, never confirmation of interrupted terminal
+        // state. Exact expected turn remains frozen in the bound admission.
+        if(body.result!=='requested')return unknown;
+        if(binding&&(!binding.expectedTurnId||![snapshot.activeTurnId,snapshot.lastTurnId].includes(binding.expectedTurnId)))return unknown;
+        return result('accepted');
+      }
+      const admitted=asObject(body.result,'historical submission receipt'),submissionId=id(admitted.submissionId,'submissionId');
+      const rowInstruction=this.db.prepare('SELECT * FROM managed_instruction_events WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+      const type=operation==='submit'?'agent.turn.accepted':operation==='steer'?'agent.submission.steered':'agent.submission.queued';
+      const expected=operation==='submit'?'started':operation==='steer'?'steered':'queued';
+      const turnId=admitted.turnId;
+      if(!rowInstruction||rowInstruction.actor_id!==ownerId||rowInstruction.session_id!==snapshot.sessionId||rowInstruction.thread_id!==snapshot.threadId||rowInstruction.operation!==operation||
+        rowInstruction.submission_id!==submissionId||rowInstruction.receipt_turn_id!==turnId||admitted.disposition!==expected||
+        (operation==='queue'?turnId!==null:typeof turnId!=='string')||operation==='steer'&&turnId!==rowInstruction.expected_turn_id||binding&&binding.expectedTurnId!==rowInstruction.expected_turn_id)return unknown;
+      const events=this.canonicalManagedEvents(projectId,snapshot.sessionId,snapshot.threadId,type,'submissionId',submissionId);
+      if(events.length!==1||events[0]!.id!==rowInstruction.admission_event_id||events[0]!.source!=='system'||events[0]!.seq<=Number(rowInstruction.start_seq)||
+        (turnId===null?events[0]!.payload.turnId!==undefined:events[0]!.payload.turnId!==turnId))return unknown;
+      return result('accepted');
+    }catch{return unknown;}
+  }
+
+  executeAction(projectId:string,subjectId:string,raw:unknown,registry:ReadonlyMap<string,RegisteredAction>,allowFixtureBinding=false):ActionReceipt {
+    const input=asObject(raw),hasBinding=Object.hasOwn(input,'fixtureBinding');
+    if(hasBinding&&!allowFixtureBinding)fail(403,'fixture_binding_disabled','Bound actions require explicitly authenticated local fixture mode');
+    const fixtureBinding=hasBinding?parseFixtureDecisionBinding(input.fixtureBinding):undefined;
+    const {fixtureBinding:_,...action}=input;
+    const r=actionRequest(action,projectId);
+    const hash=fingerprint(jsonObject(fixtureBinding?{...r,fixtureBinding}:r));
     return this.write(events=>{
-      this.requireRole(projectId,subjectId,['owner','collaborator']);
+      this.requireRole(projectId,subjectId,fixtureBinding?['owner']:['owner','collaborator']);
       const oldReceipt=this.db.prepare('SELECT subject_id,fingerprint,receipt FROM action_receipts WHERE project_id=? AND id=?').get(projectId,r.id) as StoredAction|undefined;
       if(oldReceipt) {
         if(oldReceipt.subject_id!==subjectId||oldReceipt.fingerprint!==hash) fail(409,'idempotency_conflict','Action ID was previously used with different content');
-        return {...JSON.parse(oldReceipt.receipt) as ActionReceipt,replayed:true};
+        const receipt=JSON.parse(oldReceipt.receipt) as ActionReceipt;
+        if(fixtureBinding){this.assertFixtureReplayBinding(projectId,subjectId,'action',r.id,hash,fixtureBinding);if(!this.exactFixtureReceipt(projectId,'action',r.id,receipt))fail(409,'operation_uncertain','Historical fixture receipt cannot be verified');}
+        return {...receipt,replayed:true};
+      }
+      if(fixtureBinding){
+        if(fixtureBinding.expectedThreadId!==null||!this.builtinFixtureAction(r.actionId)||registry.get(r.actionId)!==this.builtinFixtureAction(r.actionId))fail(403,'fixture_binding_scope','Bound action must be a registered local fixture action');
+        this.assertFixtureProjectRevision(projectId,subjectId,fixtureBinding);
       }
       let s=this.getSurface(projectId,r.surfaceId);
+      if(fixtureBinding&&(s.kind!=='simulator'||s.state.fixture!==true))fail(403,'fixture_binding_scope','Bound action requires actual registered fixture surface');
       if(s.revision!==r.expectedRevision) fail(409,'stale_revision','Surface changed since the supplied revision',{actualRevision:s.revision});
       const desc=s.actions.find(a=>a.id===r.actionId);
       const handler=registry.get(r.actionId);
@@ -403,6 +526,7 @@ export class CoreStore {
       const event=this.append(projectId,'system',desc.mutates?'surface.updated':'action.completed',{surface:jsonObject(s),actionId:r.actionId,requestId:r.id,result},events);
       const receipt:ActionReceipt={id:r.id,surface:s,result,event,replayed:false};
       this.db.prepare('INSERT INTO action_receipts(project_id,id,subject_id,fingerprint,receipt) VALUES(?,?,?,?,?)').run(projectId,r.id,subjectId,hash,JSON.stringify(receipt));
+      if(fixtureBinding)this.insertFixtureBinding({projectId,actorId:subjectId,kind:'action',operation:'action',requestId:r.id,requestFingerprint:hash,fixtureBinding,surfaceId:r.surfaceId,actionId:r.actionId,expectedSurfaceRevision:r.expectedRevision},receipt);
       return receipt;
     });
   }
@@ -562,16 +686,36 @@ export class CoreStore {
     });
   }
   /** Durable admission fence: pending/uncertain requests are never automatically replayed. */
-  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest):ManagedOperationResponse|null {
+  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest,fixture?:FixtureManagedAdmission):ManagedOperationResponse|null {
     return this.write(()=>{
       this.requireRole(projectId,subjectId,['owner']);
       const old=this.db.prepare('SELECT * FROM managed_operations WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
       if(old){
         if(old.subject_id!==subjectId||old.operation!==operation||old.session_id!==sid||old.fingerprint!==requestFingerprint)fail(409,'idempotency_conflict','Managed operation ID was previously used with different content');
+        if(fixture)this.assertFixtureReplayBinding(projectId,subjectId,'managed',requestId,requestFingerprint,fixture.fixtureBinding);
         if(old.status!=='complete')fail(409,'operation_uncertain','Previous operation may have reached the worker; inspect or reattach before issuing a new request');
-        return decoded<ManagedOperationResponse>(old,'response');
+        const receipt=decoded<ManagedOperationResponse>(old,'response');
+        if(fixture&&!this.exactFixtureReceipt(projectId,'managed',requestId,receipt))fail(409,'operation_uncertain','Historical fixture receipt cannot be verified');
+        return receipt;
+      }
+      let binding:FixtureOperationBindingRecord|undefined;
+      if(fixture){
+        this.assertFixtureProjectRevision(projectId,subjectId,fixture.fixtureBinding);
+        if(!['open','resume','submit','steer','queue','interrupt'].includes(operation))fail(403,'fixture_binding_scope','This managed action is not an admitted fixture decision');
+        const expectThread=fixture.fixtureBinding.expectedThreadId,expectedTurnId=fixture.expectedTurnId??null;
+        if(operation==='open'){
+          if(sid!==null||expectThread!==null||expectedTurnId!==null)fail(409,'stale_revision','Expected unopened fixture worker');
+        }else{
+          if(!sid)fail(409,'stale_revision','Expected exact existing fixture session');
+          const a=this.getManagedAgent(projectId,sid);
+          if(a.ownerId!==subjectId||a.snapshot.mode!=='fixture'||a.snapshot.workerId!==fixture.workerId||expectThread!==a.snapshot.threadId)fail(409,'stale_revision','Expected exact fixture session and thread');
+          if(['steer','queue','interrupt'].includes(operation)&&(expectedTurnId===null||a.snapshot.activeTurnId!==expectedTurnId))fail(409,'turn_mismatch','The selected fixture turn is no longer active');
+          if(operation==='submit'&&(a.snapshot.activeTurnId!==null||a.snapshot.queue.length!==0))fail(409,'stale_revision','Expected idle fixture session');
+        }
+        binding={projectId,actorId:subjectId,kind:'managed',operation,requestId,requestFingerprint,fixtureBinding:fixture.fixtureBinding,workerId:fixture.workerId,sessionId:sid,threadId:expectThread,expectedTurnId};
       }
       this.db.prepare('INSERT INTO managed_operations(project_id,id,subject_id,operation,session_id,fingerprint,status) VALUES(?,?,?,?,?,?,?)').run(projectId,requestId,subjectId,operation,sid,requestFingerprint,'pending');
+      if(binding)this.insertFixtureBinding(binding);
       if(instruction){
         if(!sid||!['submit','steer','queue'].includes(operation))fail(400,'invalid_instruction','Instruction is not a prompt operation');
         const agent=this.getManagedAgent(projectId,sid);
@@ -626,6 +770,10 @@ export class CoreStore {
       }
       const r=this.db.prepare("UPDATE managed_operations SET status='complete',response=? WHERE project_id=? AND id=? AND status='pending'").run(JSON.stringify(response),projectId,requestId);
       if(Number(r.changes)!==1)fail(409,'operation_uncertain','Operation receipt is no longer pending');
+      if(this.db.prepare("SELECT 1 FROM fixture_operation_bindings WHERE project_id=? AND kind='managed' AND request_id=?").get(projectId,requestId)){
+        const bound=this.db.prepare("UPDATE fixture_operation_bindings SET receipt_sha256=? WHERE project_id=? AND kind='managed' AND request_id=? AND receipt_sha256 IS NULL").run(fingerprint(jsonObject(response)),projectId,requestId);
+        if(Number(bound.changes)!==1)fail(409,'operation_uncertain','Fixture receipt digest was already recorded');
+      }
     });
   }
   /** Trusted publication evidence: the exact current, completed fixture turn,
