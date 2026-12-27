@@ -13,6 +13,8 @@ import { readExpectedFixturePreview } from './managed-preview-source.ts';
 import type { ManagedPreviewLineage } from './preview-contract.ts';
 import type { Authenticator, JsonObject, ManagedAgentRecord, ManagedAgentSnapshot, ManagedAgentState, ManagedOperationResponse, Principal } from './types.ts';
 import { asObject, fingerprint, id, jsonObject, onlyKeys, str } from './validation.ts';
+import { MANAGED_PRE_EFFECT_REJECTIONS,parseFixtureDecisionBinding } from './fixture-operation-receipt.ts';
+import type { FixtureDecisionBinding,FixtureManagedAdmission } from './fixture-operation-receipt.ts';
 
 interface WorkerScope { projectId:string; workerId:string; workspaceRoot:string; requestTimeoutMs?:number; approvalTimeoutMs?:number }
 export interface FixtureManagedWorker extends WorkerScope {
@@ -42,7 +44,7 @@ interface ApprovalGrant extends ApprovalCommand {
   projectId:string;sessionId:string;threadId:string;turnId:string;itemId:string;requestId:string;
   coreDigest:string;reauthorize?:Reauthorize;actor:Principal;denied?:'approval_authorization_revoked'|'approval_context_changed'
 }
-interface OperationContext {requestId:string;operation:ManagedOperation;body:JsonObject;fingerprint:string}
+interface OperationContext {requestId:string;operation:ManagedOperation;body:JsonObject;fingerprint:string;fixtureBinding?:FixtureDecisionBinding}
 function sha(value:string):string{return createHash('sha256').update(value).digest('hex');}
 function within(root:string,target:string):boolean{
   const rel=relative(root,target);
@@ -176,18 +178,22 @@ export class ManagedAgentManager {
     await this.freshOwner(projectId,who,reauthorize);
   }
   private operation(operation:ManagedOperation,body:unknown,allowed:readonly string[]):OperationContext{
-    const o=asObject(body);onlyKeys(o,['requestId',...allowed]);
-    const requestId=id(o.requestId,'requestId');
-    const normalized=jsonObject(o);
-    return {requestId,operation,body:normalized,fingerprint:fingerprint(normalized)};
+    const o=asObject(body);onlyKeys(o,['requestId',...allowed,'fixtureBinding']);
+    const requestId=id(o.requestId,'requestId'),hasBinding=Object.hasOwn(o,'fixtureBinding');
+    if(hasBinding&&(this.config.mode!=='fixture'||!['open','resume','submit','steer','queue','interrupt'].includes(operation)))fail(403,'fixture_binding_disabled','Decision binding is restricted to the supported synthetic fixture controls');
+    const fixtureBinding=hasBinding?parseFixtureDecisionBinding(o.fixtureBinding):undefined;
+    const normalized=jsonObject(fixtureBinding?{...o,fixtureBinding}:o);
+    return {requestId,operation,body:normalized,fingerprint:fingerprint(normalized),fixtureBinding};
   }
   private replayResponse(response:ManagedOperationResponse):ManagedOperationResponse{
     return {...response,body:{...response.body,replayed:true}};
   }
   /** This wraps only operations with already validated scope/authorization.
    * Pending/ambiguous receipts survive a Core restart and cannot submit twice. */
-  private async guarded(projectId:string,who:Principal,sid:string|null,ctx:OperationContext,fn:(prepared:PreparedInstruction|null)=>Promise<ManagedOperationResponse>,instruction?:InstructionRequest):Promise<ManagedOperationResponse>{
-    const earlier=this.core.beginManagedOperation(projectId,who.id,ctx.requestId,ctx.operation,sid,ctx.fingerprint,instruction);
+  private async guarded(projectId:string,who:Principal,sid:string|null,ctx:OperationContext,fn:(prepared:PreparedInstruction|null)=>Promise<ManagedOperationResponse>,instruction?:InstructionRequest,fixtureScope?:{workerId:string;expectedTurnId?:string}):Promise<ManagedOperationResponse>{
+    let fixture:FixtureManagedAdmission|undefined;
+    if(ctx.fixtureBinding){if(!fixtureScope)fail(403,'fixture_binding_scope','Exact managed fixture scope required');fixture={fixtureBinding:ctx.fixtureBinding,...fixtureScope};}
+    const earlier=this.core.beginManagedOperation(projectId,who.id,ctx.requestId,ctx.operation,sid,ctx.fingerprint,instruction,fixture);
     if(earlier)return this.replayResponse(earlier);
     try{
       const result=await fn(instruction?this.core.preparedManagedInstruction(projectId,ctx.requestId):null);
@@ -199,8 +205,7 @@ export class ManagedAgentManager {
       // Known preconditions fail before a provider side effect; the typed
       // turn guard is enforced inside the adapter serializer. Preserve their
       // exact rejection receipt without pretending uncertain outcomes failed.
-      const rejectedBeforeRpc=new Set(['turn_mismatch','managed_workspace_claimed','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_state_not_private','managed_state_not_isolated','managed_workspace_not_isolated','managed_writer_locked','managed_approval_not_found','approval_digest_mismatch','approval_not_supported','approval_context_unavailable','approval_context_changed','approval_authorization_revoked']);
-      if(known&&rejectedBeforeRpc.has(known.code)){
+      if(known&&MANAGED_PRE_EFFECT_REJECTIONS.includes(known.code)){
         const result={httpStatus:known.status,body:jsonObject({error:{code:known.code,message:known.message},replayed:false})};
         this.core.completeManagedOperation(projectId,ctx.requestId,result);return result;
       }
@@ -323,7 +328,7 @@ export class ManagedAgentManager {
         const binding=await this.binding(projectId,workerId);
         if(this.core.findManagedWorkspace(binding.workspaceHash))fail(409,'managed_workspace_claimed','This workspace has an owned managed session. Reattach that session instead.');
         return this.openConnection(projectId,who,binding);
-      });
+      },undefined,{workerId});
     });
   }
   resume(projectId:string,who:Principal,sid:string,raw:unknown,reauthorize?:Reauthorize):Promise<ManagedOperationResponse>{
@@ -340,7 +345,7 @@ export class ManagedAgentManager {
         if(attached&&!attached.lost&&!attached.faulted)return {httpStatus:200,body:{status:'available',mode:original.snapshot.mode,agent:jsonObject(this.state(this.core.getManagedAgent(projectId,sid)))}};
         if(attached){await attached.adapter.close();this.connections.delete(sid);}
         return this.openConnection(projectId,who,binding,original);
-      });
+      },undefined,{workerId:original.snapshot.workerId});
     });
   }
   control(projectId:string,who:Principal,sid:string,operation:Exclude<ManagedOperation,'open'|'resume'|'approval'>,raw:unknown,reauthorize?:Reauthorize):Promise<ManagedOperationResponse>{
@@ -350,7 +355,7 @@ export class ManagedAgentManager {
     const prompt=operation==='submit'||operation==='steer'||operation==='queue'?exactPrompt(ctx.body.prompt):undefined;
     const turn=operation==='steer'||operation==='queue'||operation==='interrupt'?exactTurn(ctx.body.expectedTurnId):undefined;
     const submissionId=operation==='cancel-queued'?id(ctx.body.submissionId,'submissionId'):undefined;
-    if(prompt!==undefined&&this.config.mode==='live'&&!Object.hasOwn(ctx.body,'selection'))fail(400,'selection_required','Send the exact selected object or explicit null');
+    if(prompt!==undefined&&(this.config.mode==='live'||ctx.fixtureBinding)&&!Object.hasOwn(ctx.body,'selection'))fail(400,'selection_required','Send the exact selected object or explicit null');
     const instruction=prompt===undefined?undefined:{originalInstruction:prompt,selection:ctx.body.selection??null,expectedTurnId:turn??null};
     return this.execute(async()=>{
       const original=this.core.getManagedAgent(projectId,sid);
@@ -380,7 +385,7 @@ export class ManagedAgentManager {
         if(connection.faulted)fail(503,'managed_event_persistence_failed','Managed worker event persistence failed; reconnect before sending more work');
         const snapshot=this.core.getManagedAgent(projectId,sid);
         return {httpStatus:200,body:jsonObject({operation,result,agent:this.state(snapshot)})};
-      },instruction);
+      },instruction,{workerId:original.snapshot.workerId,expectedTurnId:turn});
     });
   }
   /** Keep capture and canonical publication in the same manager serializer

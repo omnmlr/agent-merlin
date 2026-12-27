@@ -37,7 +37,8 @@
     "test:voice:intelligence": "npm run test:voice --workspace @merlin/intelligence",
     "test:browser:intent-evidence": "npm run test:browser:intent-evidence --workspace @merlin/server",
     "test:browser:subpath": "npm run test:browser:subpath --workspace @merlin/web",
-    "test:browser:stream": "npm run test:browser:stream --workspace @merlin/voice-runtime"
+    "test:browser:stream": "npm run test:browser:stream --workspace @merlin/voice-runtime",
+    "test:browser:reply": "npm run test:browser:reply --workspace @merlin/voice-runtime"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

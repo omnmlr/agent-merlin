@@ -18,6 +18,7 @@ import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts'
 import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } from './message-fixture.ts';
 import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
 import type { Authenticator, Event, Principal, RegisteredAction, Role, Surface } from './types.ts';
+import { parseOperationLookup } from './fixture-operation-receipt.ts';
 
 export interface CoreServerOptions {
   store:CoreStore;
@@ -302,7 +303,24 @@ export function createCoreServer(options:CoreServerOptions) {
       }
       if(req.method==='POST'&&parts[4]==='actions'&&parts.length===5){
         requireProjectRole(projectId,who,['owner','collaborator']);
-        responseJSON(res,200,store.executeAction(projectId,who.id,await bodyOnce(),registry));return;
+        const body=await bodyOnce();
+        if(Object.hasOwn(body,'fixtureBinding')){
+          if(!fixtureMode)fail(403,'fixture_binding_disabled','Decision binding is restricted to local synthetic fixture');
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);
+        }
+        responseJSON(res,200,store.executeAction(projectId,who.id,body,registry,fixtureMode));return;
+      }
+      if(parts[4]==='operations'){
+        if(!fixtureMode)fail(404,'not_found','Historical fixture receipts are not available in this mode');
+        requireProjectRole(projectId,who,['owner']);
+        if(req.method!=='GET'||parts.length!==6)fail(404,'not_found','Historical lookup is read-only');
+        const requestId=id(decodePath(parts[5]!), 'requestId'),identity=parseOperationLookup(url.searchParams);
+        const current=await authenticate(req.headers);
+        if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+        requireProjectRole(projectId,current,['owner']);
+        responseJSON(res,200,store.historicalFixtureOperation(projectId,current.id,requestId,identity));return;
       }
       if(req.method==='POST'&&parts[4]==='requirements'&&parts.length===5){
         requireProjectRole(projectId,who,['owner','collaborator']);
