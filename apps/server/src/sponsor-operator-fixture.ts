@@ -63,6 +63,12 @@ export function fixturePinecone(scope:Readonly<ProjectScope>,indexName:string):G
       for(const d of docs)records.set(d._id,structuredClone(d));
       return Response.json({upserted_count:docs.length},{status:202});
     }
+    if(path===base+'fetch'){
+      if(!Array.isArray(body.ids)||body.ids.length!==1||typeof body.ids[0]!=='string'||!/^[a-f0-9]{64}$/.test(body.ids[0])||
+        Object.keys(body).length!==2||JSON.stringify(body.include_fields)!==JSON.stringify(['tenantId','projectId','kind','sourceId','revision','title','body']))return reject();
+      const id=body.ids[0],doc=records.get(id);
+      return Response.json({namespace,documents:doc?{[id]:doc}:{}});
+    }
     if(path===base+'search'){
       const top=body.top_k,search=Array.isArray(body.score_by)?body.score_by[0]:null;
       if(typeof top!=='number'||!Number.isSafeInteger(top)||top<1||top>20||!isObject(search)||typeof search.query!=='string'||!isObject(body.filter)||
