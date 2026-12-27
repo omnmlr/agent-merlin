@@ -75,7 +75,8 @@ test("runner isolation and private URL/grants/resource checks fail closed",()=>{
     e=>e.core.policy={rules:[]},e=>e.runner.noCredentialsConfirmed=false,e=>e.runner.noGrantsConfirmed=false,
     e=>e.core.snapshot.services={http:{}},e=>e.runner.snapshot.url_settings.auth="public",
     e=>e.core.snapshot.url_settings.private_access="org_users",e=>e.runner.snapshot.config.auto_idle=false,
-    e=>e.runner.snapshot.config.ephemeral_disk=false,e=>e.core.snapshot.config.max_cpus=8,e=>e.core.adminOnlyConfirmed=false
+    e=>e.runner.snapshot.config.ephemeral_disk=false,e=>e.core.snapshot.config.max_cpus=8,e=>e.core.adminOnlyConfirmed=false,
+    e=>e.runner.snapshot.access_policy.required_labels=[],e=>e.core.snapshot.labels=["unrelated"]
   ]){const e=fixtureEvidence();mutate(e);assert.equal(gate(e).decision,"hold")}
   assert.equal(gate(fixtureEvidence("sealed"),"sealed").decision,"allow");
   assert.equal(gate(fixtureEvidence("sealed"),"bootstrap").decision,"hold");
@@ -114,4 +115,16 @@ test("policy files are the same explicit allow/deny expected by verifier",()=>{
   const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),"utf8"));
   assert.deepEqual(read("./network-core-bootstrap.json"),fixtureEvidence().core.policy);
   assert.deepEqual(read("./network-denied.json"),fixtureEvidence().runner.policy);
+});
+
+test("extract and sealed stage need exact release pin, reviewed digest equality and build evidence",()=>{
+  assert.equal(gate(fixtureEvidence("extract"),"extract").decision,"allow");
+  assert.equal(gate(fixtureEvidence("sealed"),"sealed").decision,"allow");
+  for(const mutate of [
+    e=>delete e.release,e=>e.release.sourceCommit="b".repeat(40),e=>e.release.localSha256="c".repeat(64),
+    e=>e.release.remoteSha256="not-a-digest",e=>e.release.releaseDirectory="/home/sprite/other",
+    e=>e.release.reviewed=false,e=>e.release.buildPassed=false,e=>e.release.integrationPassed=false
+  ]){const e=fixtureEvidence("sealed");mutate(e);assert.equal(gate(e,"sealed").decision,"hold")}
+  const stop=fixtureEvidence("sealed");stop.runner.snapshot.spend_limit.reached=true;delete stop.release;
+  assert.equal(gate(stop,"sealed").decision,"stop");
 });
