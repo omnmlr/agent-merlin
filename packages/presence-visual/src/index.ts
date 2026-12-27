@@ -39,12 +39,12 @@ export interface PresenceRenderer {
   dispose():void;
 }
 const valid=(v:unknown,options:readonly unknown[])=>options.includes(v);
-const MAX_PIXELS=1_450_000;
+const MAX_PIXELS=420_000;
 const MAX_SIDE=2048;
 export function pixelSize(width:number,height:number,dpr:number,quality:ResolvedQuality,layout:PresenceLayout):{width:number;height:number;dpr:number}{
   if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1)return {width:1,height:1,dpr:1};
   const maxDpr=layout==='compact'?(quality==='high'?2:1.75):(quality==='high'?1.5:1);
-  const scale=Math.max(Number.MIN_VALUE,Math.min(Math.max(.5,Number.isFinite(dpr)?dpr:1),maxDpr,MAX_SIDE/width,MAX_SIDE/height,Math.sqrt(MAX_PIXELS/(width*height))));
+  const scale=Math.max(Number.MIN_VALUE,Math.min(Math.max(.5,Number.isFinite(dpr)?dpr:1),maxDpr,MAX_SIDE/width,MAX_SIDE/height,Math.sqrt((layout==='compact'?90_000:quality==='high'?MAX_PIXELS:220_000)/(width*height))));
   return {width:Math.max(1,Math.min(MAX_SIDE,Math.floor(width*scale))),height:Math.max(1,Math.min(MAX_SIDE,Math.floor(height*scale))),dpr:scale};
 }
 function chooseQuality(options:PresenceOptions,layout:PresenceLayout,win:Window):ResolvedQuality{
@@ -163,7 +163,7 @@ export function mountPresence(container:HTMLElement,options:PresenceOptions={}):
     setState(next){
       if(!STATE_NAMES.includes(next))throw Error('Invalid presence state');
       if(disposed||state===next)return;
-      state=next;target=stateFor(state,level);wake(true);
+      level=0;state=next;target=stateFor(state,level);wake(true);
     },
     setLevel(next){
       if(disposed)return;
