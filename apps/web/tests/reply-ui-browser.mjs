@@ -2,7 +2,7 @@
  * Silent PCM only; no model, live Deepgram, fabricated result or audio fallback. */
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -28,7 +28,7 @@ const core=createCoreServer({store,auth,sponsorHost:operator.host});let web,brow
 const port=Number(process.env.MERLIN_REPLY_UI_PORT||4978),origin='http://127.0.0.1:'+port,wire=[],external=[],errors=[];let loseNext=false,lostStatus;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const until=async(fn,what)=>{const stop=Date.now()+20000;while(!await fn()){if(Date.now()>stop)throw Error('Timed out '+what);await pause(40);}};
-const originalFetch=globalThis.fetch;
+const originalFetch=globalThis.fetch;const screenshots=process.env.MERLIN_REPLY_UI_SCREENSHOTS;if(screenshots)await mkdir(screenshots,{recursive:true});
 try{
  core.server.listen(0,'127.0.0.1');await once(core.server,'listening');base='http://127.0.0.1:'+core.server.address().port;
  const prefix=p=>'/api/projects/'+p.id+'/sponsors';
@@ -38,7 +38,7 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox','--autoplay-policy=user-gesture-required']});
  async function newPage(viewport={width:1440,height:900}){
    const p=await browser.newPage({viewport});p.setDefaultTimeout(20000);p.on('pageerror',e=>errors.push(e.message));
-   await p.addInitScript(()=>{const playback=[];Object.defineProperty(window,'replyMedia',{value:()=>playback.slice()});const real=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...args){const a=this;playback.push({kind:'gesture',active:navigator.userActivation.isActive});a.addEventListener('playing',()=>playback.push({kind:'playing',duration:a.duration}),{once:true});a.addEventListener('ended',()=>playback.push({kind:'ended',duration:a.duration,time:a.currentTime}),{once:true});return real.apply(this,args);};});
+   await p.addInitScript(()=>{const playback=[];Object.defineProperty(window,'replyMedia',{value:()=>playback.slice()});const create=document.createElement.bind(document);document.createElement=function(name,...args){const el=create(name,...args);if(name==='audio'){el.addEventListener('playing',()=>playback.push({kind:'playing',duration:el.duration}));el.addEventListener('ended',()=>playback.push({kind:'ended',duration:el.duration,time:el.currentTime}));}return el;};const real=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(...args){playback.push({kind:'gesture',active:navigator.userActivation.isActive});return real.apply(this,args);};});
    await p.route('**/*',async r=>{const req=r.request(),u=new URL(req.url());if(u.origin!==origin&&!['blob:','data:','about:'].includes(u.protocol)){external.push(u.origin);return r.abort();}
      if(u.pathname.includes('/sponsors')){const rec={path:u.pathname,method:req.method(),body:req.postDataJSON()};wire.push(rec);
        if(loseNext&&req.method()==='POST'&&u.pathname.endsWith('/voice/replies/speak')){loseNext=false;const response=await r.fetch({maxRedirects:0});lostStatus=response.status();await response.dispose();return r.abort('failed');}}
@@ -55,10 +55,10 @@ try{
  async function closeReply(p){await dialog(p).getByRole('button',{name:'Close dialog'}).click();if(await b(p,'Close local reply').isVisible())await b(p,'Close local reply').click();await dialog(p).waitFor({state:'hidden'});}
  page=await newPage();await connect(page,token);await choose(page,project);await reply(page);
  const text='Owner reply: café and 🧙.';assert.equal(posts().length,0);assert.equal(await page.evaluate(()=>window.replyMedia().length),0);
- await review(page,text);assert.equal(posts().length,0);await confirm(page);assert.equal(posts().length,0);
+ await review(page,text);assert.equal(posts().length,0);if(screenshots)await page.screenshot({path:join(screenshots,'reply-reviewed.png')});await confirm(page);assert.equal(posts().length,0);
  await b(page,'Synthesize fixture reply').click();await b(page,'Play fixture audio').waitFor();
  assert.deepEqual(posts().map(w=>w.path.slice(prefix(project).length)),['/voice/replies/approve','/voice/consents/grant','/voice/replies/speak']);assert.equal(posts()[0].body.text,text);assert.equal(posts()[1].body.sha256,createHash('sha256').update(text).digest('hex'));assert.equal(await page.evaluate(()=>window.replyMedia().length),0);
- await dialog(page).getByText('100 ms · 3244 B',{exact:true}).waitFor();await b(page,'Play fixture audio').click();await until(()=>page.evaluate(()=>window.replyMedia().some(x=>x.kind==='ended'&&x.duration===.1&&x.time>=.09)),'actual PCM playback');assert.equal((await page.evaluate(()=>window.replyMedia().filter(x=>x.kind==='gesture')))[0].active,true);
+ await dialog(page).getByText('100 ms · 3244 B',{exact:true}).waitFor();if(screenshots)await page.screenshot({path:join(screenshots,'reply-audio-ready.png')});await b(page,'Play fixture audio').click();await until(()=>page.evaluate(()=>window.replyMedia().some(x=>x.kind==='ended'&&x.duration===.1&&x.time>=.09)),'actual PCM playback');assert.equal((await page.evaluate(()=>window.replyMedia().filter(x=>x.kind==='gesture')))[0].active,true);
  await b(page,'Revoke exact reply consent').click();await dialog(page).getByText('Core confirmed revocation. Prior processing is not erased.',{exact:true}).waitFor();assert.equal(posts().at(-1).path,prefix(project)+'/voice/consents/revoke');await closeReply(page);
  // Lose actual successfully committed response after real local synthesis.
  await reply(page);const lost='Another authored reply.';await review(page,lost);await confirm(page);loseNext=true;
@@ -66,10 +66,10 @@ try{
  const secondRequest=posts().filter(w=>w.path.endsWith('/voice/replies/speak')).at(-1).body.requestId;await b(page,'Inspect original reply receipt').click();await dialog(page).getByText('Core confirmed the operation, but private audio is unavailable. No new synthesis is performed.',{exact:true}).waitFor();assert(wire.some(w=>w.method==='GET'&&w.path.endsWith('/operations/'+secondRequest)));assert.equal(posts().filter(w=>w.path.endsWith('/voice/replies/speak')).length,2);
  const exhausted=(await capability(project)).data;assert.equal(exhausted.submitAvailable,false);assert.equal(exhausted.maxSubmitChars,0);await b(page,'Revoke exact reply consent').click();await dialog(page).getByText('Core confirmed revocation. Prior processing is not erased.',{exact:true}).waitFor();await closeReply(page);
  // Current role downgrade prevents speech after review; private UI closes.
- await choose(page,denial);await reply(page);await review(page,'Role-bound exact draft');await confirm(page);const count=posts().length;downgraded=true;await until(()=>dialog(page).getByText('Current owner authority unavailable',{exact:true}).count()>0,'lost owner authority');assert.equal(await dialog(page).locator('.reply-reviewed-text').count(),0);assert.equal(await b(page,'Synthesize fixture reply').count(),0);assert.equal(posts().length,count);downgraded=false;await closeReply(page);
+ await choose(page,denial);await reply(page);await review(page,'Role-bound exact draft');await confirm(page);const count=posts().length;downgraded=true;await until(async()=>await dialog(page).getByText('Current owner authority unavailable',{exact:true}).count()>0,'lost owner authority');assert.equal(await dialog(page).locator('.reply-reviewed-text').count(),0);assert.equal(await b(page,'Synthesize fixture reply').count(),0);assert.equal(posts().length,count);downgraded=false;await closeReply(page);
  await choose(page,capture);const denied=page.waitForResponse(r=>r.url().endsWith(prefix(capture)+'/voice/replies/capability'));await voice(page);assert.equal((await denied).status(),403);assert.equal(await entry(page).count(),0);
  const reads=wire.filter(w=>w.path.endsWith('/voice/replies/capability')).length;const v=await newPage({width:390,height:844});await connect(v,viewToken);await choose(v,project);await voice(v);await v.getByText('Local only · no transcription',{exact:true}).waitFor();assert.equal(await entry(v).count(),0);assert.equal(wire.filter(w=>w.path.endsWith('/voice/replies/capability')).length,reads);
  const local=await newPage();await local.goto(origin+'?fixture=1');await local.getByRole('button',{name:'Connection settings: Local fixture'}).waitFor();await voice(local);await local.getByText('Local only · no transcription',{exact:true}).waitFor();assert.equal(await entry(local).count(),0);assert.equal(wire.filter(w=>w.path.endsWith('/voice/replies/capability')).length,reads);
  assert.equal(posts().filter(w=>w.path.endsWith('/voice/replies/speak')).length,2);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
  console.log('PASS actual authorized Core local owner-authored review, separate consent/synthesis, native gesture silent PCM playback, revoke, lost response exact read-only reconciliation, exhaustion retains authority, downgrade/capture-only/viewer/standalone denial; zero external calls');
-}finally{globalThis.fetch=originalFetch;await browser?.close();await web?.close();await core.stop();store.close();await rm(temp,{recursive:true,force:true});}
+}catch(error){if(page){console.error('Actual synthetic media state:',await page.evaluate(()=>window.replyMedia?.()).catch(()=>[]));console.error('Reply status:',await page.locator('.voice-current').innerText().catch(()=>''));}throw error;}finally{globalThis.fetch=originalFetch;await browser?.close();await web?.close();await core.stop();store.close();await rm(temp,{recursive:true,force:true});}
