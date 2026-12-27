@@ -57,6 +57,11 @@ try{
  });
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();
  const openBox=await center(),beforeOpen=await openSnapshot();
+ // The armed UI is the readiness signal: geometry must already be settled,
+ // not merely become stable after an arbitrary sleep.
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const stableBox=await center();
+ for(const field of ['x','y','width','height'])assert(Math.abs(openBox[field]-stableBox[field])<=1,'Armed target geometry changed: '+field);
  await draw(openBox,false,false);
  try{await page.getByText('No single object selected.',{exact:true}).waitFor({timeout:5000});}
  catch(error){console.error('Open loop diagnostic',JSON.stringify({box:openBox,before:beforeOpen,after:await openSnapshot()}));throw error;}

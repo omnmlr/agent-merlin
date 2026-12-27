@@ -2337,3 +2337,6 @@ button[hidden],div[hidden],aside[hidden] {
 .fixture-ink-tools button[aria-pressed=true]{border-color:#74dcff;box-shadow:0 0 6px #2ba9ff66}
 .fixture-ink-tools button:focus-visible{outline:2px solid #74dcff;outline-offset:2px}
 .fixture-ink-status{min-width:0;overflow-wrap:anywhere}
+
+/* A circle is a spatial gesture: settle the canvas immediately while armed. */
+.canvas-stage:has(.fixture-ink-wrap[data-ink-active=true]){transition:none}
