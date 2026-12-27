@@ -4,6 +4,7 @@ import {
 } from '@merlin/protocol';
 import { check, digest, parseAgent, parseWorkspace, type Agent, type Workspace } from './boundary.ts';
 import type { Command, Host, Receipt } from './types.ts';
+import { fixtureReceiptWire,validateFixtureHistorical,type FixtureReceiptWire } from './fixture-receipt.ts';
 
 export type CoreTransport = (path: string, options: {
   method: 'GET' | 'POST'; signal: AbortSignal; body?: JsonRecord;
@@ -16,6 +17,8 @@ export interface CoreOptions {
   managed?: 'fixture';
   /** Opt into Core's owner-private instruction journal and exact selection contract. */
   lineage?: 'v1';
+  /** Explicit local fixture-only Core v8 exact decision/receipt binding. */
+  receipts?: 'fixture-v1';
   projectObjects?: (surface: Surface) => JsonRecord;
   isolate?: Host['isolate'];
   lookup?: Host['lookup'];
@@ -62,7 +65,10 @@ export class CoreHost implements Host {
     this.projectId = parseId(options.projectId);
     this.#base = '/api/projects/' + this.projectId;
     this.isolate = options.isolate;
-    this.lookup = options.lookup;
+    if(options.receipts!==undefined){
+      check(options.receipts==='fixture-v1'&&options.managed==='fixture'&&options.lineage==='v1'&&!options.lookup,'fixture_receipt_configuration');
+      this.lookup=(command,signal)=>this.#lookupFixture(command,signal);
+    }else this.lookup=options.lookup;
   }
 
   async #get(path: string, signal: AbortSignal) {
@@ -74,7 +80,10 @@ export class CoreHost implements Host {
 
   async #identity(signal: AbortSignal) {
     const me = await this.#get('/api/whoami', signal);
-    check(response(me.principal).id === this.actorId, 'wrong_principal');
+    const principal=response(me.principal);
+    check(principal.id === this.actorId, 'wrong_principal');
+    if(this.#options.receipts==='fixture-v1')check(me.authMode==='local-fixture'&&principal.authScope===undefined&&
+      (principal.roleCeiling===undefined||principal.roleCeiling==='owner'),'fixture_owner_required');
   }
 
   async read(signal: AbortSignal): Promise<Workspace> {
@@ -84,7 +93,9 @@ export class CoreHost implements Host {
     const directory = async () => {
       const result = await this.#get(this.#base + '/agents', signal);
       check(Array.isArray(result.agents), 'missing_agents');
-      return result.agents.map(a => parseAgent(a, this.projectId));
+      const agents=result.agents.map(a=>parseAgent(a,this.projectId));
+      if(this.#options.receipts==='fixture-v1')check((result.mode==='fixture'||result.mode==='disabled')&&agents.every(a=>a.mode==='fixture'),'fixture_directory_required');
+      return agents;
     };
     let before = await directory();
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -139,7 +150,26 @@ export class CoreHost implements Host {
     throw new Error('backfill_budget_exhausted');
   }
 
+  /** An explicit historical lookup uses the original frozen wire identity,
+   * not the latest project revision, and never issues a POST. */
+  async #lookupFixture(command:Command,signal:AbortSignal,prepared?:FixtureReceiptWire):Promise<Receipt>{
+    try{
+      const wire=prepared??fixtureReceiptWire(command,this.projectId);
+      signal.throwIfAborted();await this.#identity(signal);signal.throwIfAborted();
+      const reply=await this.#options.request(wire.lookupPath,{method:'GET',signal});signal.throwIfAborted();
+      if(reply.status!==200)return {status:'unknown'};
+      return validateFixtureHistorical(reply.body,wire,this.actorId);
+    }catch{return {status:'unknown'};}
+  }
+
   async execute(c: Command, signal: AbortSignal): Promise<Receipt> {
+    let wire:FixtureReceiptWire|undefined;
+    if(this.#options.receipts==='fixture-v1'){
+      // Snapshot the complete typed decision before any asynchronous read.
+      // A changed caller object cannot alter the eventual bound request.
+      try{wire=fixtureReceiptWire(c,this.projectId);c=wire.command;}
+      catch{try{return {status:'rejected',requestId:parseId(c.requestId),code:'invalid'};}catch{return {status:'unknown'};}}
+    }
     check(c.projectId === this.projectId, 'foreign_command');
     const requestId = parseId(c.requestId);
     let path: string, body: JsonRecord;
@@ -149,6 +179,7 @@ export class CoreHost implements Host {
       if (c.kind === 'action') {
         const s = current.surfaces.find(v => v.id === c.request.surfaceId);
         const { request } = validateActionRequest(s, c.request);
+        if(wire)check(s?.kind==='simulator','fixture_action_required');
         check(request.id === requestId, 'action_correlation');
         path = this.#base + '/actions';
         body = parseJsonRecord(request);
@@ -191,6 +222,16 @@ export class CoreHost implements Host {
       return { status: 'rejected', requestId, code: 'stale' };
     }
     if (signal.aborted) return { status: 'rejected', requestId, code: 'stale' };
+    if(wire){
+      // Preflight and the pure historical derivation must agree exactly. One
+      // mutation only: no retry, and no direct HTTP response can substitute
+      // for the independently read durable decision receipt.
+      if(path!==wire.path||digest(parseJsonRecord({...body,fixtureBinding:wire.binding}))!==wire.fingerprint)return {status:'rejected',requestId,code:'invalid'};
+      try{await this.#options.request(wire.path,{method:'POST',signal,body:wire.body});}
+      catch{return {status:'unknown'};}
+      if(signal.aborted)return {status:'unknown'};
+      return this.#lookupFixture(c,signal,wire);
+    }
     const reply = await this.#options.request(path, { method: 'POST', signal, body });
     const result = response(reply.body);
     if (![200, 201].includes(reply.status)) {
