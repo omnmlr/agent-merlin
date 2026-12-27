@@ -20,7 +20,10 @@ import type { Data, LinkStatus, Project, Requirement, Selection, Surface, Worksp
 import { asData, finiteOf, stringOf } from './types';
 import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,isCanonicalStateEvent,mergeRequirement,requirementContext,uniqueEvents } from './workspace-events';
 
-type Panel = 'activity'|'requirements'|'agents'|null;
+import {OwnerDesignClient,OWNER_DESIGN_SURFACE} from './owner-design-client';
+import type {DesignCapability} from './owner-design-client';
+import {OwnerDesignPanel,StructuredDesignSurface} from './OwnerDesignPanel';
+type Panel = 'activity'|'requirements'|'agents'|'design'|null;
 // Public static builds never probe Core or surface a local credential field.
 const STAGING=import.meta.env.MODE==='staging';
 const PUBLIC_FIXTURE=!STAGING&&import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
@@ -85,7 +88,7 @@ function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApp
   </aside>;
 }
 
-export function App({onStagingSignOut}:{onStagingSignOut?:()=>void}={}){
+export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>void;stagingIdentity?:{id:string;scope:string;role:'owner'|'collaborator'|'viewer'}}={}){
   const fixture=useMemo(()=>STAGING?null:new FixtureWorkspace(typeof localStorage!=='undefined'?localStorage:undefined),[]);
   const [client,setClient]=useState<WorkspaceClient|null>(null);
   const [projects,setProjects]=useState<Project[]>([]);
@@ -134,13 +137,31 @@ export function App({onStagingSignOut}:{onStagingSignOut?:()=>void}={}){
   const isFixture=client?.mode==='fixture';
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
   const scopedStatus:LinkStatus=workspaceChanging?'connecting':status;
+  const [designDiscovery,setDesignDiscovery]=useState<{client:OwnerDesignClient;cap:DesignCapability}|null>(null);
+  const [designSelected,setDesignSelected]=useState(false),[designBusy,setDesignBusy]=useState(false);
+  const designStatusRef=useRef(scopedStatus);designStatusRef.current=scopedStatus;
+  const designClient=useMemo(()=>STAGING&&client instanceof HttpWorkspace&&snapshot?.role==='owner'&&stagingIdentity?.role==='owner'?new OwnerDesignClient({projectId:snapshot.project.id,tenantId:stagingIdentity.scope,actorId:stagingIdentity.id}):null,[client,snapshot?.project.id,snapshot?.role,stagingIdentity?.id,stagingIdentity?.scope,stagingIdentity?.role]);
+  const designRef=useRef(designClient);designRef.current=designClient;
+  const designScopeValid=()=>!!designClient&&designRef.current===designClient&&latestClient.current===client&&snapRef.current?.project.id===designClient.scope.projectId&&snapRef.current?.role==='owner'&&designStatusRef.current==='live';
+  const designCap=designClient&&designDiscovery?.client===designClient&&designDiscovery.cap.enabled?designDiscovery.cap:null;
+  const designAvailable=!!designCap&&scopedStatus==='live';
+  const refreshDesign=useCallback(async()=>{
+    if(!designClient||!designScopeValid())throw new Error('Current staging owner scope is unavailable.');
+    const run=epoch.current;
+    try{const cap=await designClient.capability();if(epoch.current!==run||!designScopeValid())throw new Error('Owner design scope changed.');setDesignDiscovery({client:designClient,cap});return cap;}
+    catch(error){if(epoch.current===run&&designRef.current===designClient)setDesignDiscovery(null);throw error;}
+  },[client,designClient]);
+  useEffect(()=>{setDesignDiscovery(null);setDesignSelected(false);setDesignBusy(false);setPanel(old=>old==='design'?null:old);},[designClient]);
+  useEffect(()=>{if(!designClient||scopedStatus!=='live')return;void refreshDesign().catch(()=>{/* exact owner capability unavailable */});},[designClient,scopedStatus,snapshot?.surfaces.find(s=>s.id===OWNER_DESIGN_SURFACE)?.revision,refreshDesign]);
+  useEffect(()=>{if(!designCap)setPanel(old=>old==='design'?null:old);},[designCap]);
+
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
   const closeVoice=()=>{voiceScope.current=null;setVoiceOpen(false);setVoicePresence(null);};
   useEffect(()=>{
     const scope=voiceScope.current;
     if(voiceOpen&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role))closeVoice();
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
-  const clearContext=()=>{closeVoice();clearSelection();setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+  const clearContext=()=>{closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -390,7 +411,8 @@ export function App({onStagingSignOut}:{onStagingSignOut?:()=>void}={}){
     const timer=setTimeout(()=>setCompletedTurn(null),1600);return()=>clearTimeout(timer);
   },[terminalEvent?.id,status,snapshot?.project.id]);
   const approvalWaiting=status==='live'&&!!observedWork(snapshot?.events||[])?.approvals.size;
-  const presence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const presence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
   return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode}>
@@ -407,6 +429,7 @@ export function App({onStagingSignOut}:{onStagingSignOut?:()=>void}={}){
             <button className="workspace-option" aria-label="Show managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="activity" size={17}/><span>Agents</span>{approvalWaiting&&<span className="option-alert"/>}</button>
             <button className="workspace-option" aria-label="Show activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity"/><span>Activity</span></button>
             <button className="workspace-option" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock"/><span>Requirements</span></button>
+            {designAvailable&&<button className="workspace-option" aria-label={designCap?.design?'Review structured design':'Create structured design'} aria-pressed={panel==='design'} onClick={()=>{clearSelection();setDesignSelected(false);setComposerOpen(false);openPanel('design');}}><Icon name="document" size={17}/><span>{designCap?.design?'Design':'Create design'}</span></button>}
             {visible.length>0&&<><span className="tiny-label options-rule">Canvas</span><button className="workspace-option" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>{setMode('inspect');setToolsOpen(false);}}><Icon name="pointer"/><span>Inspect objects</span>{mode==='inspect'&&<Icon name="check" size={13}/>}</button>
             <button className="workspace-option" aria-label="Interact with preview" aria-pressed={mode==='interact'} onClick={()=>{setMode('interact');clearSelection();setToolsOpen(false);}}><Icon name="hand"/><span>Interact with preview</span>{mode==='interact'&&<Icon name="check" size={13}/>}</button>
             <button className="workspace-option" aria-label="Reset surface arrangement" onClick={()=>{reset();setFocused(null);setToolsOpen(false);}}><Icon name="layers"/><span>Arrange surfaces</span></button></>}
@@ -419,11 +442,12 @@ export function App({onStagingSignOut}:{onStagingSignOut?:()=>void}={}){
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
         :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{STAGING&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
-        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
+        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={STAGING&&surface.id===OWNER_DESIGN_SURFACE?<StructuredDesignSurface surface={surface} selectable={designAvailable&&designCap?.design?.pin.surfaceRevision===surface.revision&&designCap?.design?.pin.artifact.sha256===surface.artifact?.sha256} selected={designSelected&&panel==='design'} onSelect={selectDesign}/>:surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
       </section>
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
-      {panel&&panel!=='agents'&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
+      {(panel==='activity'||panel==='requirements')&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
       {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={scopedStatus} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} previewClient={previewClient} refreshWorkspace={refreshWorkspace} onObservedState={setObservedAgent}/>}
+      {designClient&&designCap&&snapshot&&client instanceof HttpWorkspace&&<OwnerDesignPanel key={'structured:'+snapshot.project.id} client={designClient} workspace={client} cap={designCap} visible={panel==='design'&&designAvailable} selected={designSelected} onSelect={selectDesign} onClose={closePanel} scopeValid={designScopeValid} refreshCapability={refreshDesign} refreshWorkspace={()=>refreshWorkspace(designClient.scope.projectId)} onBusy={setDesignBusy}/>}
       <div className="composer-zone" aria-label="Merlin controls">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}<button className="icon-button" aria-label="Dismiss receipt" onClick={()=>setReceipt('')}><Icon name="close" size={13}/></button></div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}

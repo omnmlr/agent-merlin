@@ -26,6 +26,7 @@ try{
  await page.goto(origin+base);await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:/Connection settings/}).count(),0);assert.equal(await page.getByLabel('Local bearer token').count(),0);
  await page.goto(origin+base+'?fixture=1');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Workspace options',exact:true}).click();assert.equal(await page.getByRole('button',{name:'Create structured design',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Review structured design',exact:true}).count(),0);await page.getByRole('button',{name:'Workspace options',exact:true}).click();
  await page.evaluate(()=>document.fonts.ready);assert(await page.evaluate(()=>document.fonts.check('14px "Geist Sans"')&&document.fonts.check('12px "Geist Mono"')));
  await page.waitForFunction(()=>document.querySelector('.presence')?.dataset.renderer==='canvas2d'&&document.querySelector('.presence')?.dataset.artwork==='ready');
  const out=process.env.MERLIN_PUBLIC_FIXTURE_SCREENSHOTS;if(out){await mkdir(out,{recursive:true});await page.waitForTimeout(300);await page.screenshot({path:join(out,'workspace-public-current.png')});}

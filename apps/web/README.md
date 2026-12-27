@@ -384,3 +384,44 @@ PCM playback, no autoplay, revoke, loss of an actual successful response and
 read-only reconciliation, exhausted budget, role loss, transcribe-only denial,
 viewer/standalone no discovery, and zero external calls. The public fixture
 continues to run offline.
+
+### Owner-only structured design (private staging)
+
+The dedicated WorkOS staging build discovers the fixed owner design capability
+only in the current authenticated owner project. The disabled/denied response
+does not create a local demo, enable a generic action, or expose another
+credential path. The public standalone build never discovers it.
+
+When the operator enables the registered structured-design host, the owner can
+open **Create design** in Workspace options. This is a deliberately bounded
+document (plain heading, button text, width and height in CSS pixels), not
+generated HTML or an agent/code dispatch. The canvas reconstructs only the
+validated typed document; this view is labelled *typed values*, not independent
+measurement. Selecting its primary button opens the contextual Design drawer.
+
+An explicit correction such as "Set width to 180px and keep height" requests
+independent measurement and an inert proposal. Unsupported/ambiguous corrections
+remain inert. The drawer presents exact selection, source revision, change and
+preserved checks, including digest binding on demand. The owner must review the
+proposal and separately click **Approve exact dimension edit**. Applied receipt
+and independent verification are different states: the latter needs a separate
+**Verify current design independently** action on the exact current pin.
+Results show individual expected/observed values, or blocked/uncertain rather
+than success without evidence. A changed pin cannot authorize an old proposal.
+Lost proposal/approval responses permit explicit read-only lookup of the
+original request; the UI never resubmits the mutation. Private review state is
+held in memory for the current owner/project only, not saved to browser storage.
+
+With the Core owner-design contract, reviewed Chromium, openssl and certutil:
+
+```sh
+CHROMIUM_PATH=/absolute/path/to/reviewed/chromium npm run test:browser:owner-design-ui -w @merlin/web
+```
+
+The test uses the actual staging build, ephemeral loopback TLS plus a private
+temporary CA trust store, signed synthetic WorkOS responses, and two independent
+sandboxed Chromium observations. It checks unsupported-language denial, explicit
+owner review, actual width/height changes with preservation, genuine lost
+response after committed approval and exact read-only reconciliation, current
+role loss, and no external/service/model calls. It is not qualification of a
+live WorkOS identity, public deployment, or arbitrary website/agent editing.
