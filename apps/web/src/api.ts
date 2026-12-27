@@ -1,5 +1,6 @@
-import { asData, isEvent } from './types.ts';
-import type { ActionRequest, Data, LinkStatus, Project, Requirement, Surface, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
+import { asData } from './types.ts';
+import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
+import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -7,19 +8,46 @@ export class ApiError extends Error {
   constructor(message: string, status: number, code?: string) { super(message); this.name = 'ApiError'; this.status=status; this.code=code; }
 }
 
+function checked<T>(parse: (value: unknown)=>T, value: unknown): T {
+  try { return parse(value); }
+  catch (error) {
+    if(error instanceof ProtocolError)throw new ApiError('Core returned an invalid v0 protocol value.',502,'protocol_invalid');
+    throw error;
+  }
+}
 function projectList(value: unknown): Project[] {
   const items = Array.isArray(value) ? value : asData(value).projects;
   if (!Array.isArray(items)) throw new ApiError('Core returned an invalid project list.', 502);
-  return items as Project[];
+  // The Core list wraps each Project with the caller's role; project itself
+  // has the exact shared v0 shape. Do not let arbitrary list fields leak into UI.
+  return items.map(item=>{const p=asData(item);return checked(parseProject,{id:p.id,title:p.title,revision:p.revision});});
 }
-function unpack<T>(value: unknown, key: string): T {
+function unpack(value: unknown, key: string): unknown {
   const obj = asData(value);
-  return (obj[key] ?? value) as T;
+  return obj[key] ?? value;
 }
-function history(value: unknown): WorkspaceEvent[] {
+function scoped<T extends {projectId:string}>(value:T,projectId:string):T {
+  if(value.projectId!==projectId)throw new ApiError('Core returned a value for another workspace.',502,'scope_mismatch');
+  return value;
+}
+function checkedEvent(value:unknown,projectId:string):WorkspaceEvent {
+  const event=scoped(checked(parseEvent,value),projectId);
+  if(event.seq===undefined)throw new ApiError('Core event has no committed sequence.',502,'event_order');
+  return event;
+}
+function history(value: unknown, projectId:string, after?:number): WorkspaceEvent[] {
   const items = Array.isArray(value) ? value : asData(value).events;
-  if (!Array.isArray(items) || !items.every(isEvent)) throw new ApiError('Core returned an invalid event stream.', 502);
-  return items;
+  if (!Array.isArray(items)) throw new ApiError('Core returned an invalid event stream.', 502);
+  let cursor=after;
+  const ids=new Set<string>();
+  return items.map(item=>{
+    const event=checkedEvent(item,projectId);
+    const seq=event.seq!;
+    if(ids.has(event.id)||(cursor!==undefined&&(seq<=cursor||(after!==undefined&&seq!==cursor+1)))) {
+      throw new ApiError('Core returned duplicate or out-of-order events.',502,'event_order');
+    }
+    ids.add(event.id);cursor=seq;return event;
+  });
 }
 
 /** Core requests are intentionally same-origin. The local bearer is memory-only. */
@@ -47,21 +75,29 @@ export class HttpWorkspace implements WorkspaceClient {
     return value;
   }
   async listProjects() { return projectList(await this.call('/projects')); }
-  async createProject(title: string) { return unpack<Project>(await this.call('/projects', { method: 'POST', body: JSON.stringify({ title }) }), 'project'); }
+  async createProject(title: string) { return checked(parseProject,unpack(await this.call('/projects', { method: 'POST', body: JSON.stringify({ title }) }), 'project')); }
   async getProject(id: string): Promise<WorkspaceSnapshot> {
     const v = await this.call('/projects/' + encodeURIComponent(id));
     const data = asData(v);
     if (!data.project || !Array.isArray(data.surfaces) || !Array.isArray(data.events) || !Array.isArray(data.requirements)) throw new ApiError('Core returned an invalid project snapshot.', 502);
-    return data as unknown as WorkspaceSnapshot;
+    const project=checked(parseProject,data.project);
+    if(project.id!==id)throw new ApiError('Core returned another workspace.',502,'scope_mismatch');
+    const surfaces=(data.surfaces as unknown[]).map(item=>scoped(checked(parseSurface,item),id));
+    const requirements=(data.requirements as unknown[]).map(item=>scoped(checked(parseRequirement,item),id));
+    const events=history(data.events,id);
+    const latestSeq=data.latestSeq===undefined?undefined:checked(parseRevision,data.latestSeq);
+    if(latestSeq!==undefined && (events.at(-1)?.seq??0)>latestSeq)throw new ApiError('Core snapshot cursor is inconsistent.',502,'event_order');
+    return {project,surfaces,events,requirements,...(latestSeq===undefined?{}:{latestSeq}),...(Array.isArray(data.sessions)?{sessions:data.sessions}:{})};
   }
   async eventsSince(id: string, after: number) {
-    return history(await this.call('/projects/' + encodeURIComponent(id) + '/events?after=' + Math.max(0, after)));
+    const cursor=checked(parseRevision,after);
+    return history(await this.call('/projects/' + encodeURIComponent(id) + '/events?after=' + cursor),id,cursor);
   }
   async appendEvent(projectId: string, type: string, payload: Data) {
-    const event = unpack<WorkspaceEvent>(await this.call('/projects/' + encodeURIComponent(projectId) + '/events', {
+    const event = checkedEvent(unpack(await this.call('/projects/' + encodeURIComponent(projectId) + '/events', {
       method: 'POST', body: JSON.stringify({ type, payload }),
-    }), 'event');
-    if (!isEvent(event)) throw new ApiError('Core returned an invalid event receipt.', 502);
+    }), 'event'),projectId);
+    if(event.source!=='user'||event.type!==type)throw new ApiError('Core returned an inconsistent event receipt.',502);
     return event;
   }
   async applyAction(req: ActionRequest) {
@@ -69,17 +105,23 @@ export class HttpWorkspace implements WorkspaceClient {
       method: 'POST', body: JSON.stringify(req),
     });
     const body = asData(value);
-    return body.surface as Surface | undefined;
+    const surface=scoped(checked(parseSurface,body.surface),req.projectId);
+    if(surface.id!==req.surfaceId||surface.revision<req.expectedRevision)throw new ApiError('Core returned an inconsistent action receipt.',502);
+    return surface;
   }
   async proposeRequirement(projectId: string, title: string, spec: Data, evidenceIds: string[]) {
-    return unpack<Requirement>(await this.call('/projects/' + encodeURIComponent(projectId) + '/requirements', {
+    const result=scoped(checked(parseRequirement,unpack(await this.call('/projects/' + encodeURIComponent(projectId) + '/requirements', {
       method: 'POST', body: JSON.stringify({ title, spec, evidenceIds }),
-    }), 'requirement');
+    }), 'requirement')),projectId);
+    if(result.status!=='proposed')throw new ApiError('Core returned an inconsistent proposal.',502);
+    return result;
   }
   async approveRequirement(projectId: string, requirementId: string) {
-    return unpack<Requirement>(await this.call('/projects/' + encodeURIComponent(projectId) + '/requirements/' + encodeURIComponent(requirementId) + '/approve', {
+    const result=scoped(checked(parseRequirement,unpack(await this.call('/projects/' + encodeURIComponent(projectId) + '/requirements/' + encodeURIComponent(requirementId) + '/approve', {
       method: 'POST', body: '{}',
-    }), 'requirement');
+    }), 'requirement')),projectId);
+    if(result.id!==requirementId||result.status!=='approved')throw new ApiError('Core returned an inconsistent approval.',502);
+    return result;
   }
 
   subscribe(projectId: string, after: number, onEvent: (event: WorkspaceEvent) => void, onStatus: (status: LinkStatus) => void) {
@@ -90,13 +132,14 @@ export class HttpWorkspace implements WorkspaceClient {
     let socket: WebSocket | undefined;
     let abort: AbortController | undefined;
     const seen = new Set<string>();
-    const deliver = (event: unknown) => {
-      if (stopped || !isEvent(event) || event.projectId !== projectId || seen.has(event.id)) return;
-      if (typeof event.seq === 'number' && event.seq <= cursor) return;
+    const deliver = (value: unknown) => {
+      if(stopped)return;
+      const event=checkedEvent(value,projectId), seq=event.seq!;
+      if(seq<=cursor)return;
+      if(seq!==cursor+1||seen.has(event.id))throw new ApiError('Live event sequence is inconsistent.',502,'event_order');
       seen.add(event.id);
-      if (seen.size > 2048) seen.delete(seen.values().next().value!);
-      if (typeof event.seq === 'number') cursor = Math.max(cursor, event.seq);
-      onEvent(event);
+      if(seen.size>2048)seen.delete(seen.values().next().value!);
+      cursor=seq;onEvent(event);
     };
     const retry = () => {
       if (stopped) return;
@@ -124,7 +167,7 @@ export class HttpWorkspace implements WorkspaceClient {
           while ((boundary = buffer.indexOf('\n\n')) >= 0) {
             const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
             const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n');
-            if (data) { try { deliver(JSON.parse(data)); } catch { /* invalid frames don't mutate UI */ } }
+            if (data) deliver(JSON.parse(data));
           }
         }
       } catch { /* reconnect via replay */ }
@@ -146,7 +189,7 @@ export class HttpWorkspace implements WorkspaceClient {
         wsUrl.searchParams.set('after', String(cursor));
         socket = new WebSocket(wsUrl, ['merlin.v0']);
         socket.onopen = () => { if (!stopped) { failures = 0; onStatus('live'); } };
-        socket.onmessage = msg => { try { deliver(JSON.parse(String(msg.data))); } catch { /* ignore malformed */ } };
+        socket.onmessage = msg => { try { deliver(JSON.parse(String(msg.data))); } catch { socket?.close(); /* reconnect from last observed sequence */ } };
         socket.onerror = () => { socket?.close(); };
         socket.onclose = () => { if (!stopped) retry(); };
       } catch { retry(); }

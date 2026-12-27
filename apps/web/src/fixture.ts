@@ -1,12 +1,14 @@
 import type { ActionDescriptor, ActionRequest, Data, Project, Requirement, Surface, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
 import { asData, finiteOf, stringOf } from './types.ts';
 import { ApiError } from './api.ts';
+import { ProtocolError, parseSelection, assertSelectionRevision, parseSurface, validateActionRequest } from '@merlin/protocol';
 
 const STORAGE_KEY = 'merlin-local-fixture-v1';
 const MAX_EVENTS = 500;
 type Store = { snapshots: WorkspaceSnapshot[] };
 type StorageLike = { getItem(key: string): string | null; setItem(key: string, value: string): void };
 const clone = <T>(value: T): T => structuredClone(value);
+function validated<T>(fn:()=>T):T {try{return fn();}catch(error){if(error instanceof ProtocolError)throw new ApiError('Local fixture request did not match the v0 protocol.',error.code==='stale_revision'?409:400,error.code);throw error;}}
 const id = () => crypto.randomUUID();
 const actions: ActionDescriptor[] = [
   { id: 'preview.set-style', label: 'Change style', mutates: true, inputSchema: {
@@ -84,7 +86,14 @@ export class FixtureWorkspace implements WorkspaceClient {
   async appendEvent(projectId: string, type: string, payload: Data) {
     if (!['user.selection','user.feedback','user.direction'].includes(type)) throw new ApiError('Unsupported local event type.', 400);
     if (JSON.stringify(payload).length > 64_000) throw new ApiError('Feedback is too large.', 400);
-    return this.event(this.snapshot(projectId),type,payload,'user');
+    const snapshot=this.snapshot(projectId);
+    if(type==='user.selection'||payload.selection!==undefined){
+      const selected=validated(()=>parseSelection(payload.selection));
+      const surface=snapshot.surfaces.find(s=>s.id===selected.surfaceId);
+      if(!surface)throw new ApiError('Surface not found.',404);
+      validated(()=>assertSelectionRevision(parseSurface(surface),selected));
+    }
+    return this.event(snapshot,type,payload,'user');
   }
   async applyAction(request: ActionRequest) {
     const receipt = this.receipts.get(request.id);
@@ -97,7 +106,7 @@ export class FixtureWorkspace implements WorkspaceClient {
     if (!surface) throw new ApiError('Surface not found.',404);
     if (surface.revision !== request.expectedRevision) throw new ApiError('This surface changed. Review and retry.',409);
     if (!surface.actions.find(a => a.id === request.actionId)) throw new ApiError('Action is not registered.',400);
-    const input = asData(request.input);
+    const input = validated(()=>validateActionRequest(surface,request)).request.input;
     const next = clone(surface.state);
     if (request.actionId === 'preview.set-style') {
       const objectId = stringOf(input.objectId);

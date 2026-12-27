@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { parseEvent as sharedEvent, parseSelection as sharedSelection, parseRequirement as sharedRequirement, validateActionRequest as sharedAction, nextRevision } from '@merlin/protocol';
 import { DatabaseSync } from 'node:sqlite';
 import { fail } from './errors.ts';
-import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
+import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, protocolBoundary, revision, str, surface as parseSurface } from './validation.ts';
 import type { ActionReceipt, Event, JsonObject, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
 
 type Row = Record<string, unknown>;
@@ -161,6 +162,7 @@ export class CoreStore {
     const row=this.db.prepare('UPDATE projects SET latest_seq=latest_seq+1 WHERE id=? RETURNING latest_seq').get(projectId) as Row|undefined;
     if(!row) fail(404,'project_not_found','Project not found');
     const e:Event={id:randomUUID(),projectId,seq:Number(row.latest_seq),timestamp:this.now().toISOString(),source,type:kind,payload:body};
+    protocolBoundary(sharedEvent,e,'event');
     this.db.prepare('INSERT INTO events(project_id,seq,id,timestamp,source,type,payload) VALUES(?,?,?,?,?,?,?)').run(projectId,e.seq,e.id,e.timestamp,e.source,e.type,JSON.stringify(e.payload));
     pending.push(e);return e;
   }
@@ -195,6 +197,7 @@ export class CoreStore {
     // The renderer/intent verifier resolves objectId and claims about visual properties.
     // This layer guarantees project scope and the exact observed surface revision.
     jsonObject(selection.properties,'selection.properties');
+    protocolBoundary(sharedSelection,selection,'selection');
   }
   appendUserEvent(projectId:string,subjectId:string,raw:unknown):{event:Event;replayed:boolean} {
     const o=asObject(raw);onlyKeys(o,['source','projectId','type','payload','clientEventId']);
@@ -248,7 +251,7 @@ export class CoreStore {
         revision(expectedRevision,'expectedRevision');
         const old=this.getSurface(projectId,s.id);
         if(old.revision!==expectedRevision) fail(409,'stale_revision','Surface changed since the supplied revision',{actualRevision:old.revision});
-        s.revision=expectedRevision+1;
+        s.revision=protocolBoundary(nextRevision,expectedRevision,'revision');
       }
       this.saveSurface(s,expectedRevision);
       const event=this.append(projectId,'system',expectedRevision===null?'surface.created':'surface.updated',{surface:jsonObject(s)},events);
@@ -271,11 +274,12 @@ export class CoreStore {
       const handler=registry.get(r.actionId);
       if(!desc||!handler||desc.mutates!==handler.mutates) fail(400,'unregistered_action','Action is not registered for this surface');
       checkInput(r.input,desc.inputSchema);
+      protocolBoundary(input=>sharedAction(s,input),r,'registered action');
       const outcome=handler.handle(freeze(structuredClone(r.input)),freeze(structuredClone(s)));
       const result=jsonObject(outcome.result,'action result');
       if(desc.mutates) {
         if(outcome.state===undefined) fail(500,'action_failed','Mutating handler did not return state');
-        s={...s,revision:s.revision+1,state:jsonObject(outcome.state,'action state')};
+        s={...s,revision:protocolBoundary(nextRevision,s.revision,'revision'),state:jsonObject(outcome.state,'action state')};
         this.saveSurface(s,r.expectedRevision);
       } else if(outcome.state!==undefined) fail(500,'action_failed','Read-only handler returned state');
       const event=this.append(projectId,'system',desc.mutates?'surface.updated':'action.completed',{surface:jsonObject(s),actionId:r.actionId,requestId:r.id,result},events);
@@ -298,6 +302,7 @@ export class CoreStore {
     const evidenceIds=o.evidenceIds.map(v=>id(v,'evidenceId'));
     if(new Set(evidenceIds).size!==evidenceIds.length) fail(400,'invalid_evidence','Requirement evidence IDs must be unique');
     const r:Requirement={id:randomUUID(),projectId,title:str(o.title,'title',140),status:'proposed',evidenceIds,spec:jsonObject(o.spec,'spec')};
+    protocolBoundary(sharedRequirement,r,'requirement');
     return this.write(events=>{
       this.requireRole(projectId,subjectId,['owner','collaborator']);
       for(const evidenceId of evidenceIds) if(!this.getEvent(projectId,evidenceId)) fail(400,'invalid_evidence','Evidence event is unavailable in this project');

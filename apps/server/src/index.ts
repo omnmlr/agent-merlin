@@ -8,6 +8,7 @@ export { createCoreServer } from './server.ts';
 export { CoreStore } from './store.ts';
 export { createFixtureAuthenticator } from './auth.ts';
 export { makeCounterFixture,counterFixtureActions } from './fixtures.ts';
+export { makeMessageFixture,messageFixtureActions } from './message-fixture.ts';
 export type * from './types.ts';
 
 function start(): void {

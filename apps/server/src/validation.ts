@@ -1,9 +1,19 @@
 import { createHash } from 'node:crypto';
+import { ProtocolError, parseSurface as sharedSurface, parseActionRequest as sharedActionRequest } from '@merlin/protocol';
 import { fail } from './errors.ts';
 import type { ActionDescriptor, ActionRequest, ArtifactRef, Json, JsonObject, Source, Surface, SurfaceKind } from './types.ts';
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EVENT_TYPE = /^[A-Za-z][A-Za-z0-9._:/-]{0,127}$/;
+/** Shared structural validation supplements (not replaces) tighter Core auth, payload,
+ * transactional and endpoint-specific guardrails and stable error codes. */
+export function protocolBoundary<T>(parse: (value: unknown) => T, value: unknown, label: string): T {
+  try { return parse(value); }
+  catch (error) {
+    if (error instanceof ProtocolError) fail(400,'protocol_invalid',label+' violates the v0 protocol',{code:error.code,path:error.path});
+    throw error;
+  }
+}
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const MAX_BODY_BYTES = 128 * 1024;
 const MAX_JSON_DEPTH = 16;
@@ -188,14 +198,14 @@ export function surface(value: unknown, projectId: string): Surface {
   if (new Set(actions.map(a=>a.id)).size !== actions.length) fail(400,'duplicate_action','action IDs must be unique per surface');
   const s: Surface={ id:id(o.id,'surface.id'),projectId,kind:o.kind as SurfaceKind,title:str(o.title,'surface.title',140),revision:revision(o.revision),state:jsonObject(o.state,'surface.state'),actions };
   if (o.artifact !== undefined) s.artifact=artifactRef(o.artifact);
-  return s;
+  return protocolBoundary(sharedSurface,s,'surface');
 }
 
 export function actionRequest(value: unknown, projectId: string): ActionRequest {
   const o=asObject(value);
   onlyKeys(o,['id','projectId','surfaceId','actionId','expectedRevision','input']);
   if (o.projectId !== projectId) fail(400,'scope_mismatch','action belongs to another project');
-  return {id:id(o.id,'id'),projectId,surfaceId:id(o.surfaceId,'surfaceId'),actionId:id(o.actionId,'actionId'),expectedRevision:revision(o.expectedRevision,'expectedRevision'),input:jsonObject(o.input,'input')};
+  return protocolBoundary(sharedActionRequest,{id:id(o.id,'id'),projectId,surfaceId:id(o.surfaceId,'surfaceId'),actionId:id(o.actionId,'actionId'),expectedRevision:revision(o.expectedRevision,'expectedRevision'),input:jsonObject(o.input,'input')},'action request');
 }
 
 export function eventPayload(source: Source, type: string, raw: unknown): JsonObject {

@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { CoreError, fail } from './errors.ts';
 import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
+import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } from './message-fixture.ts';
 import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
 import type { Authenticator, Event, Principal, RegisteredAction, Surface } from './types.ts';
 
@@ -82,7 +83,7 @@ export function createCoreServer(options:CoreServerOptions) {
   const {store,auth}=options;
   const fixtureMode=auth.mode==='local-fixture';
   const registry=new Map<string,RegisteredAction>();
-  if(fixtureMode) for(const [key,handler] of counterFixtureActions) registry.set(key,handler);
+  if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
   for(const [key,handler] of options.actions??[]) {
     if(registry.has(key)) throw new Error('Duplicate server action ID: '+key);
     id(key,'action ID');
@@ -248,10 +249,21 @@ export function createCoreServer(options:CoreServerOptions) {
           }catch(err){if(!(err instanceof CoreError)||err.code!=='surface_not_found')throw err;}
           responseJSON(res,201,{...registerSurface(projectId,makeCounterFixture(projectId,sid)),fixture:true});return;
         }
+        if(req.method==='POST'&&parts[5]==='bootstrap-message'&&parts.length===6){
+          const body=await readBody(req);onlyKeys(body,['surfaceId']);
+          const sid=body.surfaceId===undefined?'message-service':id(body.surfaceId,'surfaceId');
+          try{
+            const existing=store.getSurface(projectId,sid);
+            if(existing.state.fixture!==true||existing.state.mode!=='synthetic_fixture'||!existing.actions.some(a=>isMessageFixtureAction(a.id))) fail(409,'surface_exists','Surface ID is already in use');
+            responseJSON(res,200,{surface:existing,event:null,replayed:true,fixture:true});return;
+          }catch(err){if(!(err instanceof CoreError)||err.code!=='surface_not_found')throw err;}
+          responseJSON(res,201,{...registerSurface(projectId,makeMessageFixture(projectId,sid)),fixture:true});return;
+        }
         if(req.method==='POST'&&parts[5]==='surfaces'&&parts.length===6){
           const body=await readBody(req);
           const s=parseSurface(body,projectId);
           if(s.state.fixture!==true||s.actions.some(a=>!a.id.startsWith('fixture.')))fail(400,'fixture_only','Fixture registration requires explicitly labeled fixture state and fixture action IDs');
+          if(s.actions.some(a=>isMessageFixtureAction(a.id)))fail(400,'fixture_only','Use the trusted message-service bootstrap for message fixture actions');
           responseJSON(res,201,{...registerSurface(projectId,s),fixture:true});return;
         }
         if(req.method==='POST'&&parts[5]==='sessions'&&parts.length===6){
