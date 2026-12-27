@@ -1,0 +1,26 @@
+{
+  "name": "@merlin/landing",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs",
+    "build:site": "node scripts/build-site.mjs",
+    "test:site": "node test/site-browser.mjs",
+    "test:power": "node test/power-browser.mjs"
+  },
+  "devDependencies": {
+    "vite": "^6.1.0",
+    "playwright": "^1.51.0"
+  },
+  "dependencies": {
+    "@merlin/presence-visual": "0.1.0"
+  }
+}
