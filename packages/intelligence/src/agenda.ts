@@ -71,7 +71,10 @@ function ready(s: State, r: Registry, j: Job): Next {
   if (j.replaces && !['superseded', 'verified', 'regressed'].includes(job(s, j.replaces)?.phase ?? '')) {
     return quiet('awaiting_terminal');
   }
-  if (j.after.some(id => job(s, id)?.phase !== 'verified')) return blocked('dependency', j);
+  if (j.after.some(id => {
+    const dep = job(s, id);
+    return dep?.phase !== 'verified' || dep.blockedBy?.length;
+  })) return blocked('dependency', j);
   const current = currentTarget(s, j);
   if (j.target && !current) return blocked('stale_target', j);
   if (conflicts(s, j.expected, j.replaces ?? j.id).length) return blocked('constraint_conflict', j);
@@ -158,6 +161,8 @@ export function decide(s: State, r: Registry): Next {
     held ??= next;
   }
   if (held) return held;
+  const unresolved = s.jobs.find(j => j.controlIssue && (j.phase === 'running' || j.phase === 'stopping'));
+  if (unresolved) return blocked(unresolved.controlIssue!, unresolved);
   const issue = s.jobs.find(j => ['review', 'blocked', 'failed', 'regressed', 'unknown'].includes(j.phase));
   if (issue) return blocked(issue.reason ?? issue.phase, issue);
   if (s.jobs.some(j => j.phase === 'waiting')) return quiet('awaiting_evidence');

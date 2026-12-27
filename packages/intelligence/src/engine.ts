@@ -5,10 +5,10 @@ import {
 } from './boundary.ts';
 import { bounded, Inbox } from './inbox.ts';
 import { Journal, flag } from './journal.ts';
-import { compileObserved, replay, type Capture, type Compilation } from './proof.ts';
+import { approvalBasis, compileObserved, replay, type Capture, type Compilation } from './proof.ts';
 import { applyReceipt, validateReceipt } from './receipts.ts';
 import type { Command, Host, Next, Options, Receipt, State } from './types.ts';
-import { grade, job, reconcile, surface, valueAt } from './workspace.ts';
+import { grade, job, reconcile, refreshDependencies, surface, valueAt } from './workspace.ts';
 
 /** A single authenticated owner/project lane. All await boundaries are outside the journal. */
 export class Intelligence {
@@ -83,8 +83,14 @@ export class Intelligence {
   compile(capture: Capture): Compilation {
     check(this.#fresh && this.#state.workspace?.cursor === this.#state.frontier, 'refresh_required');
     const result = compileObserved(this.#state, capture);
-    if (result.status === 'proposed' && !this.#state.intents.some(i => i.id === result.requirement.id)) {
-      this.#db.write('intent_proposed', s => { s.intents.push(structuredClone(result.requirement)); }, result.requirement.id);
+    if (result.status === 'proposed') {
+      const { id } = result.requirement;
+      check(!this.#state.intents.some(i => i.id === id && i.status === 'approved'), 'already_approved');
+      this.#db.write('intent_proposed', s => {
+        if (!s.intents.some(i => i.id === id)) s.intents.push(structuredClone(result.requirement));
+        s.proposedAgainst = s.proposedAgainst.filter(v => v.id !== id);
+        s.proposedAgainst.push({ id, basis: approvalBasis(s) });
+      }, id);
     }
     return result;
   }
@@ -111,7 +117,14 @@ export class Intelligence {
       const violated = s.protections.filter(f => valueAt(s, f) !== f.value);
       for (const f of violated) details.push(f.objectId + '/' + f.property);
       grade(s, target, { revision, verdict: violated.length ? 'failed' : result.status, details: [...new Set(details)],
-        ...(result.status === 'needs_review' ? { reviewId: result.reviewId } : {}) });
+        artifactRevision: result.candidate.artifact.revision,
+        measurements: result.checks.map(({ objectId, property, actual, passed }) => ({ objectId, property, actual, passed })),
+        actions: result.trace.map(({ actionId, expectedRevision, resultRevision }) =>
+          ({ actionId, expectedRevision, resultRevision })),
+        ...(result.status === 'needs_review' ? { reviewId: result.reviewId, human: 'pending' } :
+          result.reviewEventId ? { reviewEventId: result.reviewEventId, human: result.status === 'passed' ? 'approved' : 'rejected' } : {}),
+      });
+      refreshDependencies(s);
     }, j.id);
   }
 

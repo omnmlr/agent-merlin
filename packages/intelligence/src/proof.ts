@@ -5,7 +5,31 @@ import {
 import { compileIntent, verifyRequirement, type CompileResult, type ReplayDriver, type VerificationResult } from '@merlin/intent';
 import { check, digest } from './boundary.ts';
 import type { Host, Job, State } from './types.ts';
-import { surface } from './workspace.ts';
+import { active, compatible, surface, valueAt } from './workspace.ts';
+
+// Two independently valid plans can conflict. Recompile against the new guard
+// set if anything relevant changed since the owner saw this proposal.
+export function approvalBasis(s: State) {
+  return digest({
+    selection: s.selection, approved: s.intents.filter(r => r.status === 'approved').map(r => r.id),
+    protect: s.protections, commitments: s.jobs.filter(active).flatMap(j => j.expected),
+  });
+}
+
+export function approve(s: State, req: Requirement) {
+  check(s.proposedAgainst.find(entry => entry.id === req.id)?.basis === approvalBasis(s), 'approval_context_changed');
+  const scope = parseJsonRecord(req.spec.scope);
+  check(Array.isArray(req.spec.checks), 'missing_checks');
+  for (const raw of req.spec.checks) {
+    const c = parseJsonRecord(raw);
+    for (const fact of s.jobs.filter(active).flatMap(j => j.expected)) {
+      if (fact.surfaceId !== scope.surfaceId || fact.objectId !== c.objectId || fact.property !== c.property) continue;
+      check(compatible(c, fact.value), 'commitment_conflict');
+    }
+  }
+  req.status = 'approved';
+  s.proposedAgainst = s.proposedAgainst.filter(v => v.id !== req.id);
+}
 
 /** Only for authenticated, independently collected evidence. Never bind this to public user.* ingress. */
 export interface Capture {
@@ -21,6 +45,7 @@ export function compileObserved(s: State, capture: Capture): Compilation {
   const source = surface(s, selected?.surfaceId);
   check(s.workspace && selected && source, 'selection_required');
   assertSelectionRevision(source, selected);
+  check(s.protections.every(f => valueAt(s, f) === f.value), 'protected_regression');
   const observation = parseEvent(capture.observation);
   const correction = parseEvent(capture.correction);
   parseArtifactRef(observation.payload.artifact);

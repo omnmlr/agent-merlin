@@ -1,8 +1,9 @@
 import { assertSelectionRevision, parseId, parseJsonRecord, validateActionRequest } from '@merlin/protocol';
 import { check, digest, proposal, type Direction, type Fact, type Proposal, type Registry } from './boundary.ts';
+import { approve } from './proof.ts';
 import { flag } from './journal.ts';
 import type { Job, ModelContext, State } from './types.ts';
-import { agent, anchor, conflicts, contextKey, currentTarget, job, name, sameField, surface, valueAt } from './workspace.ts';
+import { agent, anchor, conflicts, contextKey, currentTarget, job, matchesArtifact, name, sameField, surface, valueAt } from './workspace.ts';
 
 export function ask(s: State, text: string, choices: Proposal[] = []) {
   const basis = contextKey(s);
@@ -68,7 +69,8 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
     const req = s.intents.find(q => q.id === p.intentId && q.status === 'approved');
     const scope = parseJsonRecord(req?.spec.scope);
     check(req && target && scope.surfaceId === target.surfaceId &&
-      (!target.objectId || scope.objectId === target.objectId), 'unapproved_or_foreign_intent');
+      scope.objectId === target.objectId &&
+      matchesArtifact(scope.artifact, surface(s, target.surfaceId)?.artifact), 'unapproved_or_foreign_intent');
     check(!expected.length, 'use_one_verification_contract');
   }
   const problems = conflicts(s, expected, previous && p.kind === 'work' && p.relation !== 'after' ? previous.id : undefined);
@@ -96,6 +98,8 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
   const next: Job = {
     id, order: s.lastUserSeq, request: p, target, after, phase: 'queued', edits: [], attempt: 0, expected,
   };
+  const sourceArtifact = surface(s, target?.surfaceId)?.artifact;
+  if (sourceArtifact) next.sourceArtifact = sourceArtifact;
   if (target?.objectId && s.selection?.surfaceId === target.surfaceId && s.selection.objectId === target.objectId) {
     next.selection = s.selection;
   }
@@ -186,6 +190,8 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
         }
       }
       check(!conflicts(s, j.expected, j.id).length, 'conflicting_direction');
+      if (j.sourceArtifact) check(matchesArtifact(j.sourceArtifact, current.artifact), 'unsafe_rebind');
+      if (current.artifact) j.sourceArtifact = current.artifact;
       j.target.revision = p.revision;
       j.attempt++;
       break;
@@ -210,7 +216,7 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
       check(s.workspace?.project.revision === scope.projectRevision && current &&
         current.revision === scope.surfaceRevision && current.artifact &&
         digest(current.artifact) === digest(scope.artifact), 'stale_intent');
-      req.status = 'approved';
+      approve(s, req);
       break;
     }
     case 'use':

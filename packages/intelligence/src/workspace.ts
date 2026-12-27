@@ -1,4 +1,4 @@
-import { type JsonRecord, type Surface } from '@merlin/protocol';
+import { parseArtifactRef, type JsonRecord, type Surface } from '@merlin/protocol';
 import { check, digest, type Fact, type Ref, type Suggestion, type Workspace } from './boundary.ts';
 import { flag } from './journal.ts';
 import type { Anchor, Job, State } from './types.ts';
@@ -10,6 +10,17 @@ export const name = (f: Ref) => [f.surfaceId, f.objectId, f.property].join('/');
 export const sameField = (a: Ref, b: Ref) => name(a) === name(b);
 export const contradicts = (a: Fact, b: Fact) => sameField(a, b) && a.value !== b.value;
 export const active = (j: Job) => !['cancelled', 'superseded', 'failed'].includes(j.phase);
+
+export function matchesArtifact(original: unknown, current: Surface['artifact']): boolean {
+  const pin = parseArtifactRef(original);
+  return !!current && pin.id === current.id && pin.kind === current.kind &&
+    (!pin.sha256 || !!current.sha256) && (current.revision > pin.revision || digest(current) === digest(pin));
+}
+
+export function compatible(c: JsonRecord, value: Fact['value']): boolean {
+  return c.op === 'eq' ? value === c.expected : typeof value === 'number' && typeof c.expected === 'number' &&
+    (c.op === 'lte' ? value <= c.expected : c.op === 'gte' && value >= c.expected);
+}
 
 function record(value: unknown): value is JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -75,10 +86,7 @@ export function conflicts(s: State, facts: Fact[], ignore?: string): string[] {
       if (!record(spec.scope) || spec.scope.surfaceId !== f.surfaceId || !Array.isArray(spec.checks)) continue;
       for (const c of spec.checks) {
         if (!record(c) || c.objectId !== f.objectId || c.property !== f.property) continue;
-        const compatible = c.op === 'eq' ? c.expected === f.value :
-          typeof f.value === 'number' && typeof c.expected === 'number' &&
-          (c.op === 'lte' ? f.value <= c.expected : f.value >= c.expected);
-        if (!compatible) problems.add('intent:' + req.id);
+        if (!compatible(c, f.value)) problems.add('intent:' + req.id);
       }
     }
   }
@@ -106,14 +114,21 @@ function readTurn(s: State, j: Job) {
   const worker = agent(s, j.sessionId);
   if (!worker || worker.threadId !== j.threadId || worker.connection !== 'attached' ||
     worker.phase === 'uncertain' || worker.phase === 'disconnected') {
-    flag(s, 'reconcile_session', j.id);
+    if (j.controlIssue !== 'reconcile_session') flag(s, 'reconcile_session', j.id);
+    j.controlIssue = 'reconcile_session';
     return;
   }
-  if (worker.activeTurnId === j.turnId) return;
+  if (worker.activeTurnId === j.turnId) {
+    delete j.controlIssue;
+    return;
+  }
   if (worker.lastTurnId !== j.turnId || !['completed', 'interrupted', 'failed'].includes(worker.phase)) {
-    flag(s, 'unmatched_turn', j.id);
+    if (j.controlIssue !== 'unmatched_turn') flag(s, 'unmatched_turn', j.id);
+    j.controlIssue = 'unmatched_turn';
     return;
   }
+  delete j.controlIssue;
+  delete j.reason;
   if (j.stoppingFor) {
     j.phase = j.stoppingFor === 'replace' ? 'superseded' : 'cancelled';
     if (worker.phase === 'completed') flag(s, 'finished_before_interrupt', j.id);
@@ -144,9 +159,25 @@ export function grade(s: State, j: Job, verdict: NonNullable<Job['evidence']>) {
 }
 
 function observeEffect(s: State, j: Job) {
-  const current = surface(s, j.target?.surfaceId);
-  if (!current || !j.target) {
-    j.reason = 'missing_target';
+  if (!j.target) {
+    j.reason = 'no_postcondition';
+    return;
+  }
+  const current = surface(s, j.target.surfaceId);
+  if (!current || (j.sourceArtifact && !matchesArtifact(j.sourceArtifact, current.artifact))) {
+    const reason = current ? 'artifact_lineage_lost' : 'missing_target';
+    if (j.reason !== reason) {
+      delete j.evidence;
+      block(s, j, reason);
+    }
+    return;
+  }
+  if (j.reason === 'missing_target' || j.reason === 'artifact_lineage_lost') {
+    j.phase = 'waiting';
+    j.reason = 'awaiting_evidence';
+  }
+  if (j.request.kind === 'work' && j.sourceArtifact && current.artifact!.revision <= j.sourceArtifact.revision) {
+    j.reason = 'awaiting_build';
     return;
   }
   if (current.revision <= j.target.revision ||
@@ -168,7 +199,28 @@ function observeEffect(s: State, j: Job) {
   grade(s, j, {
     revision: current.revision, verdict: missing.length ? 'blocked' : changed.length ? 'failed' : 'passed',
     details: changed.map(name),
+    ...(current.artifact ? { artifactRevision: current.artifact.revision } : {}),
+    measurements: facts.flatMap(f => {
+      const actual = valueAt(s, f);
+      return actual === undefined ? [] : [{ objectId: f.objectId, property: f.property, actual, passed: actual === f.value }];
+    }),
   });
+}
+
+// after[] points strictly to older jobs. Walk once in creation order so a
+// regression revokes downstream eligibility without erasing past measurements.
+export function refreshDependencies(s: State) {
+  const certified = new Set<string>();
+  for (const j of s.jobs) {
+    const missing = j.after.filter(id => !certified.has(id));
+    if (missing.length) {
+      if (!j.blockedBy && ['running', 'verified', 'waiting'].includes(j.phase)) flag(s, 'dependency_regressed', j.id);
+      j.blockedBy = missing;
+    } else {
+      delete j.blockedBy;
+      if (j.phase === 'verified') certified.add(j.id);
+    }
+  }
 }
 
 /** A fresh read is the authoritative join of effects, session history and observations. */
@@ -195,18 +247,19 @@ export function reconcile(s: State, w: Workspace) {
   if (s.focus && !surface(s, s.focus.surfaceId)) s.focus = null;
   s.proposals = s.proposals.filter(p => p.changes.every(c => surface(s, c.surfaceId)?.revision === p.surfaceRevision));
   for (const g of s.protections) {
-    if (valueAt(s, g) !== g.value) flag(s, 'protected_regression:' + name(g));
+    if (valueAt(s, g) !== g.value && (!old || valueAt({ ...s, workspace: old }, g) === g.value)) {
+      flag(s, 'protected_regression:' + name(g));
+    }
   }
   for (const j of s.jobs) {
     if (s.pending?.jobId === j.id || s.uncertain?.jobId === j.id) continue;
     if (j.phase === 'running' || j.phase === 'stopping') readTurn(s, j);
-    if (['waiting', 'regressed', 'verified', 'review'].includes(j.phase) || j.reason === 'missing_evidence') {
+    if (['waiting', 'regressed', 'verified', 'review'].includes(j.phase) ||
+      ['missing_evidence', 'missing_target', 'artifact_lineage_lost'].includes(j.reason ?? '')) {
       observeEffect(s, j);
     }
-    if (j.after.some(dep => job(s, dep)?.phase !== 'verified') && ['running', 'verified'].includes(j.phase)) {
-      flag(s, 'dependency_regressed', j.id);
-    }
   }
+  refreshDependencies(s);
   if (s.question && contextKey(s) !== s.question.basis) {
     s.question = null;
     flag(s, 'clarification_expired');

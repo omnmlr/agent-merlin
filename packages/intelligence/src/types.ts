@@ -1,4 +1,4 @@
-import type { ActionRequest, Event, JsonRecord, Requirement, Selection } from '@merlin/protocol';
+import type { ActionRequest, ArtifactRef, Event, JsonRecord, Requirement, Selection } from '@merlin/protocol';
 import type { ReplayDriver } from '@merlin/intent';
 import type { Agent, Catalog, Fact, Proposal, Suggestion, Workspace } from './boundary.ts';
 
@@ -11,6 +11,9 @@ export interface Job {
   request: Exclude<Proposal, { kind: 'show' }>;
   target: Anchor | null;
   selection?: Selection;
+  sourceArtifact?: ArtifactRef;
+  blockedBy?: string[];
+  controlIssue?: 'reconcile_session' | 'unmatched_turn';
   after: string[];
   replaces?: string;
   phase: Phase;
@@ -26,6 +29,11 @@ export interface Job {
     verdict: 'passed' | 'failed' | 'blocked' | 'needs_review';
     details: string[];
     reviewId?: string;
+    reviewEventId?: string;
+    human?: 'pending' | 'approved' | 'rejected';
+    artifactRevision?: number;
+    measurements?: { objectId: string; property: string; actual: Fact['value']; passed: boolean }[];
+    actions?: { actionId: string; expectedRevision: number; resultRevision: number }[];
   };
   intentId?: string;
   interruptRequested?: boolean;
@@ -88,6 +96,7 @@ export interface State {
   protections: Fact[];
   proposals: (Suggestion & { conflicts: string[] })[];
   intents: Requirement[];
+  proposedAgainst: { id: string; basis: string }[];
   question: Question | null;
   speech: { utterance: number; part: number; closed: boolean; anchor: string } | null;
   pending: Command | null;

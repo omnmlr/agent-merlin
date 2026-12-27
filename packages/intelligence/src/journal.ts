@@ -13,7 +13,7 @@ export interface Trace {
 function empty(projectId: string, actorId: string): State {
   return {
     version: 1, projectId, actorId, workspace: null, lastUserSeq: 0, frontier: 0,
-    focus: null, selection: null, goalId: null, jobs: [], protections: [], proposals: [], intents: [],
+    focus: null, selection: null, goalId: null, jobs: [], protections: [], proposals: [], intents: [], proposedAgainst: [],
     question: null, speech: null, pending: null, uncertain: null, resumeSession: null, paused: false,
     changedAt: 0, planning: null, alerts: [],
   };
@@ -55,6 +55,7 @@ export class Journal {
       const row = this.#db.prepare('SELECT revision,body FROM intelligence WHERE singleton=1').get()!;
       this.#revision = Number(row.revision);
       this.#state = JSON.parse(String(row.body)) as State;
+      this.#state.proposedAgainst ??= [];
       check(this.#state.version === 1 && this.#state.projectId === projectId && this.#state.actorId === actorId,
         'incompatible_journal');
       if (this.#state.pending || this.#state.planning || this.#state.speech?.closed === false) {
