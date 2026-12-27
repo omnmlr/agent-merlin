@@ -21,7 +21,7 @@ To try the actual persistent message-service fixture via the authenticated API, 
 - Working isolated Forme website fixture with Inspect and Interact modes, direct revisioned style actions, page switching, and synthetic bag count. The iframe has an opaque origin and CSP, with a nonce-bound, source-checked message bridge; it cannot access parent DOM/cookies.
 - Stable Selection handoff and exact revision in user events, typed direction/correction composer, observable event timeline, local proposal/approval of uncompiled requirements.
 - Project switching, empty/new workspace, local fixture persistence, generic registered action controls, simulator renderer matching the message-service fixture state, and plain document/media views.
-- Voice recording/review shell is explicitly local-only and transient; Deepgram transcription and live inference are not connected.
+- Real recorded push-to-talk via the browser voice runtime: local PCM preview and optional authenticated Core transcription with explicit owner consent. No streaming voice inference or automatic agent dispatch.
 - Trusted live preview paths must be explicitly registered under same-origin /api/artifacts/ or /preview/. Generated frames are sandboxed. External URLs are not automatically opened. Managed-agent dispatch is documented below. Arbitrary generated preview serving still requires its own registered artifact integration.
 
 ## Managed worker controls
@@ -74,8 +74,8 @@ required.
 
 The centered, CSS-native silver-blue presence floats above the conversation
 island when the workspace is empty and compresses into the composer beside
-working surfaces. Its label and animation respond to real local recording,
-pending Core requests, observed worker state, pending approvals, interruption
+working surfaces. Its label and animation respond to actual microphone permission, local recording, preview,
+consent, recorded transcription, pending Core requests, observed worker state, pending approvals, interruption
 requests and actual Core receipts. Neither a local fixture nor an unobserved
 worker is represented as live inference. An observed completed turn is not
 a claim that its task or regression passed. Reduced motion removes all
@@ -112,7 +112,66 @@ The optional frame manifest records real elapsed screenshot times, suitable
 for a local silent FFmpeg export. The test checks actual black canvas,
 pointer interaction, reduced-motion pixel stability, scoped synthetic worker
 approval, non-overlapping desktop inspection and the mobile sheet. It does
-not simulate live model work, sponsor access, or audio transcription.
+not simulate live model work, sponsor access, or a completed transcription.
+
+## Private recorded voice notes
+
+The composer opens an explicit voice dialog; it never activates the
+microphone on open. The scoped `@merlin/voice-runtime` host inherits the
+current Core connection's same-origin session or memory-only local bearer
+without exposing it to UI text, URLs, persistent storage or generated
+artifact frames.
+
+- The dialog discovers the selected project's authenticated sponsor capability
+  once and uses its actual configured PCM limits and mode. Standalone,
+  disabled, unavailable or non-owner contexts stay local. The user may
+  explicitly choose local capture while discovery is pending; no hidden
+  provider fallback occurs.
+- An explicit Record gesture starts genuine bounded 16 kHz mono PCM capture.
+  The meter reflects measured peak, not a fabricated waveform. Stop produces
+  a private playable Blob URL, measured duration/size and clipping indication.
+  The SHA-256 and exact take metadata are available in expandable details;
+  audio never autoplays. Closing a local note releases the recording and
+  microphone.
+- Only the current authenticated owner can separately confirm the reviewed
+  exact take of their own voice with no other speaker. Confirmation stays
+  local. A distinct Submit control invokes the runtime's authoritative
+  register/grant/transcribe sequence; Core makes the final policy decision.
+  Fixture results are visibly labelled **Synthetic**, never live Deepgram.
+- A lost or cancelled request is not a confirmed rollback. The original
+  uncertain transcription can be inspected using read-only operation
+  reconciliation; if completion is confirmed but the private transcript
+  is lost, no words are fabricated. Known consent can be explicitly revoked;
+  revocation does not erase earlier provider processing. Remote-attempted local
+  cleanup requires acknowledgement, including Escape/close while pending.
+- The validated transcript opens a private editable review draft. **Use in
+  direction** appends reviewed words to the existing composer draft (within
+  its 4,000-character limit) only on explicit user choice. It never submits a
+  prompt, publishes text or starts an agent. Local audio is tucked into a
+  disclosure while transcription is focal. Raw audio and transcript are not
+  persisted to browser storage or shared workspace activity.
+- Project, identity or role change closes and disposes the scoped session;
+  late capability/capture or response data cannot populate another workspace.
+  The orb and status reflect actual capture, preview, approval, request,
+  transcription, uncertain and revocation phases. Reduced motion and a
+  scrollable narrow-screen dialog remain supported.
+
+Verify the actual UI against a disposable localhost Core with finite
+synthetic Deepgram transport and Chromium's explicit fake microphone:
+
+```sh
+npm run build -w @merlin/web
+CHROMIUM_PATH=/path/to/chromium npm run test:browser:voice-ui -w @merlin/web
+```
+
+The test uses an original non-musical synthetic input tone, actual
+AudioWorklet PCM capture, browser SHA-256, Core ingress, exact consent, private
+transcript review, draft insertion, cancellation/reconciliation, revocation,
+role and stale project guards, local-only mobile capture and track/Blob
+cleanup. The capture/test transport never uses a real microphone, real
+provider, external network or model inference. This is recorded push-to-talk,
+not a streaming speech agent, automatic agent prompt, real-time voice
+conversation or verified native-provider deployment.
 
 ## Verification
 

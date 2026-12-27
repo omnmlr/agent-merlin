@@ -722,3 +722,18 @@ html,body,#root,.app-shell{background:#000}
   .voice-section{gap:9px}
 }
 @media(prefers-reduced-motion:reduce){.voice-level>span{transition:none}.voice-pending-dot{animation:none}}
+
+/* Keep the dialog's close affordance visible; after approval, the local
+   playback moves into an explicit disclosure so real transcription is focal. */
+.voice-modal>header{position:sticky;top:-22px;z-index:5;background:#111116;padding:13px 23px 10px;margin:-22px -23px 0;border-bottom:1px solid #25252c}
+.voice-modal .voice-hero-compact{flex-direction:row;justify-content:flex-start;text-align:left;gap:12px;padding:4px 0}
+.voice-modal .voice-hero-compact .voice-current{justify-items:start;text-align:left}
+.voice-modal .voice-hero-compact .voice-current>strong{font-size:17px}
+.voice-modal .voice-hero-compact .presence,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .voice-hero-compact .presence{width:55px;height:55px}
+.voice-modal .voice-hero-compact .orb-shell,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .voice-hero-compact .orb-shell{width:44px;height:44px}
+.voice-modal .voice-hero-compact .orb-specular,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .voice-hero-compact .orb-specular{width:29px;height:16px;left:6px;top:3px}
+.voice-retained{min-width:0;border:1px solid #2d303c;border-radius:10px;padding:9px 11px;background:#101117}
+.voice-retained>summary{font-size:11px;color:#c0c7db;cursor:pointer;line-height:1.5}
+.voice-retained .voice-preview{margin-top:8px}
+.voice-caution .text-button{justify-self:start;color:#d4c7b6}
+@media(max-width:640px){.voice-modal>header{top:-18px;padding:12px 18px 9px;margin:-18px -18px 0}}

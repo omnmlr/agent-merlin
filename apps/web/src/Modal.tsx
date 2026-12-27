@@ -10,9 +10,10 @@ export function Modal({title,onClose,children,className}:{title:string;onClose:(
     const handler=(e:KeyboardEvent)=>{
       if(e.key==='Escape'){e.preventDefault();currentClose.current();}
       if(e.key==='Tab'){
-        const focusables=[...(dialog.current?.querySelectorAll<HTMLElement>('input:not([disabled]),button:not([disabled]),textarea:not([disabled]),select:not([disabled]),summary,a[href],audio[controls],[tabindex="0"]')??[])];
+        const focusables=[...(dialog.current?.querySelectorAll<HTMLElement>('input:not([disabled]),button:not([disabled]),textarea:not([disabled]),select:not([disabled]),summary,a[href],audio[controls],[tabindex="0"]')??[])].filter(el=>el.getClientRects().length>0);
         if(!focusables.length)return;
         const first=focusables[0],last=focusables.at(-1);
+        if(!dialog.current?.contains(document.activeElement)){e.preventDefault();(e.shiftKey?last:first)?.focus();return;}
         if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
         else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
       }

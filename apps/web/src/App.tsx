@@ -113,13 +113,17 @@ export function App(){
   const selectionEpoch=useRef(0);
   const snapRef=useRef<WorkspaceSnapshot|null>(null);
   const latestClient=useRef<WorkspaceClient|null>(null);
-  const voiceScope=useRef<{client:WorkspaceClient;projectId:string;epoch:number}|null>(null);
+  const voiceScope=useRef<{client:WorkspaceClient;projectId:string;epoch:number;role:WorkspaceSnapshot['role']}|null>(null);
   const composer=useRef<HTMLTextAreaElement>(null);
   const projectMenuRef=useRef<HTMLDivElement>(null);
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
   const closeVoice=()=>{voiceScope.current=null;setVoiceOpen(false);setVoicePresence(null);};
+  useEffect(()=>{
+    const scope=voiceScope.current;
+    if(voiceOpen&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role))closeVoice();
+  },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
   const clearContext=()=>{closeVoice();clearSelection();setFocused(null);setProjectMenu(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     const run=++epoch.current;closeVoice();
@@ -344,7 +348,7 @@ export function App(){
           <textarea rows={1} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
           <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client} onClick={()=>{
               if(!snapshot||!client)return;
-              voiceScope.current={client,projectId:snapshot.project.id,epoch:epoch.current};
+              voiceScope.current={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};
               setVoiceOpen(true);
             }}><Icon name="mic" size={20}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="arrow" size={22}/></button></div>
@@ -354,16 +358,16 @@ export function App(){
     </main>
     {connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
-    {voiceOpen&&snapshot&&voiceScope.current&&<VoicePanel
+    {voiceOpen&&snapshot&&voiceScope.current&&voiceScope.current.client===client&&voiceScope.current.epoch===epoch.current&&voiceScope.current.projectId===snapshot.project.id&&voiceScope.current.role===snapshot.role&&<VoicePanel
       projectId={voiceScope.current.projectId}
       client={voiceScope.current.client instanceof HttpWorkspace?voiceScope.current.client:null}
       owner={snapshot.project.id===voiceScope.current.projectId&&snapshot.role==='owner'}
       online={status==='live'} existingDraft={direction}
-      scopeValid={()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId;}}
+      scopeValid={()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId&&snapRef.current?.role===scope.role;}}
       onClose={closeVoice} onPresence={setVoicePresence}
       onUse={text=>{
         const scope=voiceScope.current;
-        if(!scope||scope.epoch!==epoch.current||latestClient.current!==scope.client||snapRef.current?.project.id!==scope.projectId||!text.trim())return false;
+        if(!scope||scope.epoch!==epoch.current||latestClient.current!==scope.client||snapRef.current?.project.id!==scope.projectId||snapRef.current?.role!==scope.role||!text.trim())return false;
         const joined=direction?direction+'\n'+text:text;
         if(joined.length>4000)return false;
         setDirection(joined);return true;

@@ -38,12 +38,14 @@ export function VoicePanel(props:Props){
   const sessionRef=useRef<VoiceSession|null>(null);
   const [discoveryRun,setDiscoveryRun]=useState(0),[forceLocal,setForceLocal]=useState(false);
   const [url,setUrl]=useState(''),[reviewed,setReviewed]=useState(false),[remoteAck,setRemoteAck]=useState(false);
+  const warningRegion=useRef<HTMLDivElement>(null);
   const [closeWarning,setCloseWarning]=useState(false),[discardWarning,setDiscardWarning]=useState(false),[revocationAttempted,setRevocationAttempted]=useState(false);
   const [text,setText]=useState(''),[used,setUsed]=useState(false),[message,setMessage]=useState('');
   const phase=snapshot?.phase??'idle',take=snapshot?.take,transcript=snapshot?.transcript;
   const remoteAttempted=!!(snapshot?.requestId||snapshot?.consentId||snapshot?.providerDispatched);
   const recording=capturePhases.has(phase),pending=transferPhases.has(phase);
   const transferAllowed=route.kind==='remote'&&owner&&online&&latest.current.scopeValid();
+  const compactPreview=!['preview','approved'].includes(phase);
   const hasAudio=!!take&&!['revoked','cancelled','permission-denied','unavailable','error','idle'].includes(phase);
 
   useEffect(()=>{
@@ -83,6 +85,7 @@ export function VoicePanel(props:Props){
     onPresence({phase,mode:modeOf(route)});
   },[phase,route.kind,route.kind==='remote'?route.cap.mode:undefined,onPresence]);
   useEffect(()=>()=>onPresence(null),[onPresence]);
+  useEffect(()=>{if(closeWarning||discardWarning)warningRegion.current?.scrollIntoView({block:'nearest',behavior:'auto'});},[closeWarning,discardWarning]);
   useEffect(()=>{
     if(!hasAudio){setUrl('');return;}
     try{setUrl(sessionRef.current?.previewUrl()??'');}catch{setUrl('');}
@@ -124,12 +127,19 @@ export function VoicePanel(props:Props){
   };
   const presentation=voicePresentation({phase,mode:modeOf(route)});
   const remaining=Math.max(0,4000-existingDraft.length-(existingDraft?1:0));
+  const audioPreview=hasAudio&&take?<section className="voice-section voice-preview" aria-label="Private recording preview">
+      <div className="voice-section-top"><h3>Private take</h3><span>{duration(take.durationMs)} · {size(take.byteLength)}</span></div>
+      {url&&<audio controls preload="metadata" src={url} aria-label="Local recording playback"/>}
+      <div className="voice-take-meta"><span>16 kHz · mono · PCM WAV</span><span>{take.endedBy==='limit'?'Capture limit reached':'Stopped by you'}</span></div>
+      {take.clippingRatio>0?<p className="error">{(take.clippingRatio*100).toFixed(1)}% clipping detected. Listen before approving; discard and record again if needed.</p>:<p className="fine-print">No clipping measured. Play the recording yourself before confirming.</p>}
+      <details className="voice-detail"><summary>Exact recording details</summary><dl><dt>Take</dt><dd>{take.utteranceId}</dd><dt>Revision</dt><dd>{take.revision}</dd><dt>SHA-256</dt><dd><code>{take.sha256}</code></dd><dt>Samples</dt><dd>{take.sampleCount}</dd><dt>Peak</dt><dd>{Math.round(take.peak*100)}%</dd></dl></details>
+    </section>:null;
   return <Modal title="Voice input" onClose={close} className="voice-modal">
-    <div className="voice-hero">
+    <div className={'voice-hero'+(pending||phase==='transcript-ready'||phase==='complete-no-transcript'||phase==='uncertain'?' voice-hero-compact':'')}>
       <Presence state={presentation}/>
       <div className="voice-current" role="status" aria-live="polite"><strong>{phaseText[phase]}</strong><span className={'voice-mode '+(route.kind==='remote'?'remote':'local')}><i/>{route.kind==='checking'?'Checking Core capabilities':route.kind==='local'?'Local only · no transcription':route.cap.mode==='fixture'?'Synthetic transcription · no live provider':'Deepgram via Core · recorded upload'}</span></div>
     </div>
-    {route.kind==='checking'?<div className="voice-section"><p className="muted">Checking the authenticated workspace's configured voice capability. No microphone or provider request has started.</p><button className="button secondary full" onClick={()=>setForceLocal(true)}>Continue locally</button></div>:route.kind==='local'?<p className="voice-note-caption">{route.reason} Recordings remain private in this tab; closing discards local audio.</p>:<p className="voice-note-caption">Only your own single-speaker recording can be approved for this workspace's {route.cap.mode==='fixture'?'synthetic Deepgram path':'Deepgram transcription'}. Record, preview, confirm, then explicitly submit.</p>}
+    {route.kind==='checking'?<div className="voice-section"><p className="muted">Checking the authenticated workspace's configured voice capability. No microphone or provider request has started.</p><button className="button secondary full" onClick={()=>setForceLocal(true)}>Continue locally</button></div>:route.kind==='local'?<p className="voice-note-caption">{route.reason} Recordings remain private in this tab; closing discards local audio.</p>:<p className="voice-note-caption">{phase==='transcript-ready'?'Review the recovered words before adding them to your direction. This never sends a prompt.':pending?'Your exact approved take is scoped to this Core request.':phase==='uncertain'?'An unknown outcome is not a safe retry. Inspect the existing receipt or revoke known consent.':<>Only your own single-speaker recording can be approved for this workspace's {route.cap.mode==='fixture'?'synthetic Deepgram path':'Deepgram transcription'}. Record, preview, confirm, then explicitly submit.</>}</p>}
     {phase==='idle'&&snapshot&&<div className="voice-section"><button className="button primary full voice-record-button" onClick={start}><Icon name="mic" size={17}/> Record voice note</button><p className="fine-print">Microphone access starts only when you press Record. Up to {Math.floor(snapshot.limits.maxDurationMs/1000)} seconds. No audio plays automatically.</p>{route.kind==='local'&&client&&owner&&online&&<button className="text-button" onClick={()=>{setForceLocal(false);setDiscoveryRun(n=>n+1);}}>Check transcription availability</button>}</div>}
     {recording&&snapshot&&<div className="voice-section voice-capture">
       <div className="voice-time"><strong>{duration(snapshot.progress.durationMs)}</strong><span className="fine-print">of {duration(snapshot.limits.maxDurationMs)}</span></div>
@@ -138,13 +148,7 @@ export function VoicePanel(props:Props){
       <div className="voice-buttons">{phase==='recording'&&<button className="button primary" onClick={()=>operate(s=>s.stop())}><Icon name="stop" size={15}/> Stop recording</button>}<button className="button secondary" onClick={()=>operate(s=>s.cancel())}>Cancel recording</button></div>
       <p className="fine-print">Raw audio stays local. The level reflects actual captured samples.</p>
     </div>}
-    {hasAudio&&take&&<section className="voice-section voice-preview" aria-label="Private recording preview">
-      <div className="voice-section-top"><h3>Private take</h3><span>{duration(take.durationMs)} · {size(take.byteLength)}</span></div>
-      {url&&<audio controls preload="metadata" src={url} aria-label="Local recording playback"/>}
-      <div className="voice-take-meta"><span>16 kHz · mono · PCM WAV</span><span>{take.endedBy==='limit'?'Capture limit reached':'Stopped by you'}</span></div>
-      {take.clippingRatio>0?<p className="error">{(take.clippingRatio*100).toFixed(1)}% clipping detected. Listen before approving; discard and record again if needed.</p>:<p className="fine-print">No clipping measured. Play the recording yourself before confirming.</p>}
-      <details className="voice-detail"><summary>Exact recording details</summary><dl><dt>Take</dt><dd>{take.utteranceId}</dd><dt>Revision</dt><dd>{take.revision}</dd><dt>SHA-256</dt><dd><code>{take.sha256}</code></dd><dt>Samples</dt><dd>{take.sampleCount}</dd><dt>Peak</dt><dd>{Math.round(take.peak*100)}%</dd></dl></details>
-    </section>}
+    {audioPreview&&(compactPreview?<details className="voice-retained"><summary>Private recording · {duration(take!.durationMs)} · {size(take!.byteLength)}</summary>{audioPreview}</details>:audioPreview)}
     {phase==='preview'&&route.kind==='remote'&&<div className="voice-section voice-consent">
       <label className="voice-check"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)} disabled={!transferAllowed}/><span>I reviewed this exact recording of my own voice. It contains no other speaker.</span></label>
       <button className="button secondary full" disabled={!reviewed||!transferAllowed} onClick={confirm}>Confirm reviewed take</button>
@@ -158,7 +162,7 @@ export function VoicePanel(props:Props){
       <p className="fine-print">Edit the words before using them. This adds text to the existing direction, never submits a prompt. {remaining} characters available.</p><button className="button primary full" disabled={used||!text.trim()||text.length>remaining||!transferAllowed} onClick={use}>{used?'Added to direction':'Use in direction'}</button></>:<p className="muted">No words were recovered. There is no transcript to add.</p>}
       <details className="voice-detail"><summary>Timed transcript evidence</summary><p className="fine-print">Word confidence and acoustic labels are not identity verification.</p><div className="voice-words">{transcript.words.slice(0,40).map((w,i)=><div key={i}><span>{w.punctuatedWord??w.word}</span><code>{w.start.toFixed(2)}–{w.end.toFixed(2)} s · {Math.round(w.confidence*100)}%</code></div>)}</div></details>
     </section>}
-    {phase==='uncertain'&&<div className="voice-section voice-caution"><strong>Do not repeat this take.</strong><p className="fine-print">Core may have admitted this recording or consumed provider resources. Cancelling or losing a response does not prove it stopped. A receipt check never resubmits transcription.</p>{snapshot?.providerDispatched&&snapshot.requestId&&<button className="button secondary full" disabled={!transferAllowed} onClick={()=>operate(s=>s.reconcile())}>Inspect original transcription receipt</button>}</div>}
+    {phase==='uncertain'&&<div className="voice-section voice-caution"><strong>Do not repeat this take.</strong><p className="fine-print">{snapshot?.uncertainAt==='revoking'?'Consent revocation was not confirmed. Do not repeat it blindly. A transcription receipt check does not establish that revocation completed.':'Core may have admitted this recording or consumed provider resources. Cancelling or losing a response does not prove it stopped. A receipt check never resubmits transcription.'}</p>{snapshot?.providerDispatched&&snapshot.requestId&&<button className="button secondary full" disabled={!transferAllowed} onClick={()=>operate(s=>s.reconcile())}>Inspect original transcription receipt</button>}</div>}
     {phase==='complete-no-transcript'&&<div className="voice-section voice-caution">Core confirmed completion, but no private transcript was recovered. No text can be added; this UI will not invent a result or repeat the upload.</div>}
     {(phase==='permission-denied'||phase==='unavailable'||phase==='error')&&<p className="error">{phase==='permission-denied'?'Microphone access was denied. Check browser permissions before recording again.':phase==='unavailable'?'A secure browser microphone or PCM capture is unavailable.':'The local PCM recording could not be prepared. Discard it before trying again.'}</p>}
     {phase==='rejected'&&<p className="error">Core rejected this operation. It is not an approval to retry the same recording.</p>}
@@ -166,7 +170,7 @@ export function VoicePanel(props:Props){
     {remoteAttempted&&snapshot?.consentId&&!pending&&phase!=='revoked'&&<div className="voice-section"><button className="button secondary full" disabled={!transferAllowed||revocationAttempted} onClick={revoke}>Revoke this Core consent</button><p className="fine-print">Revocation does not erase earlier provider processing or text you chose to copy.</p></div>}
     {phase==='revoked'&&<p className="fine-print">Core confirmed consent revocation. Prior processing is not represented as erased.</p>}
     {phase!=='idle'&&!recording&&!pending&&<button className="text-button voice-discard" onClick={discard}>Discard local take</button>}
-    {(closeWarning||discardWarning)&&<div className="voice-section voice-caution" role="alert"><strong>Local cleanup only</strong><p>Closing or discarding removes this tab's recording and transcript. It does not undo an admitted Core request or previous provider processing.</p><label className="voice-check"><input type="checkbox" checked={remoteAck} onChange={e=>setRemoteAck(e.target.checked)}/><span>I understand remote work or consent may remain.</span></label><button className="button secondary full" disabled={!remoteAck} onClick={closeWarning?close:discard}>{closeWarning?(pending?'Cancel browser request and close':'Close and discard locally'):'Discard local recording'}</button></div>}
+    {(closeWarning||discardWarning)&&<div className="voice-section voice-caution" role="alert" ref={warningRegion}><strong>Local cleanup only</strong><p>Closing or discarding removes this tab's recording and transcript. It does not undo an admitted Core request or previous provider processing.</p><label className="voice-check"><input type="checkbox" checked={remoteAck} onChange={e=>setRemoteAck(e.target.checked)}/><span>I understand remote work or consent may remain.</span></label><button className="button secondary full" disabled={!remoteAck} onClick={closeWarning?close:discard}>{closeWarning?(pending?'Cancel browser request and close':'Close and discard locally'):'Discard local recording'}</button><button className="text-button" onClick={()=>{setCloseWarning(false);setDiscardWarning(false);setRemoteAck(false);}}>Keep this note open</button></div>}
     {message&&<p role="status" className="voice-result">{message}</p>}
   </Modal>;
 }
