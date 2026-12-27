@@ -1,10 +1,13 @@
-import { canonicalBase64,MAX_CAPTURE_MS,MIME_TYPE,VoiceRuntimeError } from "./wav.ts";
-import type { CaptureMetadata } from "./wav.ts";
+import { canonicalBase64,MAX_CAPTURE_MS,MAX_WAV_BYTES,MIME_TYPE,VoiceRuntimeError,normalizeCaptureLimits } from "./wav.ts";
+import type { CaptureMetadata,VoiceCaptureLimits } from "./wav.ts";
 export interface TakeRef extends CaptureMetadata {utteranceId:string;revision:1;}
 export interface CaptureReceipt {resourceId:string;revision:number;sha256:string;consentId:string;consentStatus:"pending";durationMs:number;mimeType:"audio/wav";}
 export interface ConsentReceipt {consentId:string;status:"granted";expiresAt:string;}
 export interface TimedWord {word:string;punctuatedWord?:string;start:number;end:number;confidence:number;channel:number;speaker?:number;}
 export type SponsorMode="fixture"|"live";
+export type VoiceCapability=
+  {enabled:false;mode:"disabled";deepgram:false;limits:null}|
+  {enabled:true;mode:SponsorMode;deepgram:boolean;limits:Readonly<VoiceCaptureLimits>};
 export interface VoiceEvidence {eventId:string;timestamp:string;requestId:string;mode:SponsorMode;result:"synthetic-fixture"|"provider-response-validated";}
 export interface VoiceTranscript {
   projectId:string;tenantId:string;utteranceId:string;revision:number;actorId:string;sha256:string;
@@ -40,6 +43,16 @@ function invalid():never{throw new VoiceHostError("invalid-receipt");}
 export function assertProjectId(value:string):string{
   if(!id(value))throw new VoiceRuntimeError("invalid-project","A valid scoped Core project is required.");
   return value;
+}
+export function parseCapability(raw:unknown):VoiceCapability{
+  const c=obj(raw);
+  if(c?.enabled===false&&c.mode==="disabled"&&c.deepgram===false)return {enabled:false,mode:"disabled",deepgram:false,limits:null};
+  const l=obj(c?.voiceCapture);
+  if(!c||c.enabled!==true||!mode(c.mode)||typeof c.deepgram!=="boolean"||c.streamingSpeech!==false||
+    !l||!int(l.maxBytes)||!int(l.maxDurationMs)||!int(l.maxJsonBytes)||
+    l.maxBytes>MAX_WAV_BYTES||l.maxDurationMs>MAX_CAPTURE_MS||l.maxJsonBytes!==Math.ceil(l.maxBytes/3)*4+4096)invalid();
+  const limits=normalizeCaptureLimits({maxBytes:l.maxBytes,maxDurationMs:l.maxDurationMs,maxJsonBytes:l.maxJsonBytes});
+  return {enabled:true,mode:c.mode,deepgram:c.deepgram,limits};
 }
 export function parseCapture(raw:unknown,take:Readonly<TakeRef>):CaptureReceipt{
   const c=obj(obj(raw)?.capture);
@@ -143,6 +156,8 @@ export class HttpVoiceHost implements VoiceHost{
       return raw;
     }catch(error){if(error instanceof VoiceHostError)throw error;throw new VoiceHostError(signal.aborted?"cancelled":"transport");}
   }
+  /** Explicit read-only discovery; no provider probe or inference. */
+  async capabilities(signal=new AbortController().signal):Promise<VoiceCapability>{return parseCapability(await this.#call("",null,signal));}
   register(take:Readonly<TakeRef>,bytes:Uint8Array,signal:AbortSignal){
     return this.#call("/voice/captures/register",{utteranceId:take.utteranceId,revision:take.revision,bytesBase64:canonicalBase64(bytes),selfRecorded:true},signal);
   }
