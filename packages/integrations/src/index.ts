@@ -15,3 +15,6 @@ export type {SpriteInspection,SpriteStatus,Checkpoint} from "./fly.ts";
 
 export {SponsorWorkflows,SponsorBudget,FixtureSponsorJournal} from "./workflows.ts";
 export type {SponsorMode,SponsorOperation,SponsorContext,ApprovalStatus,CanonicalArtifact,ArtifactPin,CanonicalMemory,MemorySourceRef,CanonicalUtterance,CanonicalReply,SpeechConsent,SponsorRecords,WorkflowAdmission,SponsorJournal,SponsorAuthorization,SponsorPolicy,SponsorLimit,SponsorUsage,SponsorEvidence,CanonicalTimedTranscript,SponsorWorkflowsConfig,TrustedArtifactRef,TrustedArtifactChunk,TrustedArtifactSource} from "./workflows.ts";
+
+export {BoxCheckpointHandoff} from './box-checkpoint.ts';
+export type {CheckpointReference,ApprovedCheckpoint,CheckpointRequirement,CheckpointEvidence,BoxCheckpointCatalog,BoxCheckpointStage,BoxCheckpointConfig,BoxCheckpointManifest,PreparedBoxCheckpoint} from './box-checkpoint.ts';

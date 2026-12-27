@@ -210,3 +210,72 @@ durable admission, independent concurrency/quota limits across hosts,
 secure temporary memory ownership, real Box connection with authorized
 dedicated folder, and the existing provider-cost and WorkOS staging
 gates. This branch deliberately rejects the source for live mode.
+
+## Box immutable checkpoint handoff (offline experiment)
+
+`BoxCheckpointHandoff` composes the existing trusted artifact source and
+sponsor archive/retrieve workflows. This is an intentionally private,
+fixture-only host module; no Core or orchestration route is added. A demo
+owner first approves and archives a verified existing artifact. A
+read-only trusted checkpoint catalog identifies the exact approved
+checkpoint, requirement approvals, measurement evidence and artifact pin.
+All scope, IDs, revision, approval, digest and relationship checks are
+performed against canonical records; no arbitrary paths, links, user
+content, private prompts, credentials or executable tools are accepted.
+
+`prepare` produces a deterministic v1 manifest, digest and candidate
+canonical artifact descriptor. It does **not** create approval. A host
+must separately register and explicitly approve the exact manifest bytes
+in its canonical artifact store and make them available to its scoped
+trusted source. The manifest is at most 16 KiB, references one already
+pinned immutable artifact up to 8 MiB and at most eight approved
+requirements and sixteen verified evidence records; the checkpoint ID
+and revision derive its immutable manifest artifact ID. Handoff summary
+is derived from the referenced revision and counts; it grants no action
+authority. Only IDs, hashes and approval/revision references cross into
+the manifest. The real canonical records must remain available privately;
+the manifest is not a database backup or a bearer of permissions.
+
+`archive` rechecks canonical checkpoint, approval and independent artifact
+pin, then admits one upload of the exact approved manifest through
+`archiveTrustedArtifact`. The unchanged Box adapter handles multipart
+bounds, provider metadata, budget, durable request/revision fence and
+pin readback. The fixture uses two ordinary independent files (one
+artifact and one manifest) not an unbounded multi-file ZIP or arbitrary
+provider folder. `restore` retrieves the pinned manifest as bytes,
+compares it with the separately regenerated current manifest instead
+of interpreting provider JSON, retrieves the exact pinned artifact, and
+verifies its size/hash before returning bytes, structured references and
+both receipts. Every private release rechecks current authorization and
+canonical evidence. A caller must have prior explicit owner/delegate
+authorization for the exact project and operations; the manifest itself
+cannot delegate or act. For real use the trusted host must also bind the
+checkpoint grant to every underlying workflow operation/admission and
+source read; local checkpoint authorization is checked between these
+operations, and revocation prevents handoff delivery but does not undo
+already authorized provider effects.
+
+The tests keep actual multipart bytes in a finite synthetic Box store,
+archive a binary artifact of 1,048,587 bytes, create a separate approved
+manifest, and retrieve both using a newly instantiated workflow and
+handoff class for a separately authorized delegate. No provider response
+is labeled live. Stale/missing/foreign approval or evidence, unknown
+actor, corrupt manifest/artifact, missing pin, late revocation and
+uncertain upload replay are refused. The journal and budget are shared
+across the fixture instances, modeling rather than claiming durable
+provider recovery. A successful fixture proves the handoff contract,
+not live Box retention, actual independent agent execution or storage
+across independent host restarts.
+
+Native qualification remains a separate owner-authorized step: verify
+actual dedicated Box account/folder, connector permission, usable
+allowance and signed staging identities; verify a real small artifact
+and manifest upload/readback, matching digests/pins, then authorized
+retrieval for a second actor. Box's broad native OAuth permission must
+not be conveyed to an agent or preview. Fly's current connector supports
+50 MiB direct framed upload and 64 MiB per download response, not chunked
+upstream upload, and the app still imposes stricter caps. See [Fly Box
+connector notes](https://fly.io/sprites/ecosystem/) and [Box direct
+upload](https://developer.box.com/guides/uploads/direct/file). This branch
+does not change any provider configuration, billing, deployed routes,
+credentials or the existing Core 80-KiB HTTP limit.
