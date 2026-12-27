@@ -1,0 +1,16 @@
+import {ScopedSyntheticCallClient} from '../../src/scoped-call-client.ts';
+import type {ScopedCallConfirmation,ScopedCallScope} from '../../src/scoped-call-client.ts';
+const gen=Number(new URLSearchParams(location.search).get('g')||1);
+const scope:ScopedCallScope={projectId:'local-voice-test',tenantId:'fixture-tenant',actorId:'fixture-owner',sessionId:'scoped-call-'+gen,sourceGeneration:gen};
+let owner=true,denials=0;
+const client=new ScopedSyntheticCallClient({enabled:true,endpoint:'ws://127.0.0.1:'+location.port+'/merlin-scoped-call-fixture',scope,current:()=>owner});
+const button=(id:string)=>document.querySelector<HTMLButtonElement>(id)!;
+const consent=document.querySelector<HTMLInputElement>('#consent')!;
+const decision:ScopedCallConfirmation={...scope,mode:'local-synthetic',confirmSyntheticInput:true,confirmAutomaticReply:true};
+button('#start').onclick=()=>{if(!consent.checked){denials++;return;}void client.start(decision).catch(()=>{denials++;});};
+button('#pulse').onclick=()=>{client.sendSyntheticInput();};
+button('#mute').onclick=()=>{client.setMuted(!client.snapshot().muted);};
+button('#interrupt').onclick=()=>{client.interrupt();};
+button('#end').onclick=()=>{client.stop();};
+button('#revoke').onclick=()=>{owner=false;client.revoke();};
+Object.assign(window,{scopedCallFixture:{snapshot:()=>client.snapshot(),denials:()=>denials}});
