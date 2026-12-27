@@ -4,6 +4,18 @@ export const MAX_WAV_BYTES=1024*1024;
 export const MAX_SOURCE_RATE=96_000;
 export const MIME_TYPE="audio/wav" as const;
 export type CaptureEnd="user"|"limit";
+export interface VoiceCaptureLimits {maxBytes:number;maxDurationMs:number;maxJsonBytes?:number;}
+export const DEFAULT_CAPTURE_LIMITS:Readonly<VoiceCaptureLimits>=Object.freeze({maxBytes:MAX_WAV_BYTES,maxDurationMs:MAX_CAPTURE_MS});
+export function normalizeCaptureLimits(input:Readonly<VoiceCaptureLimits>=DEFAULT_CAPTURE_LIMITS):Readonly<VoiceCaptureLimits>{
+  if(!input||typeof input!=="object"||!Number.isSafeInteger(input.maxBytes)||input.maxBytes<46||input.maxBytes>MAX_WAV_BYTES||
+     !Number.isSafeInteger(input.maxDurationMs)||input.maxDurationMs<1||input.maxDurationMs>MAX_CAPTURE_MS||
+     (input.maxJsonBytes!==undefined&&(!Number.isSafeInteger(input.maxJsonBytes)||input.maxJsonBytes!==Math.ceil(input.maxBytes/3)*4+4096)))throw new VoiceRuntimeError("invalid-capture-limits","Core capture limits are unavailable or invalid.");
+  return Object.freeze({maxBytes:input.maxBytes,maxDurationMs:input.maxDurationMs,...(input.maxJsonBytes===undefined?{}:{maxJsonBytes:input.maxJsonBytes})});
+}
+export function maxTargetFrames(limits:Readonly<VoiceCaptureLimits>=DEFAULT_CAPTURE_LIMITS):number{
+  const l=normalizeCaptureLimits(limits);
+  return Math.max(1,Math.min(Math.floor(l.maxDurationMs*WAV_SAMPLE_RATE/1000),Math.floor((l.maxBytes-44)/2)));
+}
 export interface MonoRecording {
   samples: Float32Array;
   sourceRate:number;
