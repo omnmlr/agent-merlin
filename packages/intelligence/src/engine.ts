@@ -6,10 +6,13 @@ import {
 } from './boundary.ts';
 import { bounded, Inbox } from './inbox.ts';
 import { Journal, flag } from './journal.ts';
+import { reserve, schedulingPolicy } from './scheduler.ts';
+import { parseManagedFacts, recordOrder, type ManagedOrder } from './managed.ts';
+import { checkpoint, recap } from './checkpoint.ts';
 import { approvalBasis, compileObserved, replay, type Capture, type Compilation } from './proof.ts';
 import { applyReceipt, validateReceipt } from './receipts.ts';
 import type { Command, Host, Next, Options, Receipt, State } from './types.ts';
-import { grade, job, reconcile, refreshDependencies, surface, valueAt } from './workspace.ts';
+import { block, grade, job, reconcile, refreshDependencies, surface, valueAt } from './workspace.ts';
 
 /** A single authenticated owner/project lane. All await boundaries are outside the journal. */
 export class Intelligence {
@@ -33,14 +36,27 @@ export class Intelligence {
     this.#authorize = options.authorize;
     this.#timeout = options.timeoutMs ?? 10000;
     check(Number.isSafeInteger(this.#timeout) && this.#timeout > 0 && this.#timeout <= 120000, 'invalid_timeout');
-    this.#db = new Journal(options.database, options.projectId, options.actorId, options.now ?? Date.now);
+    const config = options.scheduling && schedulingPolicy(options.scheduling, this.#registry);
+    this.#db = new Journal(options.database, options.projectId, options.actorId, options.now ?? Date.now, config);
     this.#inbox = new Inbox(this.#db, this.#registry, this.#timeout, options.model);
   }
 
   get #state(): State { return this.#db.current; }
   briefing(): Briefing { return briefing(this.#state, this.#fresh, this.next()); }
   snapshot(): State { return structuredClone(this.#state); }
+  cursor(): number { return this.#state.workspace?.cursor ?? 0; }
+  hasLookup(): boolean { return !!this.#host.lookup; }
   trace(after = 0) { return this.#db.trace(after); }
+  changes(after: number, limit?: number) { return this.#db.changes(after, limit); }
+  status() {
+    const s = this.#state, view = this.briefing();
+    const tasks = s.jobs.filter(j => j.managed).map(j => checkpoint(s, j, !view.refreshRequired));
+    return structuredClone({ projectId: s.projectId, projectRevision: view.projectRevision,
+      mode: s.schedule?.policy.mode, nextSeq: s.lastUserSeq + 1, taskCursor: this.#db.taskCursor,
+      coreCursor: view.cursor, refreshRequired: view.refreshRequired, observedAt: view.observedAt,
+      budget: view.budget, next: view.next, agents: view.agents, tasks, unresolved: view.unresolvedRequests,
+      artifacts: view.publications ?? [], requirements: view.pins ?? [], recap: recap(tasks, !view.refreshRequired) });
+  }
   takeAlerts() {
     const alerts = structuredClone(this.#state.alerts);
     if (alerts.length) this.#db.write('alerts_read', s => { s.alerts = []; });
@@ -60,6 +76,12 @@ export class Intelligence {
     await receiving;
     return this.next();
   }
+  order(input: ManagedOrder) {
+    check(!this.#closed, 'closed');
+    const result = recordOrder(this.#db, this.#registry, input, this.#fresh);
+    if (result === 'recorded') this.#preflight?.abort();
+    return result;
+  }
   notice(event: Event) { this.#inbox.notice(event); }
   offer(offer: Suggestion) {
     check(this.#fresh && this.#state.workspace?.cursor === this.#state.frontier, 'refresh_required');
@@ -73,6 +95,10 @@ export class Intelligence {
       const raw = await bounded(this.#timeout, new AbortController(), signal => this.#host.read(signal));
       if (generation !== this.#generation) return { kind: 'blocked', reason: 'refresh_superseded' };
       const w = parseWorkspace(raw, this.#state.projectId);
+      const grant = this.#state.schedule;
+      if (grant && raw.managed) w.managed = parseManagedFacts(raw.managed, w);
+      if (grant) check(w.agents.every(a => a.mode === grant.policy.mode &&
+        this.#registry.workers.some(worker => worker.workerId === a.workerId)), 'foreign_directory');
       this.#db.write('observed', s => reconcile(s, w));
       this.#fresh = true;
     } catch {
@@ -160,6 +186,12 @@ export class Intelligence {
     check(requestId !== undefined || unresolved.length <= 1, 'specify_request');
     const c = requestId === undefined ? unresolved[0] : unresolved.find(item => item.requestId === requestId);
     check(!this.#busy && c && this.#host.lookup, 'no_authoritative_lookup');
+    if (this.#state.schedule) this.#db.write('lookup.reserved', s => {
+      const g = s.schedule!;
+      const attempts = g.readbacks[c.requestId] ?? 0;
+      check(attempts < g.policy.maxReadbacks, 'readback_budget');
+      g.readbacks[c.requestId] = attempts + 1;
+    }, c.requestId);
     this.#busy = true;
     try {
       const result = await this.#receipt(c, true);
@@ -188,7 +220,19 @@ export class Intelligence {
         actorId: this.#state.actorId, command: structuredClone(c), revision: this.#state.workspace!.project.revision,
       }, signal)).catch(() => false);
       if (seq !== this.#state.lastUserSeq) return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
-      if (allowed !== true) return { kind: 'blocked', reason: 'policy_denied', jobId: c.jobId };
+      if (allowed !== true) {
+        if (this.#state.schedule) this.#db.write('policy.denied', s => {
+          const target = job(s, c.jobId);
+          if (c.kind === 'resume') s.resumeSession = null;
+          else if (target?.managed) {
+            if (c.kind === 'interrupt' || c.kind === 'steer') {
+              target.reason = 'control_denied';
+              flag(s, 'control_denied', target.id);
+            } else block(s, target, 'policy_denied');
+          }
+        }, c.requestId);
+        return { kind: 'blocked', reason: 'policy_denied', jobId: c.jobId };
+      }
       const observed = await this.refresh();
       if (seq !== this.#state.lastUserSeq || !commandMatches(observed, c) || !commandMatches(this.next(), c)) {
         return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
@@ -198,6 +242,7 @@ export class Intelligence {
         return { kind: 'blocked', reason: 'already_dispatched', jobId: c.jobId };
       }
       this.#db.write('reserved.' + c.kind, s => {
+        reserve(s, c, this.#registry, job(s, c.jobId));
         s.pending = c;
         if (c.kind === 'submit') for (const e of job(s, c.jobId)!.edits) e.delivered = true;
       }, c.requestId, [['dispatch', c.requestId, digest(c)]]);

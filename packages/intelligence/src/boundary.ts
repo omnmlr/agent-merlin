@@ -66,7 +66,7 @@ export type UserInput = z.input<typeof envelope>;
 export type Direction = z.infer<typeof control>;
 export function parseInput(input: unknown) { return envelope.parse(parseJson(input)); }
 
-const worker = z.strictObject({ workerId: id, skills: z.array(id).min(1).max(64) });
+const worker = z.strictObject({ workerId: id, skills: z.array(id).min(1).max(64), resource: id.optional() });
 const binding = z.strictObject({
   capability: id, surfaceId: id, actionId: id,
   // For deterministic writes a host can map an input value to a postcondition.
@@ -117,6 +117,7 @@ export interface Workspace {
   requirements: Requirement[];
   agents: Agent[];
   cursor: number;
+  managed?: import('./managed.ts').ManagedFacts;
 }
 export function parseAgent(raw: unknown, projectId: string): Agent {
   const a = agent.parse(parseJson(raw));

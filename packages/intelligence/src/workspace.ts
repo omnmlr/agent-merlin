@@ -1,6 +1,7 @@
 import { parseArtifactRef, type JsonRecord, type Surface } from '@merlin/protocol';
 import { check, digest, type Fact, type Ref, type Suggestion, type Workspace } from './boundary.ts';
 import { flag } from './journal.ts';
+import { observeManaged } from './managed.ts';
 import type { Anchor, Job, State } from './types.ts';
 
 export const surface = (s: State, id?: string) => s.workspace?.surfaces.find(v => v.id === id);
@@ -129,6 +130,13 @@ function readTurn(s: State, j: Job) {
   }
   delete j.controlIssue;
   delete j.reason;
+  if (j.managed) {
+    j.managed.terminal = worker.phase as 'completed' | 'interrupted' | 'failed';
+    if (j.stoppingFor === 'stop' && worker.phase !== 'interrupted') {
+      flag(s, 'finished_before_interrupt', j.id);
+      delete j.stoppingFor;
+    }
+  }
   if (j.stoppingFor) {
     j.phase = j.stoppingFor === 'replace' ? 'superseded' : 'cancelled';
     if (worker.phase === 'completed') flag(s, 'finished_before_interrupt', j.id);
@@ -263,7 +271,18 @@ export function reconcile(s: State, w: Workspace) {
   for (const j of s.jobs) {
     if (s.pending?.jobId === j.id || s.uncertain.some(c => c.kind !== 'resume' && c.jobId === j.id)) continue;
     if (j.phase === 'running' || j.phase === 'stopping') readTurn(s, j);
-    if (['waiting', 'regressed', 'verified', 'review'].includes(j.phase) ||
+    if (j.managed && s.schedule && s.changedAt >= s.schedule.expiresAt) {
+      if (j.phase === 'queued') block(s, j, 'grant_expired');
+      if (j.phase === 'running') {
+        j.phase = 'stopping';
+        j.stoppingFor = 'stop';
+        flag(s, 'grant_expired', j.id);
+      }
+    }
+    if (j.managed && (['waiting', 'regressed', 'verified', 'review', 'completed'].includes(j.phase) ||
+      ['missing_evidence', 'publication_unavailable', 'publication_stale'].includes(j.reason ?? ''))) {
+      observeManaged(s, j);
+    } else if (['waiting', 'regressed', 'verified', 'review'].includes(j.phase) ||
       ['missing_evidence', 'missing_target', 'artifact_lineage_lost'].includes(j.reason ?? '')) {
       observeEffect(s, j);
     }

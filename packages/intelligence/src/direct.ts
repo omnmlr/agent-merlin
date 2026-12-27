@@ -128,7 +128,8 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
   if (previous && p.kind === 'work' && p.relation === 'replace') {
     const withdrawn = new Set([previous.id]);
     for (const child of s.jobs) {
-      if (!child.after.some(dep => withdrawn.has(dep))) continue;
+      if (!child.after.some(dep => withdrawn.has(dep)) &&
+        !(child.managed?.predecessor && withdrawn.has(child.managed.predecessor.jobId))) continue;
       withdrawn.add(child.id);
       if (child.phase === 'queued') stop(s, child, 'replace');
     }

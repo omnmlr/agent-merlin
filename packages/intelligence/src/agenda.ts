@@ -2,6 +2,8 @@ import { parseJsonRecord, validateActionRequest, type JsonRecord } from '@merlin
 import { digest, type Agent, type Registry } from './boundary.ts';
 import type { Command, Job, Next, State, ToolProposal } from './types.ts';
 import { agent, conflicts, contextKey, currentTarget, job, name, surface, valueAt } from './workspace.ts';
+import { budgetIssue, fenceFor, occupied } from './scheduler.ts';
+import { followupIssue } from './managed.ts';
 
 const blocked = (reason: string, j?: Job): Next =>
   ({ kind: 'blocked', reason, ...(j ? { jobId: j.id } : {}) });
@@ -55,6 +57,7 @@ function control(s: State, j: Job, kind: 'interrupt' | 'steer'): Next {
   const base = { sessionId: a.sessionId, threadId: a.threadId, expectedTurnId: a.activeTurnId };
   if (kind === 'steer' && a.reviewIds?.length) return blocked('worker_review_requested', j);
   if (kind === 'interrupt') return { kind: 'dispatch', command: { ...ticket(s, j.id, kind), ...base, kind } };
+  if (j.managed && j.managed.revision !== s.workspace!.project.revision) return blocked('stale_project', j);
   if (j.target && !currentTarget(s, j)) return blocked('stale_target', j);
   const edit = j.edits.find(e => !e.delivered)!;
   return { kind: 'dispatch', command: {
@@ -69,6 +72,8 @@ function available(a: Agent): boolean {
 }
 
 function ready(s: State, r: Registry, j: Job): Next {
+  const issue = followupIssue(s, j);
+  if (issue) return blocked(issue, j);
   if (j.replaces && !['superseded', 'verified', 'regressed'].includes(job(s, j.replaces)?.phase ?? '')) {
     return quiet('awaiting_terminal');
   }
@@ -96,9 +101,14 @@ function ready(s: State, r: Registry, j: Job): Next {
     return { kind: 'dispatch', command: { ...meta, kind: 'action', request } };
   }
 
-  const specialists = r.workers.filter(w => w.skills.includes(req.skill))
+  const qualified = r.workers.filter(w => w.skills.includes(req.skill) &&
+    (!j.assignment || j.assignment.workerId === w.workerId))
     .sort((a, b) => a.skills.length - b.skills.length || a.workerId.localeCompare(b.workerId));
-  if (!specialists.length) return missing(j);
+  if (!qualified.length) return missing(j);
+  const busy = s.schedule ? occupied(s, r) : null;
+  if (busy && busy.workers.size >= s.schedule!.policy.maxConcurrent) return blocked('concurrency_limit', j);
+  const specialists = qualified.filter(w => !busy || !busy.resources.has(w.resource!));
+  if (!specialists.length) return blocked('resource_busy', j);
   // Prefer a connected specialist with context on this surface. Avoid starting an extra worker
   // when the same skill is already available on an idle session.
   const pool = specialists.map(w => s.workspace!.agents.find(a => a.workerId === w.workerId));
@@ -120,12 +130,14 @@ function ready(s: State, r: Registry, j: Job): Next {
   if (prompt.length > 24000) return blocked('handoff_too_large', j);
   return { kind: 'dispatch', command: {
     ...ticket(s, j.id, 'submit'), kind: 'submit', sessionId: a.sessionId, threadId: a.threadId, prompt,
+    ...(s.schedule ? { previousTurnId: a.lastTurnId } : {}),
+    ...(j.managed?.review ? { review: j.managed.review } : {}),
     target: j.target, selection: j.selection ?? null,
   } };
 }
 
 /** Recompute eligibility from observed facts every time. No queue head can starve unrelated work. */
-export function decide(s: State, r: Registry): Next {
+function choose(s: State, r: Registry): Next {
   if (!s.workspace || s.frontier > s.workspace.cursor) return blocked('refresh_required');
   if (s.pending) return quiet('dispatch_in_flight');
   // A lost admission must not remove the owner's ability to interrupt other
@@ -136,8 +148,9 @@ export function decide(s: State, r: Registry): Next {
     if (next.kind === 'dispatch') return next;
     held ??= next;
   }
-  if (s.uncertain.length) return blocked('unknown_admission');
+  if (s.uncertain.length && !s.schedule) return blocked('unknown_admission');
   if (s.resumeSession && !s.paused && s.speech?.closed !== false && !s.question && !s.planning) {
+    if (s.uncertain.some(c => c.kind === 'resume' && c.sessionId === s.resumeSession)) return blocked('unknown_admission');
     const worker = agent(s, s.resumeSession);
     if (!worker) return blocked('unknown_session');
     if (worker.connection === 'attached') return blocked('already_attached');
@@ -165,6 +178,7 @@ export function decide(s: State, r: Registry): Next {
     held ??= next;
   }
   if (s.workspace.agents.some(a => a.reviewIds?.length)) return blocked('worker_review_requested');
+  if (s.uncertain.length) return blocked('unknown_admission');
   if (held) return held;
   const unresolved = s.jobs.find(j => j.controlIssue && (j.phase === 'running' || j.phase === 'stopping'));
   if (unresolved) return blocked(unresolved.controlIssue!, unresolved);
@@ -172,6 +186,19 @@ export function decide(s: State, r: Registry): Next {
   if (issue) return blocked(issue.reason ?? issue.phase, issue);
   if (s.jobs.some(j => j.phase === 'waiting')) return quiet('awaiting_evidence');
   return quiet(s.jobs.some(j => j.phase === 'running') ? 'working' : 'idle');
+}
+
+export function decide(s: State, r: Registry): Next {
+  const next = choose(s, r);
+  if (!s.schedule || next.kind !== 'dispatch') return next;
+  const c = next.command;
+  const worker = c.kind === 'open' ? c.workerId : c.kind === 'action' ? undefined : agent(s, c.sessionId)?.workerId;
+  const target = job(s, c.jobId);
+  if (!worker) return blocked('unregistered_worker', target);
+  const issue = budgetIssue(s, c);
+  if (issue) return blocked(issue, target);
+  const fence = fenceFor(s, r, worker)!;
+  return { kind: 'dispatch', command: { ...c, fence, requestId: digest([c.requestId, fence]) } };
 }
 
 export function commandMatches(next: Next, command: Command) {
