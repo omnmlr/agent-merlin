@@ -31,7 +31,7 @@ curl -s -H "Authorization: Bearer $MERLIN_OWNER_TOKEN" \
   http://127.0.0.1:8787/api/projects/PROJECT_ID/fixture/bootstrap
 ```
 
-The counter is a real deterministic fixture (increment, rename, inspect), not a fake coding-agent result. The separate example-service lane supplies the richer message-service fixture after integration.
+The counter is a real deterministic fixture (increment, rename, inspect), not a fake coding-agent result. The integrated example-service supplies the richer message-service fixture: use the owner-only `fixture/bootstrap-message` route or the root `npm run demo:seed` helper. The actual backend reducer runs on Core, not in a hardcoded UI animation.
 
 ## HTTP
 
@@ -53,6 +53,7 @@ Every project route requires a member of that project. Users outside a project r
 | POST /api/projects/:id/members | {subjectId,role:"collaborator" or "viewer"}; owner only |
 | GET /api/projects/:id/stream?after=N | authenticated SSE event replay followed by live events |
 | POST /api/projects/:id/fixture/bootstrap | {surfaceId?}; local fixture only, owner only, real counter surface |
+| POST /api/projects/:id/fixture/bootstrap-message | {surfaceId?}; local fixture only, owner only, idempotently creates the shared synthetic reservation surface |
 | POST /api/projects/:id/fixture/surfaces | full v0 Surface with state.fixture:true and pre-registered fixture actions; owner only |
 | POST /api/projects/:id/fixture/sessions | explicit fixture:... adapter, observable IDs/status; owner only |
 | POST /api/projects/:id/fixture/sessions/:sid/status | {expectedRevision,status,threadId?,turnId?,metadata?}; synthetic managed session only |
@@ -102,7 +103,7 @@ const core = createCoreServer({store,auth});
 
 Pass additional server-owned actions as a Map<string, RegisteredAction> to createCoreServer. A RegisteredAction is {mutates:boolean,handle(input,surface):{state?:JsonObject,result:JsonObject}}. The handler receives a frozen snapshot, must be synchronous and bounded, and cannot make external side effects inside the SQLite transaction. Generated shell code should execute in a separate authorized worker, not here. For a mutating action the handler returns the new state; Core controls the revision, checks the registered descriptor's schema and emits the committed event. For non-mutating actions it returns only result.
 
-The current package deliberately has local boundary validation/types matching the initial documented v0 contracts, because the shared protocol is developed concurrently. After the protocol lane merges, prefer importing its parse/validation functions and preserving this server's transaction, identity and payload guards. The local JSON-schema implementation is a deliberately bounded subset (object/array/string/number/integer/boolean/null, properties/required/additionalProperties, items, bounds, enum/const, title/description); unsupported keywords fail closed.
+The integrated Core cross-checks the shared `@merlin/protocol` surface, action, event, selection, requirement and revision boundaries while retaining its stricter authorization, transaction, payload and endpoint-specific guards. Its local action schema subset remains deliberately bounded (object/array/string/number/integer/boolean/null, properties/required/additionalProperties, items, bounds, enum/const, title/description); unsupported keywords fail closed. The broader shared schema support is not an automatic expansion of accepted Core actions.
 
 ## Safety / limits (important)
 

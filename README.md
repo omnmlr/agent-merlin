@@ -2,7 +2,31 @@
 
 An open-source, persistent visual collaboration environment for humans and their existing AI agents.
 
-**Status:** early prototype in development for Fly.io Hack-mas 2026. Nothing here claims a live deployment or completed provider integration.
+**Status:** local integration prototype in development for Fly.io Hack-mas 2026. Shared protocol, authenticated Core, adaptive canvas, managed-agent transport, sponsor adapters and a synthetic message-service demonstrator have been assembled. No live provider inference, deployed Sprite, or completed sponsor integration is claimed.
+
+## Try the local prototype
+
+Node 24.24.0 is the verified development/CI runtime (Node 22.13+ required).
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm run typecheck
+npm run build
+npm test
+npm run test:integration
+npm run replay
+```
+
+The replay uses actual authenticated localhost Core and the shared synthetic
+reservation service. It intentionally reports the baseline cancellation
+defect, compares actual and independently specified expected outcomes, and
+records approved but **uncompiled** visual feedback. An exit status of zero
+means the evidence harness worked, not that the defect is fixed.
+
+For a standalone browser fixture, run `npm run demo:web` and open
+http://127.0.0.1:4711/?fixture=1. For the authenticated persistent Core and
+message-service simulator, follow [local integration demo](docs/integration-demo.md).
+See [verification](docs/verification.md) for CI and browser test instructions.
 
 ## Product goal
 

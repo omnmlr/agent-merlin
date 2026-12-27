@@ -1,0 +1,105 @@
+name: Quality gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+
+jobs:
+  verify:
+    name: Typecheck, test, integration and Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        timeout-minutes: 5
+        run: |
+          node --version
+          npm --version
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        timeout-minutes: 3
+        run: npm run typecheck
+
+      - name: Build
+        timeout-minutes: 3
+        run: npm run build
+
+      - name: Workspace tests
+        timeout-minutes: 4
+        run: npm test
+
+      - name: HTTP and workspace integration tests
+        timeout-minutes: 4
+        run: npm run test:integration
+
+      - name: Install Playwright Chromium and OS dependencies
+        timeout-minutes: 7
+        run: npm exec --workspace @merlin/web --offline -- playwright install --with-deps chromium
+
+      - name: Browser QA against production build (local fixture)
+        timeout-minutes: 5
+        env:
+          MERLIN_TEST_URL: http://127.0.0.1:4711/
+          MERLIN_SCREENSHOTS: ${{ runner.temp }}/merlin-screenshots
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/merlin-web.log"
+          npm run preview --workspace @merlin/web -- --port 4711 --strictPort > "$log" 2>&1 &
+          preview_pid=$!
+          cleanup() {
+            status=$?
+            trap - EXIT
+            kill "$preview_pid" 2>/dev/null || true
+            wait "$preview_pid" 2>/dev/null || true
+            if [ "$status" -ne 0 ]; then
+              tail -n 100 "$log" || true
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          ready=false
+          for attempt in {1..45}; do
+            if curl --noproxy '*' --fail --silent --max-time 2 "$MERLIN_TEST_URL" > /dev/null; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$preview_pid" 2>/dev/null; then
+              echo "Preview exited before it became ready." >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "Preview did not become ready." >&2
+            exit 1
+          fi
+          npm run test:browser --workspace @merlin/web

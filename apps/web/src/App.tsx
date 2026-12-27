@@ -159,13 +159,16 @@ export function App(){
   const [feedback,setFeedback]=useState<WorkspaceEvent|undefined>();
   const [initialLoading,setInitialLoading]=useState(true);
   const epoch=useRef(0);
+  // A deliberate selection change wins over a late action receipt.
+  const selectionEpoch=useRef(0);
   const snapRef=useRef<WorkspaceSnapshot|null>(null);
   const latestClient=useRef<WorkspaceClient|null>(null);
   const composer=useRef<HTMLTextAreaElement>(null);
   const projectMenuRef=useRef<HTMLDivElement>(null);
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
-  const clearContext=()=>{setSelection(null);setFocused(null);setInspectorOpen(false);setFeedback(undefined);setProjectMenu(false);setReceipt('');setError('');};
+  const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
+  const clearContext=()=>{clearSelection();setFocused(null);setProjectMenu(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     const run=++epoch.current;
     const list=await next.listProjects();
@@ -228,23 +231,36 @@ export function App(){
     if(!client||snapRef.current?.project.id!==next.projectId)return;
     const current=snapRef.current.surfaces.find(s=>s.id===next.surfaceId);
     if(!current||current.revision!==next.surfaceRevision){setError('That surface changed. Select the object again.');return;}
-    setSelection(next);setInspectorOpen(true);setFeedback(undefined);setError('');
+    selectionEpoch.current++;setSelection(next);setInspectorOpen(true);setFeedback(undefined);setError('');
     void client.appendEvent(next.projectId,'user.selection',{selection:next}).then(event=>setSnapshot(old=>old?.project.id===next.projectId?evolve(old,event):old)).catch(e=>setError(formatError(e)));
   },[client]);
   const applyAction=useCallback(async(surface:Surface,actionId:string,input:Data)=>{
     if(!client||snapRef.current?.project.id!==surface.projectId)return;
-    const active=client;setBusy(true);setError('');
+    const active=client;
+    const selectedAtStart=selection;const selectionRun=selectionEpoch.current;const inspectorWasOpen=inspectorOpen;
+    setBusy(true);setError('');
     try{
       const changed=await active.applyAction({id:crypto.randomUUID(),projectId:surface.projectId,surfaceId:surface.id,actionId,expectedRevision:surface.revision,input});
       if(snapRef.current?.project.id!==surface.projectId||latestClient.current!==active)return;
       if(changed){
         setSnapshot(old=>old?.project.id===surface.projectId?{...old,surfaces:old.surfaces.map(s=>s.id===changed.id&&s.revision<=changed.revision?changed:s)}:old);
-        if(actionId==='preview.set-style'){
-          setSelection(old=>{
-            if(old?.surfaceId!==changed.id||old.objectId!==input.objectId)return old;
-            return {...old,surfaceRevision:changed.revision,properties:{...old.properties,color:input.color??old.properties.color,radius:input.radius??old.properties.radius}};
-          });
-          setFeedback(undefined);
+        // The event stream can publish the new revision before the action
+        // receipt. Restore only this exact user's own selected object, at
+        // the revision that Core/fixture actually committed.
+        const latestRevision=snapRef.current?.surfaces.find(s=>s.id===changed.id)?.revision;
+        if(actionId==='preview.set-style'&&selectionEpoch.current===selectionRun&&
+           selectedAtStart?.projectId===changed.projectId&&selectedAtStart.surfaceId===changed.id&&
+           selectedAtStart.objectId===input.objectId&&selectedAtStart.surfaceRevision===surface.revision&&
+           changed.revision===surface.revision+1&&latestRevision!==undefined&&latestRevision<=changed.revision){
+          const actualStyle=asData(asData(changed.state.styles)[selectedAtStart.objectId]);
+          if(typeof actualStyle.color==='string'){
+            setSelection({...selectedAtStart,surfaceRevision:changed.revision,properties:{
+              ...selectedAtStart.properties,color:actualStyle.color,
+              ...(typeof actualStyle.radius==='number'?{radius:actualStyle.radius}:{}),
+            }});
+            if(inspectorWasOpen)setInspectorOpen(true);
+            setFeedback(undefined);
+          }
         }
       }else{
         const next=await active.getProject(surface.projectId);
@@ -257,7 +273,7 @@ export function App(){
         try{const fresh=await active.getProject(surface.projectId);if(snapRef.current?.project.id===surface.projectId&&latestClient.current===active)setSnapshot(fresh);}catch{/* original conflict visible */}
       }
     }finally{setBusy(false);}
-  },[client]);
+  },[client,selection,inspectorOpen]);
   const submitDirection=async(event:React.FormEvent)=>{
     event.preventDefault();
     if(!client||!snapshot||!direction.trim()||busy)return;
@@ -304,7 +320,8 @@ export function App(){
   };
   const newFixture=async()=>{setToken('');setConnectionBusy(true);try{await install(fixture);setConnectOpen(false);safeReceipt('Using the local synthetic fixture.');}catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}};
   const closePanel=()=>setPanel(null);
-  const openPanel=(value:Panel)=>{setPanel(old=>old===value?null:value);setInspectorOpen(false);};
+  const closeInspector=()=>{selectionEpoch.current++;setInspectorOpen(false);};
+  const openPanel=(value:Panel)=>{setPanel(old=>old===value?null:value);closeInspector();};
   const visible=focused?snapshot?.surfaces.filter(s=>s.id===focused)||[]:snapshot?.surfaces||[];
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
   return <div className="app-shell">
@@ -318,20 +335,20 @@ export function App(){
     </header>
     <main className="workspace">
       <div className="stage-context"><div><span className="tiny-label">Workspace</span><span className="context-divider">/</span><span>{isFixture?'Local demonstration':'Shared working environment'}</span></div><div className="stage-context-right">{snapshot?.surfaces.length??0} {(snapshot?.surfaces.length??0)===1?'surface':'surfaces'}<span className="context-divider">·</span><span>{isFixture?'No agent connected':'Core state'}</span></div></div>
-      <div className="tool-rail" aria-label="Canvas tools"><button className={'rail-button'+(mode==='inspect'?' on':'')} title="Inspect objects" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>setMode('inspect')}><Icon name="pointer" size={21}/></button><button className={'rail-button'+(mode==='interact'?' on':'')} title="Interact with preview" aria-label="Interact with preview" aria-pressed={mode==='interact'} onClick={()=>{setMode('interact');setSelection(null);setInspectorOpen(false);setFeedback(undefined);}}><Icon name="hand" size={21}/></button><span className="rail-divider"/><button className="rail-button" title="Reset surface arrangement" aria-label="Reset surface arrangement" onClick={()=>{reset();setFocused(null);}}><Icon name="grid" size={19}/></button><button className={'rail-button'+(panel==='requirements'?' on':'')} title="Show requirements" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock" size={19}/></button></div>
+      <div className="tool-rail" aria-label="Canvas tools"><button className={'rail-button'+(mode==='inspect'?' on':'')} title="Inspect objects" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>setMode('inspect')}><Icon name="pointer" size={21}/></button><button className={'rail-button'+(mode==='interact'?' on':'')} title="Interact with preview" aria-label="Interact with preview" aria-pressed={mode==='interact'} onClick={()=>{setMode('interact');clearSelection();}}><Icon name="hand" size={21}/></button><span className="rail-divider"/><button className="rail-button" title="Reset surface arrangement" aria-label="Reset surface arrangement" onClick={()=>{reset();setFocused(null);}}><Icon name="grid" size={19}/></button><button className={'rail-button'+(panel==='requirements'?' on':'')} title="Show requirements" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock" size={19}/></button></div>
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><span className="empty-orb"><Icon name="spark" size={29}/></span><h1>Opening workspace.</h1><p>Checking the local Core connection.</p></div>
         :visible.length===0?<div className="empty-canvas"><span className="empty-orb"><Icon name="spark" size={30}/></span><h1>Room for an idea.</h1><p>{isFixture?'This local workspace is empty. Switch to the Forme example, or start by describing what you want to do.':'No surfaces have been registered in this workspace. Directions will be logged to Core.'}</p>{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="button secondary" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={14} style={{transform:'rotate(90deg)'}}/></button>}</div>
         : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)}/>)}</div>}
       </section>
       {isFixture&&snapshot?.surfaces.length!==0&&<div className="canvas-hint"><span className="hint-dot"/>{mode==='inspect'?'Select an object in the preview to direct a change.':'Interact with the working preview. No checkout or real purchase exists.'}</div>}
-      {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={feedback} onClear={()=>{setSelection(null);setInspectorOpen(false);setFeedback(undefined);}} onClose={()=>setInspectorOpen(false)} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
+      {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={feedback} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
       {panel&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} fixture={isFixture} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
       <div className="composer-zone">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}</div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
         <form className="composer" onSubmit={submitDirection}>
-          {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={12}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={()=>{setSelection(null);setInspectorOpen(false);setFeedback(undefined);}}><Icon name="close" size={13}/></button></span></div>}
+          {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={12}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
           <div className="composer-main"><div className="presence" aria-hidden="true"><div className="orb-shell"><div className="orb-core"/></div></div>
           <textarea rows={1} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
           <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" onClick={()=>setVoiceOpen(true)}><Icon name="mic" size={20}/></button>
