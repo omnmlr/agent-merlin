@@ -146,7 +146,7 @@ export class HttpWorkspace implements WorkspaceClient {
     const v=asData(await this.call(this.agentPath(agent.projectId,agent.sessionId)+'/'+operation,{method:'POST',body:JSON.stringify({requestId,...args})}));
     const next=parseAgent(v.agent,agent.projectId,agent.sessionId);
     if(next.threadId!==agent.threadId||next.workerId!==agent.workerId||next.mode!==agent.mode||typeof v.replayed!=='boolean')throw new ApiError('Managed operation receipt does not match the session.',502);
-    if(operation!=='resume'&&v.operation!==operation)throw new ApiError('Managed operation receipt does not match the request.',502);
+    if(operation==='resume'&&(v.status!=='available'||v.mode!==next.mode)||operation!=='resume'&&v.operation!==operation)throw new ApiError('Managed operation receipt does not match the request.',502);
     const submission=operation==='submit'||operation==='steer'||operation==='queue'?promptReceipt(v.result,operation,agent.activeTurnId):undefined;
     return {agent:next,submission,result:v.result,replayed:v.replayed};
   }
@@ -156,7 +156,9 @@ export class HttpWorkspace implements WorkspaceClient {
   async decideApproval(agent:Agent,approvalId:string,requestId:string,expectedDigest:string,decision:Decision){
     const v=asData(await this.call(this.agentPath(agent.projectId,agent.sessionId)+'/approvals/'+encodeURIComponent(approvalId)+'/decide',{method:'POST',body:JSON.stringify({requestId,expectedDigest,decision})}));
     if(v.status!=='decision-sent'||v.approvalId!==approvalId||v.decision!==decision||typeof v.replayed!=='boolean')throw new ApiError('Approval receipt does not match the request.',502);
-    return parseAgent(v.agent,agent.projectId,agent.sessionId);
+    const next=parseAgent(v.agent,agent.projectId,agent.sessionId);
+    if(next.threadId!==agent.threadId||next.mode!==agent.mode||next.workerId!==agent.workerId)throw new ApiError('Approval receipt does not match the session.',502);
+    return next;
   }
 
   subscribe(projectId: string, after: number, onEvent: (event: WorkspaceEvent) => void, onStatus: (status: LinkStatus) => void) {

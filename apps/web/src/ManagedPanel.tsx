@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HttpWorkspace, ApiError } from './api';
 import { Icon } from './icons';
-import { fixtureInstruction, managedEvent, pendingApprovals, preferredSession, previewMatches, promptWithSelection } from './managed';
+import { fixtureInstruction, pendingApprovals, preferredSession, previewMatches, promptWithSelection } from './managed';
 import type { Agent, AgentList, Approval, ApprovalEvent, Decision, Instruction, Operation } from './managed';
 import type { Data, LinkStatus, Selection, WorkspaceSnapshot } from './types';
 
@@ -10,7 +10,7 @@ interface Props {
   onClose:()=>void; onClear:()=>void; scopeGuard:()=>()=>boolean;
 }
 function errorText(e:unknown){return e instanceof Error?e.message:'Managed request could not be confirmed.';}
-const knownRejectedCodes=new Set(['turn_mismatch','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_approval_not_found','approval_digest_mismatch','approval_not_supported','stale_selection','invalid_selection','forbidden','role_required']);
+const knownRejectedCodes=new Set(['live_operation_not_authorized','managed_workspace_claimed','turn_mismatch','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_approval_not_found','approval_digest_mismatch','approval_not_supported','stale_selection','invalid_selection','forbidden','role_required']);
 function rejected(e:unknown){return e instanceof ApiError&&knownRejectedCodes.has(e.code??'');}
 const terminal=(a:Agent)=>!a.activeTurnId&&['idle','completed','failed','interrupted'].includes(a.phase);
 const labels:Record<Operation,string>={submit:'Start turn',steer:'Steer active turn',queue:'Queue after turn',interrupt:'Request interrupt',advance:'Advance queue',detach:'Detach worker',resume:'Reattach session','cancel-queued':'Cancel queued submission'};
@@ -28,12 +28,11 @@ export function ManagedPanel(props:Props){
   const [clock,setClock]=useState(Date.now());
   const running=useRef(false),fetchVersion=useRef(0);
   const contexts=useRef<Instruction[]>([]);
-  const receipt=useRef<{agent:Agent;context?:Instruction}|null>(null);
   const valid=()=>alive.current&&latest.current.client===api&&latest.current.snapshot.role==='owner'&&latest.current.snapshot.project.id===projectId;
   const active=()=>valid()&&latest.current.status==='live';
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;fetchVersion.current++;};},[]);
   useEffect(()=>{
-    fetchVersion.current++;running.current=false;receipt.current=null;contexts.current=[];
+    fetchVersion.current++;running.current=false;contexts.current=[];
     setList(null);setSid('');setWorker('');setDraft('');setReview(null);setInstructions([]);setReady(false);setRefreshing(false);setBusy(false);setUncertain(false);setMessage('');setError('');
   },[api,projectId]);
   const refresh=useCallback(async()=>{
@@ -95,7 +94,7 @@ export function ManagedPanel(props:Props){
     const isPrompt=op==='submit'||op==='steer'||op==='queue', args:Data={};
     let intentId='';
     if(isPrompt){
-      const prompt=draft.trim();if(!prompt)return;
+      const prompt=draft;if(!prompt.trim())return;
       if(!unchanged())throw new ApiError('Select the current object again.',409,'stale_selection');
       const e=await api.appendEvent(projectId,'user.managed-intent',{sessionId:agent.sessionId,operation:op,requestId,...(currentTurn&&op!=='submit'?{expectedTurnId:currentTurn}:{}),...(selected?{selection:selected}:{})},requestId);
       intentId=e.id;
@@ -108,11 +107,10 @@ export function ManagedPanel(props:Props){
     const result=await api.controlAgent(agent,op,requestId,args);
     if(!valid())return;
     if(result.submission&&!result.replayed){
-      const context:Instruction={sessionId:agent.sessionId,threadId:agent.threadId,submissionId:result.submission.submissionId,turnId:result.submission.turnId,prompt:draft.trim(),selection:selected,requestId,intentId};
+      const context:Instruction={sessionId:agent.sessionId,threadId:agent.threadId,submissionId:result.submission.submissionId,turnId:result.submission.turnId,prompt:draft,selection:selected,requestId,intentId};
       const next=[...contexts.current,context].slice(-100);
       contexts.current=next;setInstructions(next);setDraft(v=>v===draft?'':v);
     }
-    receipt.current={agent:result.agent};
     if(result.replayed)setMessage('Historical receipt received. Current state is being checked.');
     else if(op==='interrupt')setMessage(result.result==='requested'?'Interrupt requested. Waiting for a provider-confirmed terminal turn.':result.result==='already-terminal'?'Turn was already terminal; inspecting state.':'Interrupt outcome uncertain; inspect state.');
     else if(result.submission)setMessage(({started:'Turn submitted.',steered:'Direction admitted to the exact turn.',queued:'Submission queued against the exact turn.'})[result.submission.disposition]+' Provider phase shown below.');
