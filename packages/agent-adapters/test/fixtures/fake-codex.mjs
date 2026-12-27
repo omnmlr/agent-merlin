@@ -31,6 +31,17 @@ function finish(turn, status = "completed") {
 }
 function items(turn) {
   const base = {threadId: state.threadId, turnId: turn.id};
+  if (flags.includes("duplicate-activity")) {
+    notify("turn/started", {threadId: state.threadId, turn});
+    const item = {type:"plan",id:"done-first"};
+    notify("item/completed", {...base,item});
+    notify("item/started", {...base,item});
+    notify("item/completed", {...base,item});
+    for (const [turnId,totalTokens] of [[turn.id,21],[turn.id,21],[turn.id,15],[turn.id,-1],
+        ["unrelated",1234],[turn.id,58]]) {
+      notify("thread/tokenUsage/updated",{...base,turnId,tokenUsage:{total:{totalTokens,private:"PRIVATE_USAGE"}}});
+    }
+  }
   // Deliberately include private/unowned and raw tool content to test allowlisting.
   notify("item/reasoning/textDelta", {...base, delta: "PRIVATE_REASONING_SENTINEL"});
   notify("item/started", {...base, item: {id:"reason-1", type:"reasoning", content:["PRIVATE_REASONING_SENTINEL"]}});
@@ -95,6 +106,7 @@ createInterface({input:process.stdin}).on("line",line => {
       send({id:requestId,method:prompt==="approve-file"?"item/fileChange/requestApproval":"item/commandExecution/requestApproval",
         params:{threadId:state.threadId,turnId:turn.id,itemId:"approval-item",kind:"command",
           command:"echo synthetic-approval",cwd:process.cwd(),reason:"fixture approval request",
+          ...(flags.includes("amendment") ? {proposedExecpolicyAmendment:["echo"]} : {}),
           grantRoot:prompt==="approve-file"?process.cwd():null}});
       return;
     }
@@ -103,6 +115,7 @@ createInterface({input:process.stdin}).on("line",line => {
   } else if (method === "turn/steer") {
     const turn=active();
     if (flags.includes("no-steer")) {error(id,-32601);return;}
+    if (flags.includes("lost-steer")) return;
     if (!turn || params.threadId !== state.threadId || params.expectedTurnId !== turn.id) {error(id,-32602);return;}
     result(id,{turnId:turn.id});
     if(params.input?.[0]?.text==="finish") setTimeout(()=>finish(turn),10);

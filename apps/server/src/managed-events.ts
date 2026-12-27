@@ -25,6 +25,7 @@ const systemEvents: Readonly<Record<string, readonly string[]>>={
 };
 const itemKeys=['turnId','itemId','itemType','stage','status','exitCode','durationMs','files','changeCount'] as const;
 const agentEvents: Readonly<Record<string, readonly string[]>>={
+  'agent.turn.usage':['turnId','threadTotalTokens'],
   'agent.turn.started':['turnId'],
   'agent.turn.completed':['turnId','status'],
   'agent.turn.failed':['turnId','status'],
@@ -103,6 +104,9 @@ export function normalizeManagedEvent(event:AgentEvent,snapshot:ManagedAgentSnap
   for(const key of ['turnId','itemId','submissionId','approvalId'])if(payload[key]!==undefined)parseObservableId(payload[key],key);
   const needsTurn=type.startsWith('agent.turn.')||type.startsWith('agent.item.')||type.startsWith('agent.approval.')||type==='agent.message.delta';
   if(needsTurn&&payload.turnId===undefined)fail(400,'invalid_agent_event','Observable turn ID is required');
+  if(type==='agent.turn.usage'&&(payload.turnId!==snapshot.activeTurnId||
+    typeof payload.threadTotalTokens!=='number'||!Number.isSafeInteger(payload.threadTotalTokens)||payload.threadTotalTokens<0))
+    fail(400,'invalid_agent_event','Usage requires an exact active turn and a nonnegative cumulative token count');
   if(type.startsWith('agent.approval.')&&payload.approvalId===undefined)fail(400,'invalid_agent_event','Observable approval ID is required');
   if(type==='agent.turn.completed'||type==='agent.turn.failed'||type==='agent.turn.interrupted'){
     const expected=type.slice('agent.turn.'.length);

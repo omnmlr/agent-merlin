@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type {TestContext} from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -337,4 +337,99 @@ test("malformed RPC stdout is rejected as protocol error instead of pretending r
   const s=await setup(t,{flags:"malformed"});const result=await s.open();
   assert.equal(result.status,"unavailable");
   if(result.status==="unavailable") assert.equal(result.reason,"protocol");
+});
+
+test("a lost interrupt remains one request after closing and resuming the owned process", async t => {
+  const s = await setup(t, {flags:"lost-interrupt",timeout:400});
+  const a = await s.adapter();
+  const {turnId} = await a.submit("hold");
+  const {sessionId} = a.snapshot();
+  assert.equal(await a.interrupt(turnId!), "uncertain");
+  await a.close();
+  const b = await s.adapter({resumeSessionId:sessionId});
+  assert.equal(b.snapshot().phase, "cancel-requested");
+  assert.equal(await b.interrupt(turnId!), "uncertain");
+  await assert.rejects(b.submit("changed", {mode:"steer",expectedTurnId:turnId!}));
+  assert.equal((await s.trace()).filter(w => w.method === "turn/interrupt").length, 1);
+});
+
+test("a stale predecessor and a lease expiring during persistence send no turn", async t => {
+  const s = await setup(t);
+  const a = await s.adapter();
+  const first = await a.submit("first", {expectedPreviousTurnId:null});
+  await until(() => a.snapshot().phase === "completed");
+  await assert.rejects(a.submit("second", {expectedPreviousTurnId:null}), isTurnMismatch);
+  let checks = 0;
+  await assert.rejects(a.submit("second", {expectedPreviousTurnId:first.turnId, beforeDispatch:() => ++checks === 1}),
+    {code:"DISPATCH_EXPIRED"});
+  assert.equal(checks, 2);
+  assert.equal(a.snapshot().phase, "completed");
+  assert.equal((await s.trace()).filter(w => w.method === "turn/start").length, 1);
+  const next = await a.submit("hold", {expectedPreviousTurnId:first.turnId, beforeDispatch:() => true});
+  await assert.rejects(a.submit("edit", {mode:"steer",expectedTurnId:next.turnId!,beforeDispatch:() => false}),
+    {code:"DISPATCH_EXPIRED"});
+  await assert.rejects(a.interrupt(next.turnId!, () => false), {code:"DISPATCH_EXPIRED"});
+  assert.equal(a.snapshot().phase, "running");
+  assert.deepEqual((await s.trace()).filter(w => w.method?.startsWith("turn/")).map(w => w.method),
+    ["turn/start","turn/start"]);
+});
+
+test("connection grants are checked both before process launch and before thread admission", async t => {
+  const s = await setup(t);
+  assert.equal((await s.open({beforeConnect:() => false})).status, "unavailable");
+  assert.deepEqual(await s.trace(), []);
+  let checks = 0;
+  assert.equal((await s.open({beforeConnect:() => ++checks === 1})).status, "unavailable");
+  assert.deepEqual((await s.trace()).map(w => w.method), ["initialize","initialized","account/read"]);
+});
+
+test("late started notifications cannot rewind work or inflate cumulative token usage", async t => {
+  const s = await setup(t, {flags:"duplicate-activity"});
+  const a = await s.adapter();
+  await a.submit("first");
+  await until(() => s.events.some(e => e.type === "agent.turn.completed"));
+  assert.deepEqual(s.events.filter(e => e.payload.itemId === "done-first").map(e => e.type), ["agent.item.completed"]);
+  assert.equal(s.events.filter(e => e.type === "agent.turn.started").length, 1);
+  assert.deepEqual(s.events.filter(e => e.type === "agent.turn.usage").map(e => e.payload.threadTotalTokens), [21,58]);
+  assert.equal((await s.store.load(a.snapshot().sessionId))?.observedTotalTokens, 58);
+  assert.doesNotMatch(JSON.stringify(s.events), /PRIVATE_USAGE|unrelated/);
+});
+
+test("ambiguous provider history cannot attribute a different active turn or prior success", async t => {
+  const s = await setup(t);
+  const a = await s.adapter();
+  const known = await a.submit("hold");
+  const {sessionId, threadId} = a.snapshot();
+  await a.close();
+  const turn = {id:known.turnId, status:"inProgress", items:[]};
+  const other = {...turn,id:"unrelated"};
+  for (const turns of [[other], [turn,other], [turn,turn], [{...turn,status:"completed"},{...other,status:"completed"}], []]) {
+    await writeFile(s.opts.fixtureEnv.FIXTURE_STATE_PATH, JSON.stringify({threadId,turnSeq:1,turns}));
+    const b = await s.adapter({resumeSessionId:sessionId});
+    assert.equal(b.snapshot().phase, "uncertain");
+    await assert.rejects(b.submit("again"), /uncertain/);
+    await b.close();
+  }
+  assert.equal((await s.trace()).filter(w => w.method === "turn/start").length, 1);
+});
+
+test("unreviewable amendments stay denied and a delayed authorization cannot change the chosen decision", async t => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const s = await setup(t, {flags:"amendment",authorizer:async () => { await gate; return true; }});
+  const a = await s.adapter();
+  await a.submit("approve");
+  await until(() => s.events.some(e => e.type === "agent.approval.requested"));
+  const approvalId = String(s.events.find(e => e.type === "agent.approval.requested")!.payload.approvalId);
+  const preview = a.getPendingApproval(approvalId)!;
+  assert.equal(preview.canAccept, false);
+  const decision = {approvalId,expectedDigest:preview.digest,actorId:"owner",decision:"decline" as "decline"|"accept"};
+  await assert.rejects(a.decideApproval({...decision,decision:"accept"}), /cannot be accepted/);
+  const request = a.decideApproval(decision);
+  decision.decision = "accept";
+  release();
+  await request;
+  await until(() => a.snapshot().phase === "interrupted");
+  assert.deepEqual((await s.trace()).filter(w => w.result?.decision).map(w => w.result.decision), ["decline"]);
+  await assert.rejects(a.decideApproval(decision), /matches/);
 });
