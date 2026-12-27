@@ -64,6 +64,48 @@ as such and never presented as model inference.
   Revoked authorization dismisses private context. No automatic retry of
   ambiguous operations; Core rechecks owner authorization before provider RPC.
 
+## Visual system: Nocturne
+
+The canvas uses a true black, sparse, pointer-responsive **Field** dot grid.
+Its single inert canvas is resolution-capped, draws at modest idle/interaction
+cadences, pauses in hidden documents, and displays a static grid for reduced
+motion. No external fonts, art, graphics services, or generated audio are
+required.
+
+The centered, CSS-native silver-blue presence floats above the conversation
+island when the workspace is empty and compresses into the composer beside
+working surfaces. Its label and animation respond to real local recording,
+pending Core requests, observed worker state, pending approvals, interruption
+requests and actual Core receipts. Neither a local fixture nor an unobserved
+worker is represented as live inference. An observed completed turn is not
+a claim that its task or regression passed. Reduced motion removes all
+ambient and reveal animation, while preserving the state text.
+
+The canvas is the focal area. Desktop context drawers reserve their own
+space instead of covering the active primary surface; secondary documents
+collapse to their accessible focusable titles while inspecting other content.
+On narrow devices, the contextual sheet reveals the selected scope above the
+composer. When an actual approval becomes pending, the review action appears
+before ordinary controls. The exact review preserves the original instruction,
+scope, IDs, operation, digest and decisions; full canonical properties are
+available through a native disclosure. Closing the review restores normal
+worker controls. All APIs and authority checks remain unchanged.
+
+Run the additional actual Chromium visual/interaction verification:
+
+```sh
+npm run build -w @merlin/web
+CHROMIUM_PATH=/path/to/chromium npm run test:browser:visual -w @merlin/web
+# Optional real screenshot sequence (silent, no provider calls):
+MERLIN_VISUAL_RECORD=1 MERLIN_SCREENSHOTS=/tmp/merlin-visual   CHROMIUM_PATH=/path/to/chromium npm run test:browser:visual -w @merlin/web
+```
+
+The optional frame manifest records real elapsed screenshot times, suitable
+for a local silent FFmpeg export. The test checks actual black canvas,
+pointer interaction, reduced-motion pixel stability, scoped synthetic worker
+approval, non-overlapping desktop inspection and the mobile sheet. It does
+not simulate live model work, sponsor access, or audio transcription.
+
 ## Verification
 
 From repository root:

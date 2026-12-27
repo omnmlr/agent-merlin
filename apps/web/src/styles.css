@@ -581,3 +581,84 @@ html,body,#root,.app-shell{background:#000}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+/* Focus the conversation around the presence when the canvas is empty. During
+   real work it compresses into the composer, leaving more room for artifacts. */
+.app-shell[data-canvas="idle"][data-drawer="none"] .composer{
+  width:min(615px,100%);border-radius:21px;padding:8px 10px 8px 14px;
+}
+.app-shell[data-canvas="idle"][data-drawer="none"] .composer-main{min-height:51px;gap:9px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .presence{
+  position:absolute;left:50%;top:-107px;transform:translateX(-50%);
+  width:77px;height:77px;pointer-events:none;z-index:1;
+}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-shell{height:62px;width:62px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-aura{inset:0;filter:blur(11px);opacity:.65}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-ring{inset:2px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-specular{width:43px;height:23px;left:7px;top:5px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-core{inset:6px;filter:blur(1.7px)}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-filament{inset:8px 3px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .orb-filament-b{inset:4px 12px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .presence-caption{
+  position:absolute;left:0;right:0;top:-27px;justify-content:center;
+  padding:0 10px;font-size:10px;min-height:16px;
+}
+.app-shell[data-canvas="idle"][data-drawer="none"] .presence-caption strong{font-size:11px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .composer textarea{padding-left:4px}
+.app-shell[data-canvas="idle"][data-drawer="none"] .composer-zone>.receipt{
+  position:absolute;bottom:176px;max-width:min(560px,100%);
+}
+.app-shell[data-presence="review"] .managed-toggle{position:relative}
+.app-shell[data-presence="review"] .managed-toggle::after{content:"";position:absolute;right:5px;top:5px;width:6px;height:6px;border-radius:50%;background:#e3ba87;box-shadow:0 0 8px #e3ba8755}
+@media(min-width:1120px){
+ .app-shell:not([data-drawer="none"]) .surface-card.document:not(.focused) .surface-content{display:none}
+ .app-shell:not([data-drawer="none"]) .surface-card.document:not(.focused) .surface-header{border-bottom:0}
+}
+@media(max-width:640px){
+  .inspector,.activity-panel,.managed-panel{
+    top:auto;bottom:161px;max-height:calc(100% - 243px);
+    animation:sheet-in .24s cubic-bezier(.2,.75,.3,1) both;
+    border-radius:17px;
+  }
+  @keyframes sheet-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .composer{padding:7px 8px 7px 11px;border-radius:18px}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .composer-main{min-height:44px;gap:6px}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .presence{width:65px;height:65px;top:-90px}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .orb-shell{height:53px;width:53px}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .orb-specular{width:36px;height:20px}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .presence-caption{top:-24px}
+  .app-shell[data-canvas="idle"][data-drawer="none"] .composer-zone>.receipt{bottom:155px}
+}
+@media(max-height:650px){
+ .app-shell[data-canvas="idle"][data-drawer="none"] .presence{top:-82px;height:59px;width:59px}
+ .app-shell[data-canvas="idle"][data-drawer="none"] .orb-shell{height:47px;width:47px}
+ .empty-canvas{transform:translateY(-20px);animation:none}
+}
+
+/* Waiting on an actual approval is a focal state, not a buried item in a
+   dense operations drawer. Its exact review supersedes ordinary controls. */
+.surface-card.simulator{padding:0;overflow:hidden;max-height:none}
+.managed-approvals{
+ display:grid;gap:8px;padding:13px;border:1px solid #5a4836;border-radius:10px;background:#171310;
+}
+.managed-approvals h3{font-size:13px;font-weight:550;color:#ecd5b8;display:flex;align-items:center;gap:7px}
+.approval-pin{width:5px;height:5px;border-radius:50%;background:#e3ba87;box-shadow:0 0 8px #e3ba8755}
+.managed-approvals .fine-print{color:#b2a799}
+.managed-approvals .button{background:#2b231c;border-color:#5a4836;color:#efd8bc}
+.managed-approvals .button:not(:disabled):hover{background:#3d3025;border-color:#886d50}
+.managed-status-compact{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;padding:9px 11px}
+.managed-status-compact strong{font-size:14px}
+.managed-status-compact .fine-print{flex:1 1 100%;font-size:10px}
+.managed-review{background:#131316;gap:11px;scroll-margin-top:50px;padding:13px}
+.managed-review>.panel-top{padding-bottom:8px;border-bottom:1px solid #372f2e}
+.managed-review h4{font-size:11px;letter-spacing:.028em;color:#c7c9d6}
+.review-selection{display:grid;gap:9px;padding:10px;border-radius:8px;border:1px solid #313645;background:#10121a}
+.review-selection>strong{font-size:13px;font-weight:550;color:#dce4fa;letter-spacing:-.01em}
+.canonical-properties{font-size:11px;color:#b9c6e2;line-height:1.6}
+.canonical-properties summary{cursor:pointer}
+.canonical-properties pre{margin-top:7px;max-height:180px}
+.managed-review-actions{
+ padding:10px 0 2px;background:#131316;
+ border-top:1px solid #403532;grid-template-columns:repeat(2,minmax(0,1fr));
+}
+.managed-review-actions .button.primary{grid-column:1/-1}

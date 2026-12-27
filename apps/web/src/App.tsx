@@ -3,6 +3,7 @@ import { HttpWorkspace, ApiError } from './api';
 import { MerlinBackground } from './Background';
 import { Presence } from './Presence';
 import { presenceState } from './presence';
+import type { Agent } from './managed';
 import { ManagedPanel } from './ManagedPanel';
 import { storedCursor, rememberCursor } from './managed';
 import { FixtureWorkspace } from './fixture';
@@ -137,6 +138,8 @@ export function App(){
   const [voiceOpen,setVoiceOpen]=useState(false);
   const [voiceRecording,setVoiceRecording]=useState(false);
   const [recentReceipt,setRecentReceipt]=useState(false);
+  const [observedAgent,setObservedAgent]=useState<Agent|null>(null);
+  const [completedTurn,setCompletedTurn]=useState<'fixture'|'live'|null>(null);
   const [token,setToken]=useState('');
   const [newTitle,setNewTitle]=useState('');
   const [direction,setDirection]=useState('');
@@ -339,7 +342,13 @@ export function App(){
     if(!receipt||error){setRecentReceipt(false);return;}
     setRecentReceipt(true);const timer=setTimeout(()=>setRecentReceipt(false),1900);return()=>clearTimeout(timer);
   },[receipt,error]);
-  const presence=presenceState({events:snapshot?.events||[],status,recording:voiceRecording,busy:busy||connectionBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading});
+  const terminalEvent=snapshot?.events.slice().reverse().find(e=>e.source==='agent'&&e.type==='agent.turn.completed'&&e.payload.provider==='codex'&&typeof e.payload.adapterEventId==='string'&&['fixture','live'].includes(String(e.payload.mode)));
+  useEffect(()=>{
+    if(!terminalEvent||status!=='live'||Date.now()-Date.parse(terminalEvent.timestamp)>3500){setCompletedTurn(null);return;}
+    setCompletedTurn(terminalEvent.payload.mode as 'fixture'|'live');
+    const timer=setTimeout(()=>setCompletedTurn(null),1600);return()=>clearTimeout(timer);
+  },[terminalEvent?.id,status,snapshot?.project.id]);
+  const presence=presenceState({events:snapshot?.events||[],status,recording:voiceRecording,busy:busy||connectionBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
   return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase}>
@@ -348,7 +357,7 @@ export function App(){
       <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>setProjectMenu(v=>!v)}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={15}/></button>
         {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
       </div>
-      <div className="header-actions"><button className={'icon-button activity-toggle'+(panel==='agents'?' on':'')} aria-label="Show managed agents" title="Managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="spark" size={19}/></button><button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span><Icon name="chevron" size={14}/></button>
+      <div className="header-actions"><button className={'icon-button activity-toggle managed-toggle'+(panel==='agents'?' on':'')} aria-label="Show managed agents" title="Managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="spark" size={19}/></button><button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span><Icon name="chevron" size={14}/></button>
       <button className={'icon-button activity-toggle'+(panel==='activity'?' on':'')} aria-label="Show activity" title="Activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity" size={19}/></button></div>
     </header>
     <main className="workspace">
@@ -363,7 +372,7 @@ export function App(){
       {isFixture&&snapshot?.surfaces.length!==0&&<div className="canvas-hint"><span className="hint-dot"/>{mode==='inspect'?'Select an object in the preview to direct a change.':'Interact with the working preview. No checkout or real purchase exists.'}</div>}
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
       {panel&&panel!=='agents'&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
-      {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={status} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard}/>}
+      {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={status} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} onObservedState={setObservedAgent}/>}
       <div className="composer-zone">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}</div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
