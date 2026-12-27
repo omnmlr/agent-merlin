@@ -100,6 +100,14 @@ CHROMIUM_PATH=/path/to/chromium npm run test:browser:visual -w @merlin/web
 MERLIN_VISUAL_RECORD=1 MERLIN_SCREENSHOTS=/tmp/merlin-visual   CHROMIUM_PATH=/path/to/chromium npm run test:browser:visual -w @merlin/web
 ```
 
+At the visual source checkpoint `976fe11124bda50334d8934e63eddc26625fc1e4`,
+the production build, strict root typecheck and **232/232** root tests
+(including **19/19** web tests) passed. All four existing actual Chromium
+browser suites and the additional visual browser suite passed. The synthetic
+reservation replay still reports the independently expected 4/5 regression
+result; no repair was fabricated. The visual branch is offered for review,
+not a live deployment.
+
 The optional frame manifest records real elapsed screenshot times, suitable
 for a local silent FFmpeg export. The test checks actual black canvas,
 pointer interaction, reduced-motion pixel stability, scoped synthetic worker
@@ -125,7 +133,8 @@ restart, explicit reattachment, owner-only preview recovery in a fresh tab and
 while a pending approval remains across reload, stale selected instruction
 admission rejection, selected-object revision revocation, duplicate queued-turn
 admission, authorization revocation and mobile/cursor continuity. The managed
-Chromium end-to-end suite, 13/13 web unit tests and the production build passed.
+Chromium end-to-end suite and the production build passed. The visual branch's
+six additional background/presence tests bring the web total to 19/19.
 No live inference, sponsor API, provider credentials or real command execution.
 
 Existing standalone and Core browser suites are also available via
