@@ -14,7 +14,8 @@
     "test": "node --test --experimental-strip-types tests/*.test.ts",
     "test:browser": "node tests/browser.mjs",
     "test:browser:core": "node --experimental-strip-types tests/core-browser.mjs",
-    "test:browser:managed": "node --experimental-strip-types tests/managed-browser.mjs"
+    "test:browser:managed": "node --experimental-strip-types tests/managed-browser.mjs",
+    "test:browser:visual": "node --experimental-strip-types tests/visual-browser.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

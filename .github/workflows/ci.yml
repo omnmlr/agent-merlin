@@ -161,3 +161,13 @@ jobs:
           export MERLIN_CHROMIUM_EXECUTABLE="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
           test -x "$MERLIN_CHROMIUM_EXECUTABLE"
           npm run test:browser:voice
+
+      - name: Browser QA for Nocturne visual and contextual controls
+        timeout-minutes: 5
+        env:
+          MERLIN_SCREENSHOTS: ${{ runner.temp }}/merlin-nocturne-screenshots
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:visual
