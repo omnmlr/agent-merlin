@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "organization": "merlin-demo-org",
+  "core": "merlin-core-demo",
+  "runner": "merlin-artifact-demo",
+  "sourceCommit": "91bbaf8ad6358547bbdf9aff52ae29d5db322593",
+  "creditCents": 100,
+  "coreCapCents": 35,
+  "runnerCapCents": 15,
+  "creditObservedAt": "2026-12-27T05:58:00Z",
+  "trialExpiresAt": "2026-12-30T05:58:00Z"
+}
