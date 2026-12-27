@@ -34,6 +34,19 @@ try{
    await page.goto(origin,{waitUntil:'load'});await page.evaluate(()=>document.fonts.ready);
    await page.getByRole('heading',{name:/See your AI work.*Direct what it makes/}).waitFor();
    const cta=page.getByRole('link',{name:'Try Merlin',exact:true});
+   const header=page.locator('.site-header');
+   const brand=await header.getByRole('link',{name:'Merlin home'}).boundingBox();
+   const repo=header.getByRole('link',{name:'Merlin source on GitHub'});
+   assert.match(await repo.innerText(),/^GitHub(?:\s*↗)?$/);
+   assert.equal(await repo.getAttribute('href'),'https://github.com/omnmlr/agent-merlin');
+   const github=await repo.boundingBox(),masthead=await header.boundingBox();
+   assert.ok(brand&&github&&masthead);
+   assert.ok(brand.x-masthead.x<=48&&github.x+github.width>=masthead.x+masthead.width-48);
+   assert.ok(brand.x+brand.width<github.x&&Math.abs((brand.y+brand.height/2)-(github.y+github.height/2))<2);
+   assert.ok(github.height>=44);
+   const social=page.getByRole('contentinfo').getByRole('link',{name:'Francis on X, @omnmlr'});
+   assert.equal(await social.getAttribute('href'),'https://x.com/omnmlr');
+   assert.equal(await social.count(),1);
    assert.equal(await cta.count(),1);assert.equal(await cta.getAttribute('href'),'/workspace/?fixture=1');
    assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),'rgb(0, 0, 0)');
    assert.ok(await page.evaluate(()=>document.fonts.check('600 18px "Geist Mono"')&&document.fonts.check('400 18px "Geist Sans"')));
@@ -93,6 +106,16 @@ try{
      if(moved)await page.waitForFunction(before=>document.querySelector('#memory-field').dataset.scroll!==before,pBefore);
    }
    metric.memoryFramesInHalfSecond=mAfter-mFirst;metric.memoryTiming=await timing(page);
+   await social.scrollIntoViewIfNeeded();
+   const foot=page.getByRole('contentinfo'),socialBox=await social.boundingBox(),docBox=await foot.getByRole('link',{name:'Documentation'}).boundingBox(),footBrand=await foot.getByRole('link',{name:'Merlin home'}).boundingBox();
+   assert.ok(socialBox&&docBox&&footBrand);
+   assert.ok(socialBox.y>=docBox.y+docBox.height-1&&socialBox.x>=0&&socialBox.x+socialBox.width<=viewport.width);
+   if(viewport.width<=760){
+     const disclaimer=await foot.locator('p').boundingBox();assert.ok(disclaimer&&disclaimer.y>=socialBox.y+socialBox.height);
+     assert.ok(footBrand.x+footBrand.width<Math.min(docBox.x,socialBox.x));
+   }
+   metric.footerSocialFits=true;
+   if(name==='desktop'||name==='mobile390')await foot.screenshot({path:join(output,'blue-'+name+'-footer.png')});
    if(name==='desktop'||name==='mobile390'){
      await page.screenshot({path:join(output,'blue-'+name+'-full.png'),fullPage:true});
    }

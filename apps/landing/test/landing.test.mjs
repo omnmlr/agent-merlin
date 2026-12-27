@@ -51,4 +51,10 @@ test('one actual Try Merlin route, honest fixture language, no old identity or r
   assert.match(html,/merlin-approved-blue\.webp/);assert.match(html,/Actual local workspace/);assert.doesNotMatch(html,/revision-r0|revision-r1/);
   assert.doesNotMatch(html,/Instrument Serif|sigil\.svg|silver ribbon|STILL STUDIO|FORME \/ WEBSITE STUDY/i);
   assert.doesNotMatch(html,/<script[^>]*src="https?:/i);
+  assert.match(html,/<header[^>]*>[\s\S]*?class="brand"[\s\S]*?class="repo-link"[\s\S]*?<span>GitHub<\/span>[\s\S]*?<\/header>/);
+  const footer=html.match(/<footer[^>]*>[\s\S]*?<\/footer>/)?.[0];
+  assert.ok(footer);
+  assert.match(footer,/href="https:\/\/x\.com\/omnmlr"/);
+  assert.match(footer,/X · @omnmlr/);
+  assert.equal((html.match(/href="https:\/\/x\.com\/omnmlr"/g)||[]).length,1);
 });
