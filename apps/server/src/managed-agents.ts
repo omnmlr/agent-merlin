@@ -8,6 +8,7 @@ import { openFixtureCodex } from '@agent-merlin/agent-adapters/testing';
 import { CoreError, fail } from './errors.ts';
 import { publicAgentSnapshot } from './managed-events.ts';
 import { CoreStore } from './store.ts';
+import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
 import type { Authenticator, JsonObject, ManagedAgentRecord, ManagedAgentSnapshot, ManagedAgentState, ManagedOperationResponse, Principal } from './types.ts';
 import { asObject, fingerprint, id, jsonObject, onlyKeys, str } from './validation.ts';
 
@@ -33,7 +34,12 @@ export type ManagedAgentsConfig=
 
 interface Binding { worker:FixtureManagedWorker|LiveManagedWorker; root:string; bindingHash:string;workspaceHash:string }
 interface Connection { adapter:CodexAdapter; record:ManagedAgentRecord; lost:boolean; faulted:boolean }
-interface ApprovalGrant extends ApprovalCommand {projectId:string;sessionId:string;threadId:string;turnId:string;itemId:string;requestId:string}
+type Reauthorize=()=>Promise<Principal>;
+export interface ManagedApprovalPreview extends ApprovalPreview {adapterCanAccept:boolean;context:ApprovalContext}
+interface ApprovalGrant extends ApprovalCommand {
+  projectId:string;sessionId:string;threadId:string;turnId:string;itemId:string;requestId:string;
+  coreDigest:string;reauthorize?:Reauthorize;actor:Principal;denied?:'approval_authorization_revoked'|'approval_context_changed'
+}
 interface OperationContext {requestId:string;operation:ManagedOperation;body:JsonObject;fingerprint:string}
 function sha(value:string):string{return createHash('sha256').update(value).digest('hex');}
 function within(root:string,target:string):boolean{
@@ -135,8 +141,22 @@ export class ManagedAgentManager {
     if(!this.stateDirectory||within(root,this.stateDirectory)||within(this.stateDirectory,root))fail(503,'managed_workspace_not_isolated','Managed worker workspace must be separate from private session storage');
     return {worker,root,bindingHash:sha(JSON.stringify([this.config.mode,projectId,workerId,root])),workspaceHash:sha(root)};
   }
-  private async authorize(who:Principal,projectId:string,workerId:string,sid:string|null,ctx:OperationContext,extras:Partial<LiveOperationAuthorization>={}):Promise<void>{
+  private requireOwner(projectId:string,who:Principal):void{
+    if(this.core.projectScope(projectId)!==(who.authScope??null))fail(404,'project_not_found','Project not found');
     this.core.requireRole(projectId,who.id,['owner']);
+    if(who.roleCeiling!==undefined&&who.roleCeiling!=='owner')fail(403,'forbidden','This role cannot perform the action');
+  }
+  private async freshOwner(projectId:string,who:Principal,reauthorize?:Reauthorize):Promise<void>{
+    this.requireOwner(projectId,who);
+    if(!reauthorize&&this.config.mode==='live')fail(403,'live_operation_not_authorized','Live operation needs current authenticated ownership');
+    if(reauthorize){
+      const current=await reauthorize();
+      if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+      this.requireOwner(projectId,current);
+    }
+  }
+  private async authorize(who:Principal,projectId:string,workerId:string,sid:string|null,ctx:OperationContext,extras:Partial<LiveOperationAuthorization>={},reauthorize?:Reauthorize):Promise<void>{
+    await this.freshOwner(projectId,who,reauthorize);
     if(this.config.mode==='fixture')return;
     const worker=this.config.workers.find(w=>w.projectId===projectId&&w.workerId===workerId);
     if(!worker||worker.authorization?.confirmed!==true)fail(503,'live_worker_not_authorized','Live worker has not been explicitly configured and authorized');
@@ -145,7 +165,7 @@ export class ManagedAgentManager {
     try{allowed=(await this.config.authorizeLiveOperation(Object.freeze(request)))===true;}
     catch{/* fail closed */}
     if(!allowed)fail(403,'live_operation_not_authorized','Operator policy denied this live managed-agent operation');
-    this.core.requireRole(projectId,who.id,['owner']);
+    await this.freshOwner(projectId,who,reauthorize);
   }
   private operation(operation:ManagedOperation,body:unknown,allowed:readonly string[]):OperationContext{
     const o=asObject(body);onlyKeys(o,['requestId',...allowed]);
@@ -158,11 +178,11 @@ export class ManagedAgentManager {
   }
   /** This wraps only operations with already validated scope/authorization.
    * Pending/ambiguous receipts survive a Core restart and cannot submit twice. */
-  private async guarded(projectId:string,who:Principal,sid:string|null,ctx:OperationContext,fn:()=>Promise<ManagedOperationResponse>):Promise<ManagedOperationResponse>{
-    const earlier=this.core.beginManagedOperation(projectId,who.id,ctx.requestId,ctx.operation,sid,ctx.fingerprint);
+  private async guarded(projectId:string,who:Principal,sid:string|null,ctx:OperationContext,fn:(prepared:PreparedInstruction|null)=>Promise<ManagedOperationResponse>,instruction?:InstructionRequest):Promise<ManagedOperationResponse>{
+    const earlier=this.core.beginManagedOperation(projectId,who.id,ctx.requestId,ctx.operation,sid,ctx.fingerprint,instruction);
     if(earlier)return this.replayResponse(earlier);
     try{
-      const result=await fn();
+      const result=await fn(instruction?this.core.preparedManagedInstruction(projectId,ctx.requestId):null);
       const safe={httpStatus:result.httpStatus,body:jsonObject({...result.body,replayed:false})};
       this.core.completeManagedOperation(projectId,ctx.requestId,safe);
       return safe;
@@ -171,7 +191,7 @@ export class ManagedAgentManager {
       // Known preconditions fail before a provider side effect; the typed
       // turn guard is enforced inside the adapter serializer. Preserve their
       // exact rejection receipt without pretending uncertain outcomes failed.
-      const rejectedBeforeRpc=new Set(['turn_mismatch','managed_workspace_claimed','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_state_not_private','managed_state_not_isolated','managed_workspace_not_isolated','managed_writer_locked','managed_approval_not_found','approval_digest_mismatch','approval_not_supported']);
+      const rejectedBeforeRpc=new Set(['turn_mismatch','managed_workspace_claimed','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_state_not_private','managed_state_not_isolated','managed_workspace_not_isolated','managed_writer_locked','managed_approval_not_found','approval_digest_mismatch','approval_not_supported','approval_context_unavailable','approval_context_changed','approval_authorization_revoked']);
       if(known&&rejectedBeforeRpc.has(known.code)){
         const result={httpStatus:known.status,body:jsonObject({error:{code:known.code,message:known.message},replayed:false})};
         this.core.completeManagedOperation(projectId,ctx.requestId,result);return result;
@@ -191,11 +211,11 @@ export class ManagedAgentManager {
       connection:connected?'attached':connection?'lost':'detached'};
   }
   list(projectId:string,who:Principal){
-    this.core.requireRole(projectId,who.id,['owner']);
+    this.requireOwner(projectId,who);
     return {enabled:true,mode:this.config.mode,workers:this.config.workers.filter(w=>w.projectId===projectId).map(w=>({id:w.workerId,mode:this.config.mode})),agents:this.core.listManagedAgents(projectId).map(r=>this.state(r))};
   }
   get(projectId:string,who:Principal,sid:string):ManagedAgentState{
-    this.core.requireRole(projectId,who.id,['owner']);
+    this.requireOwner(projectId,who);
     return this.state(this.core.getManagedAgent(projectId,sid));
   }
   private liveConnection(projectId:string,sid:string):Connection{
@@ -242,11 +262,20 @@ export class ManagedAgentManager {
       sinkTail=next.catch(()=>{});
       return next;
     };
-    const authorizeApproval=(request:Parameters<NonNullable<LiveOpenOptions['authorizeApproval']>>[0]):boolean=>{
+    const authorizeApproval=async(request:Parameters<NonNullable<LiveOpenOptions['authorizeApproval']>>[0]):Promise<boolean>=>{
       const grant=this.grants.get(request.approvalId);
       if(!grant||grant.actorId!==request.actorId||grant.expectedDigest!==request.expectedDigest||grant.decision!==request.decision||
         grant.projectId!==request.projectId||grant.sessionId!==request.sessionId||grant.threadId!==request.threadId||grant.turnId!==request.turnId||grant.itemId!==request.itemId||
-        request.projectId!==projectId||request.actorId!==who.id||this.core.role(projectId,request.actorId)!=='owner')return false;
+        request.projectId!==projectId||request.actorId!==who.id)return false;
+      try{
+        await this.freshOwner(projectId,grant.actor,grant.reauthorize);
+      }catch{grant.denied='approval_authorization_revoked';return false;}
+      try{
+        const pending=this.approval(projectId,grant.actor,grant.sessionId,grant.approvalId);
+        if(pending.digest!==grant.coreDigest||(grant.decision==='accept'&&!pending.canAccept)){
+          grant.denied='approval_context_changed';return false;
+        }
+      }catch{grant.denied='approval_context_changed';return false;}
       this.grants.delete(grant.approvalId); // one exact operation; no session approval.
       return true;
     };
@@ -265,14 +294,14 @@ export class ManagedAgentManager {
     this.connections.set(sid,{adapter,record,lost:false,faulted:false});
     return {httpStatus:resume?200:201,body:{status:'available',mode:result.mode,verification:result.verification,agent:jsonObject(this.state(record))}};
   }
-  open(projectId:string,who:Principal,raw:unknown):Promise<ManagedOperationResponse>{
-    this.core.requireRole(projectId,who.id,['owner']);
+  open(projectId:string,who:Principal,raw:unknown,reauthorize?:Reauthorize):Promise<ManagedOperationResponse>{
+    this.requireOwner(projectId,who);
     const ctx=this.operation('open',raw,['workerId']);
     const workerId=id(ctx.body.workerId,'workerId');
     return this.execute(async()=>{
       const worker=this.config.workers.find(w=>w.projectId===projectId&&w.workerId===workerId);
       if(!worker)fail(404,'managed_worker_not_found','No operator-configured worker is available for this project');
-      await this.authorize(who,projectId,workerId,null,ctx);
+      await this.authorize(who,projectId,workerId,null,ctx,{},reauthorize);
       return this.guarded(projectId,who,null,ctx,async()=>{
         const binding=await this.binding(projectId,workerId);
         if(this.core.findManagedWorkspace(binding.workspaceHash))fail(409,'managed_workspace_claimed','This workspace has an owned managed session. Reattach that session instead.');
@@ -280,13 +309,13 @@ export class ManagedAgentManager {
       });
     });
   }
-  resume(projectId:string,who:Principal,sid:string,raw:unknown):Promise<ManagedOperationResponse>{
-    this.core.requireRole(projectId,who.id,['owner']);
+  resume(projectId:string,who:Principal,sid:string,raw:unknown,reauthorize?:Reauthorize):Promise<ManagedOperationResponse>{
+    this.requireOwner(projectId,who);
     const ctx=this.operation('resume',raw,[]);
     return this.execute(async()=>{
       const original=this.core.getManagedAgent(projectId,sid);
       if(original.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
-      await this.authorize(who,projectId,original.snapshot.workerId,sid,ctx);
+      await this.authorize(who,projectId,original.snapshot.workerId,sid,ctx,{},reauthorize);
       return this.guarded(projectId,who,sid,ctx,async()=>{
         const binding=await this.binding(projectId,original.snapshot.workerId);
         if(binding.bindingHash!==original.bindingHash||binding.workspaceHash!==original.workspaceHash||original.snapshot.mode!==this.config.mode)fail(403,'managed_scope_mismatch','Operator worker binding changed; original session will not be attached');
@@ -297,18 +326,20 @@ export class ManagedAgentManager {
       });
     });
   }
-  control(projectId:string,who:Principal,sid:string,operation:Exclude<ManagedOperation,'open'|'resume'|'approval'>,raw:unknown):Promise<ManagedOperationResponse>{
-    this.core.requireRole(projectId,who.id,['owner']);
-    const allowed=operation==='submit'?['prompt']:operation==='steer'||operation==='queue'?['prompt','expectedTurnId']:operation==='interrupt'?['expectedTurnId']:operation==='cancel-queued'?['submissionId']:[];
+  control(projectId:string,who:Principal,sid:string,operation:Exclude<ManagedOperation,'open'|'resume'|'approval'>,raw:unknown,reauthorize?:Reauthorize):Promise<ManagedOperationResponse>{
+    this.requireOwner(projectId,who);
+    const allowed=operation==='submit'?['prompt','selection']:operation==='steer'||operation==='queue'?['prompt','selection','expectedTurnId']:operation==='interrupt'?['expectedTurnId']:operation==='cancel-queued'?['submissionId']:[];
     const ctx=this.operation(operation,raw,allowed);
     const prompt=operation==='submit'||operation==='steer'||operation==='queue'?exactPrompt(ctx.body.prompt):undefined;
     const turn=operation==='steer'||operation==='queue'||operation==='interrupt'?exactTurn(ctx.body.expectedTurnId):undefined;
     const submissionId=operation==='cancel-queued'?id(ctx.body.submissionId,'submissionId'):undefined;
+    if(prompt!==undefined&&this.config.mode==='live'&&!Object.hasOwn(ctx.body,'selection'))fail(400,'selection_required','Send the exact selected object or explicit null');
+    const instruction=prompt===undefined?undefined:{originalInstruction:prompt,selection:ctx.body.selection??null,expectedTurnId:turn??null};
     return this.execute(async()=>{
       const original=this.core.getManagedAgent(projectId,sid);
       if(original.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
-      await this.authorize(who,projectId,original.snapshot.workerId,sid,ctx,{expectedTurnId:turn});
-      return this.guarded(projectId,who,sid,ctx,async()=>{
+      await this.authorize(who,projectId,original.snapshot.workerId,sid,ctx,{expectedTurnId:turn},reauthorize);
+      return this.guarded(projectId,who,sid,ctx,async prepared=>{
         if(operation==='detach'){
           const c=this.connections.get(sid);
           if(c)await this.detach(c);
@@ -316,10 +347,11 @@ export class ManagedAgentManager {
         }
         const connection=this.liveConnection(projectId,sid);const adapter=connection.adapter;
         let result:unknown;
-        if(operation==='submit')result=await adapter.submit(prompt!,{mode:'start'});
+        if(instruction&&!prepared)fail(500,'managed_instruction_corrupt','Private instruction source is missing');
+        if(operation==='submit')result=await adapter.submit(prepared!.providerPrompt,{mode:'start'});
         else if(operation==='steer'||operation==='queue'){
           const options={mode:operation,expectedTurnId:turn!} as const;
-          result=await adapter.submit(prompt!,options);
+          result=await adapter.submit(prepared!.providerPrompt,options);
         }
         else if(operation==='interrupt') {
           // Exact expectedTurnId inside the adapter serializer, not merely a racy Core check.
@@ -331,19 +363,38 @@ export class ManagedAgentManager {
         if(connection.faulted)fail(503,'managed_event_persistence_failed','Managed worker event persistence failed; reconnect before sending more work');
         const snapshot=this.core.getManagedAgent(projectId,sid);
         return {httpStatus:200,body:jsonObject({operation,result,agent:this.state(snapshot)})};
-      });
+      },instruction);
     });
   }
-  approval(projectId:string,who:Principal,sid:string,approvalId:string):ApprovalPreview{
-    this.core.requireRole(projectId,who.id,['owner']);
+  private adapterApproval(projectId:string,who:Principal,sid:string,approvalId:string):ApprovalPreview{
+    this.requireOwner(projectId,who);
     const record=this.core.getManagedAgent(projectId,sid);
     if(record.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
-    const preview=this.liveConnection(projectId,sid).adapter.getPendingApproval(approvalId);
-    if(!preview||preview.projectId!==projectId||preview.sessionId!==sid||Date.parse(preview.expiresAt)<=Date.now())fail(404,'managed_approval_not_found','Active managed approval not found');
+    const connection=this.liveConnection(projectId,sid);
+    const preview=connection.adapter.getPendingApproval(approvalId);
+    const state=connection.adapter.snapshot();
+    if(!preview||preview.projectId!==projectId||preview.sessionId!==sid||preview.threadId!==state.threadId||preview.turnId!==state.activeTurnId||state.phase!=='running'||Date.parse(preview.expiresAt)<=Date.now())
+      fail(404,'managed_approval_not_found','Active managed approval not found');
     return preview;
   }
-  decide(projectId:string,who:Principal,sid:string,approvalId:string,raw:unknown):Promise<ManagedOperationResponse>{
-    this.core.requireRole(projectId,who.id,['owner']);
+  private bindApproval(preview:ApprovalPreview,ownerId:string):ManagedApprovalPreview{
+    const context=this.core.managedApprovalContext(preview,ownerId);
+    const canAccept=preview.canAccept&&context.status==='verified';
+    // Exact provider digest is kept internal. Browser reviews only a
+    // Core-scoped digest that also commits to the immutable private source,
+    // current validated selection and effective ability to approve.
+    const digest=fingerprint(jsonObject({
+      version:'managed-approval-lineage-v1',ownerId,adapterDigest:preview.digest,approvalId:preview.approvalId,
+      projectId:preview.projectId,sessionId:preview.sessionId,threadId:preview.threadId,turnId:preview.turnId,
+      itemId:preview.itemId,method:preview.method,expiresAt:preview.expiresAt,context,canAccept
+    }));
+    return {...preview,adapterCanAccept:preview.canAccept,digest,canAccept,context};
+  }
+  approval(projectId:string,who:Principal,sid:string,approvalId:string):ManagedApprovalPreview{
+    return this.bindApproval(this.adapterApproval(projectId,who,sid,approvalId),who.id);
+  }
+  decide(projectId:string,who:Principal,sid:string,approvalId:string,raw:unknown,reauthorize?:Reauthorize):Promise<ManagedOperationResponse>{
+    this.requireOwner(projectId,who);
     const ctx=this.operation('approval',raw,['expectedDigest','decision']);
     // Path component is part of idempotency binding, not an interchangeable operation.
     ctx.fingerprint=fingerprint(jsonObject({approvalId,body:ctx.body}));
@@ -353,16 +404,22 @@ export class ManagedAgentManager {
     return this.execute(async()=>{
       const record=this.core.getManagedAgent(projectId,sid);
       if(record.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
-      await this.authorize(who,projectId,record.snapshot.workerId,sid,ctx,{approvalId,approvalDigest:digest,decision});
+      await this.authorize(who,projectId,record.snapshot.workerId,sid,ctx,{approvalId,approvalDigest:digest,decision},reauthorize);
       return this.guarded(projectId,who,sid,ctx,async()=>{
-        const preview=this.approval(projectId,who,sid,approvalId);
+        const rawPreview=this.adapterApproval(projectId,who,sid,approvalId);
+        const preview=this.bindApproval(rawPreview,who.id);
         if(preview.digest!==digest)fail(409,'approval_digest_mismatch','Approval digest does not match the pending operation');
+        if(decision==='accept'&&preview.context.status!=='verified')fail(403,'approval_context_unavailable','Original instruction or selection is not uniquely verified for this turn');
         if(decision==='accept'&&!preview.canAccept)fail(403,'approval_not_supported','This operation cannot be accepted by the current adapter');
         const connection=this.liveConnection(projectId,sid);
-        const grant:ApprovalGrant={approvalId,expectedDigest:digest,decision,actorId:who.id,projectId,sessionId:sid,threadId:preview.threadId,turnId:preview.turnId,itemId:preview.itemId,requestId:ctx.requestId};
+        const grant:ApprovalGrant={approvalId,expectedDigest:rawPreview.digest,coreDigest:digest,decision,actorId:who.id,projectId,sessionId:sid,threadId:preview.threadId,turnId:preview.turnId,itemId:preview.itemId,requestId:ctx.requestId,actor:who,reauthorize};
         this.grants.set(approvalId,grant);
         try{
-          await connection.adapter.decideApproval({approvalId,expectedDigest:digest,decision,actorId:who.id});
+          await connection.adapter.decideApproval({approvalId,expectedDigest:rawPreview.digest,decision,actorId:who.id});
+        }catch(error){
+          if(grant.denied==='approval_authorization_revoked')fail(403,grant.denied,'The current owner authorization is no longer valid');
+          if(grant.denied==='approval_context_changed')fail(409,grant.denied,'The approval changed before the worker decision was sent');
+          throw error;
         }finally{this.grants.delete(approvalId);}
         if(connection.faulted)fail(503,'managed_event_persistence_failed','Approval outcome could not be recorded');
         return {httpStatus:200,body:{status:'decision-sent',approvalId,decision,agent:jsonObject(this.state(this.core.getManagedAgent(projectId,sid)))}};

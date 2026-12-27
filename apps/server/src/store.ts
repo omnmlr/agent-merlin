@@ -6,6 +6,10 @@ import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerpri
 import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOperationResponse, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
 import type { AgentEvent } from '@agent-merlin/agent-adapters';
 import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
+import { providerInstruction, verifyCanonicalSelection } from './managed-lineage.ts';
+import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
+import type { ApprovalPreview } from '@agent-merlin/agent-adapters';
+import type { Selection } from './types.ts';
 
 type Row = Record<string, unknown>;
 type StoredAction = { subject_id: string; fingerprint: string; receipt: string };
@@ -41,7 +45,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>3){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>4){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -95,12 +99,26 @@ export class CoreStore {
         fingerprint TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','complete','uncertain')), response TEXT,
         PRIMARY KEY(project_id,id)
       );
+      -- This is an owner-private source journal, NOT the public event stream.
+      CREATE TABLE IF NOT EXISTS managed_instruction_events (
+        source_event_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, request_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+        operation TEXT NOT NULL CHECK(operation IN ('submit','steer','queue')),
+        original_instruction TEXT NOT NULL, selection_json TEXT NOT NULL, provider_prompt_hash TEXT NOT NULL,
+        expected_turn_id TEXT, start_seq INTEGER NOT NULL,
+        submission_id TEXT, receipt_turn_id TEXT, admission_event_id TEXT REFERENCES events(id),
+        UNIQUE(project_id,request_id), UNIQUE(session_id,submission_id),
+        FOREIGN KEY(project_id,request_id) REFERENCES managed_operations(project_id,id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS managed_instruction_turn ON managed_instruction_events(project_id,session_id,expected_turn_id);
+      CREATE INDEX IF NOT EXISTS managed_event_session ON managed_adapter_events(project_id,session_id);
     `);
     // Old local-fixture databases retain NULL identity scope. Never auto-adopt
     // those projects under a new external tenant.
       const columns=this.db.prepare('PRAGMA table_info(projects)').all() as Row[];
       if(!columns.some(column=>column.name==='auth_scope'))this.db.exec('ALTER TABLE projects ADD COLUMN auth_scope TEXT;');
-      this.db.exec('PRAGMA user_version = 3; COMMIT;');
+      this.db.exec('PRAGMA user_version = 4; COMMIT;');
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
   }
   close(): void { this.listeners.clear(); this.db.close(); }
@@ -475,7 +493,7 @@ export class CoreStore {
     });
   }
   /** Durable admission fence: pending/uncertain requests are never automatically replayed. */
-  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string):ManagedOperationResponse|null {
+  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest):ManagedOperationResponse|null {
     return this.write(()=>{
       this.requireRole(projectId,subjectId,['owner']);
       const old=this.db.prepare('SELECT * FROM managed_operations WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
@@ -485,14 +503,116 @@ export class CoreStore {
         return decoded<ManagedOperationResponse>(old,'response');
       }
       this.db.prepare('INSERT INTO managed_operations(project_id,id,subject_id,operation,session_id,fingerprint,status) VALUES(?,?,?,?,?,?,?)').run(projectId,requestId,subjectId,operation,sid,requestFingerprint,'pending');
+      if(instruction){
+        if(!sid||!['submit','steer','queue'].includes(operation))fail(400,'invalid_instruction','Instruction is not a prompt operation');
+        const agent=this.getManagedAgent(projectId,sid);
+        if(agent.ownerId!==subjectId)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+        const selection=verifyCanonicalSelection(projectId,instruction.selection,surfaceId=>this.getSurface(projectId,surfaceId));
+        const prompt=providerInstruction(instruction.originalInstruction,selection);
+        this.db.prepare(`INSERT INTO managed_instruction_events(source_event_id,project_id,request_id,session_id,thread_id,actor_id,operation,
+          original_instruction,selection_json,provider_prompt_hash,expected_turn_id,start_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(randomUUID(),projectId,requestId,sid,agent.snapshot.threadId,subjectId,operation,instruction.originalInstruction,
+            JSON.stringify(selection),fingerprint({prompt}),instruction.expectedTurnId,this.latestSeq(projectId));
+      }
       return null;
     });
   }
+  /** Internal only: an immutable, exact server-created source event. */
+  preparedManagedInstruction(projectId:string,requestId:string):PreparedInstruction|null {
+    const row=this.db.prepare('SELECT * FROM managed_instruction_events WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+    if(!row)return null;
+    const selection=decoded<Selection|null>(row,'selection_json');
+    const originalInstruction=String(row.original_instruction),providerPrompt=providerInstruction(originalInstruction,selection);
+    if(fingerprint({prompt:providerPrompt})!==row.provider_prompt_hash)fail(500,'managed_instruction_corrupt','Managed private instruction is inconsistent');
+    return {sourceEventId:String(row.source_event_id),requestId,originalInstruction,selection,providerPrompt};
+  }
+  private canonicalManagedEvents(projectId:string,sid:string,threadId:string,type:string,field:'submissionId'|'turnId'|'approvalId',value:string):Event[]{
+    // Only events admitted by the trusted adapter sink are eligible even if
+    // an ordinary user/internal event happens to have the same type or IDs.
+    const rows=this.db.prepare(`SELECT e.* FROM managed_adapter_events a JOIN events e ON a.event_id=e.id
+      WHERE a.project_id=? AND a.session_id=? AND e.project_id=a.project_id AND e.type=?
+      AND json_extract(e.payload,'$.threadId')=? AND json_extract(e.payload,'$.${field}')=?
+      ORDER BY e.seq LIMIT 3`).all(projectId,sid,type,threadId,value) as Row[];
+    return rows.map(row=>this.eventFromRow(row));
+  }
   completeManagedOperation(projectId:string,requestId:string,response:ManagedOperationResponse):void {
     this.write(()=>{
+      const row=this.db.prepare('SELECT * FROM managed_instruction_events WHERE project_id=? AND request_id=?').get(projectId,requestId) as Row|undefined;
+      if(row&&response.httpStatus===200){
+        const result=asObject(response.body.result,'managed submission receipt');
+        const expected=row.operation==='submit'?'started':row.operation==='steer'?'steered':'queued';
+        const eventType=row.operation==='submit'?'agent.turn.accepted':row.operation==='steer'?'agent.submission.steered':'agent.submission.queued';
+        const submissionId=id(result.submissionId,'submissionId');
+        const turnId=result.turnId===null?null:str(result.turnId,'turnId',180);
+        if(result.disposition!==expected||(expected==='queued'?turnId!==null:turnId===null)||expected==='steered'&&turnId!==row.expected_turn_id)
+          fail(409,'managed_instruction_admission_uncertain','The instruction admission receipt is inconsistent');
+        const matches=this.canonicalManagedEvents(projectId,String(row.session_id),String(row.thread_id),eventType,'submissionId',submissionId);
+        const event=matches[0];
+        if(matches.length!==1||!event||event.source!=='system'||event.seq<=Number(row.start_seq)||
+          (turnId===null?event.payload.turnId!==undefined:event.payload.turnId!==turnId))
+          fail(409,'managed_instruction_admission_uncertain','The exact instruction admission event was not confirmed');
+        const change=this.db.prepare(`UPDATE managed_instruction_events SET submission_id=?,receipt_turn_id=?,admission_event_id=?
+          WHERE project_id=? AND request_id=? AND submission_id IS NULL`).run(submissionId,turnId,event.id,projectId,requestId);
+        if(Number(change.changes)!==1)fail(409,'managed_instruction_admission_uncertain','Instruction admission is already bound');
+      }
       const r=this.db.prepare("UPDATE managed_operations SET status='complete',response=? WHERE project_id=? AND id=? AND status='pending'").run(JSON.stringify(response),projectId,requestId);
       if(Number(r.changes)!==1)fail(409,'operation_uncertain','Operation receipt is no longer pending');
     });
+  }
+  /** Resolve approval lineage from a provider-verified approval and the exact
+   * durable admission/queued-dispatch journal. Never infer it from active turn,
+   * last user message or public user.managed-intent events. */
+  managedApprovalContext(preview:ApprovalPreview,ownerId:string):ApprovalContext {
+    const {projectId,sessionId,threadId,turnId,approvalId}=preview;
+    this.requireRole(projectId,ownerId,['owner']);
+    const agent=this.getManagedAgent(projectId,sessionId);
+    if(agent.ownerId!==ownerId||agent.snapshot.threadId!==threadId)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+    const approvalEvents=this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.approval.requested','approvalId',approvalId);
+    const observed=approvalEvents[0];
+    if(approvalEvents.length!==1||!observed||observed.source!=='agent'||observed.payload.turnId!==turnId||
+      observed.payload.itemId!==preview.itemId||observed.payload.method!==preview.method||observed.payload.expiresAt!==preview.expiresAt||observed.payload.canAccept!==preview.canAccept)
+      return {status:'unavailable',reason:'unverified_approval'};
+    const starts=this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.turn.accepted','turnId',turnId);
+    if(starts.length===0)return {status:'unavailable',reason:'missing_admission'};
+    const start=starts[0]!;
+    if(starts.length!==1||start.source!=='system'||start.seq>=observed.seq||typeof start.payload.submissionId!=='string')return {status:'unavailable',reason:'ambiguous_turn'};
+    // A command request after any admitted or uncertain steering cannot be
+    // attributed uniquely to one instruction. Even steering that happened
+    // after the initial preview invalidates it before accept.
+    if(this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.submission.steered','turnId',turnId).length||
+       this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.submission.uncertain','turnId',turnId).length||
+       this.db.prepare(`SELECT 1 FROM managed_instruction_events i JOIN managed_operations o
+         ON i.project_id=o.project_id AND i.request_id=o.id WHERE i.project_id=? AND i.session_id=? AND i.thread_id=?
+         AND i.operation='steer' AND i.expected_turn_id=? AND o.status<>'complete' LIMIT 1`).get(projectId,sessionId,threadId,turnId))
+      return {status:'unavailable',reason:'ambiguous_turn'};
+    const submissionId=start.payload.submissionId;
+    const row=this.db.prepare(`SELECT i.*,o.status AS operation_status,o.response AS operation_response FROM managed_instruction_events i
+      JOIN managed_operations o ON i.project_id=o.project_id AND i.request_id=o.id
+      WHERE i.project_id=? AND i.session_id=? AND i.thread_id=? AND i.actor_id=? AND i.submission_id=?`)
+      .get(projectId,sessionId,threadId,ownerId,submissionId) as Row|undefined;
+    if(!row||row.operation_status!=='complete'||!['submit','queue'].includes(String(row.operation))||!row.admission_event_id)
+      return {status:'unavailable',reason:'missing_admission'};
+    const receipt=decoded<ManagedOperationResponse>(row,'operation_response');
+    const result=receipt.body.result;
+    if(receipt.httpStatus!==200||!result||typeof result!=='object'||Array.isArray(result)||result.submissionId!==submissionId)
+      return {status:'unavailable',reason:'missing_admission'};
+    if(row.operation==='submit'){
+      if(row.receipt_turn_id!==turnId||row.admission_event_id!==start.id||result.turnId!==turnId||result.disposition!=='started')
+        return {status:'unavailable',reason:'ambiguous_turn'};
+    }else{
+      const queued=this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.submission.queued','submissionId',submissionId);
+      if(queued.length!==1||queued[0]!.id!==row.admission_event_id||queued[0]!.seq>=start.seq||row.receipt_turn_id!==null||result.turnId!==null||result.disposition!=='queued')
+        return {status:'unavailable',reason:'ambiguous_turn'};
+      if(this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.submission.queueCancelled','submissionId',submissionId).length||
+        this.canonicalManagedEvents(projectId,sessionId,threadId,'agent.submission.uncertain','submissionId',submissionId).length)
+        return {status:'unavailable',reason:'ambiguous_turn'};
+    }
+    const prepared=this.preparedManagedInstruction(projectId,String(row.request_id));
+    if(!prepared)return {status:'unavailable',reason:'missing_admission'};
+    try{verifyCanonicalSelection(projectId,prepared.selection,surfaceId=>this.getSurface(projectId,surfaceId));}
+    catch{return {status:'unavailable',reason:'stale_selection'};}
+    return {status:'verified',originalInstruction:prepared.originalInstruction,selection:prepared.selection,requestId:prepared.requestId,
+      submissionId,sourceEventId:prepared.sourceEventId,turnId};
   }
   uncertainManagedOperation(projectId:string,requestId:string):void {
     this.write(()=>{this.db.prepare("UPDATE managed_operations SET status='uncertain' WHERE project_id=? AND id=? AND status='pending'").run(projectId,requestId);});
