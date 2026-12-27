@@ -36,6 +36,16 @@ Prefer opening one relevant surface, pointing to it or focusing a single detail;
 4. After execution, independently measure or otherwise verify the actual resulting artifact. Show the before/after revision and verification result; report failed or inconclusive checks as such. The explanatory visual is never a substitute for this evidence.
 5. Handle a dropped response by reconnecting and reconciling the durable operation receipt/current revision. Do not silently repeat a mutation.
 
+### Merlin Ink — signature visual direction
+
+Ink should make pointing at a shared artifact feel like drawing on a collaborator's sketchboard, not like opening a separate toolbar.
+
+- The persistent blue trail is an expressive, decorative response to ordinary pointer movement across content. It never selects, blocks clicking, steals focus, interrupts scrolling, or authorizes a change.
+- Deliberate press-and-draw (mouse/pen or touch) engages Ink selection, with a subtle state cue; a deliberate closed circle or enclosed stroke proposes a visible element or region. Release ends the gesture. Provide a keyboard-accessible selection equivalent and a clear cancel/deselect action. Ordinary taps, drags and swipes retain their normal application behavior; accidental movement or a scroll is not an Ink gesture.
+- A resolved selection becomes a thin, retained luminous outline/lock over the actual target. Fade the transient stroke rather than covering the content. The lock follows the authoritative object or selected region on resize/scroll and is visibly invalidated if its revision or identity changes. Decorative trail and locked selection must remain visually distinct.
+- Bind the deliberate gesture to the corresponding utterance (or typed instruction), exact project/surface/object and artifact revision, not to whichever object happens to be under the pointer when the utterance ends. An enclosed region without a known element may be highlighted for explanation or inspection; it does not establish permission to modify arbitrary content. If multiple objects, a changed revision or an ambiguous gesture prevents resolution, show candidates or ask a short clarification, with no mutation.
+- A selection is context, not approval. Highlight the proposed target and preserve it through review; commit only a separately reviewed, authorized operation. Ink never executes a command on release.
+
 ## 4. Continuity
 
 A call is one way to interact with the same persistent project. Typing and talking share the conversation; artifact revisions and task states are kept in the same workspace. On reopening a project, show the last actual revision, current job state and any outstanding decision. Merlin may give a short factual recap: what changed, what remains, and what needs the user's answer. No raw hidden reasoning or replay of private audio is required. Closing the call ends listening; already approved independent work may continue within its authority.
@@ -48,6 +58,7 @@ A call is one way to interact with the same persistent project. Typing and talki
 | Call controls | Mute visibly disables/suppresses capture; end-call tears down mic and call transport; user can switch to typed input. Test reconnect and permission-denied behavior without claiming a microphone is active. |
 | Status truth | A replay of actual task events yields the displayed state; missing/stale connection shows unknown or reconnecting, not fabricated progress. An interruption of speech does not cancel a separate task unless directed. |
 | Explain vs. prove | Ask for a diagram and then a real artifact; the two are distinguishable at a glance. A fake or mismatched revision is never presented as verified work. |
+| Ink gesture discrimination | In 20 ordinary cursor movements, 10 clicks and 10 scrolls/swipes over content, no selection or mutation occurs. A deliberate press-and-circle over a single known element selects that object with a thin retained lock; a circle spanning two plausible objects requests clarification. On resize/scroll the lock tracks the target; after revision change it becomes invalid until resolved again. Test touch plus mouse/pen and one keyboard equivalent; no changes on release, cancel or ambiguous selection. |
 | Grounded visual correction | In the bounded demo, select a 148×44 CTA and say “make this 180 wide, keep its height.” An authorized reviewed action resolves only that object and revision; independent observation must produce 180×44. Reject stale selection, absent or unauthorized review; preserve other geometry. |
 | Durable result | Disconnect during the controlled operation and reopen. Reconcile exactly one result/receipt, current artifact revision and truthful status; no repeated mutation. End-call alone neither records more audio nor impersonates authorization. |
 
@@ -56,7 +67,7 @@ The first row is a target for a qualified live voice implementation, not a measu
 ## 6. Three proof moments for a demo
 
 1. **Materialize**: start a call on a quiet canvas; request the current RSVP page, then reveal the agent's actual rendered output and explain a concrete detail. If the user asks for an architecture sketch, show a separately labeled illustrative visual.
-2. **Point and interrupt**: while Merlin is explaining, select the CTA and interrupt with the 180×44 correction. Stop speech, show the bound proposal, obtain review, render the result, and independently verify the preserved dimension.
+2. **Point and interrupt**: while Merlin is explaining, deliberately circle the CTA using Ink, see the thin blue lock, and interrupt with the 180×44 correction. Stop speech, show the bound proposal, obtain review, render the result, and independently verify the preserved dimension.
 3. **Resume**: end the call while a permitted task is in progress, later reopen the workspace, and show the durable revision and verified receipt. Ask Merlin for a brief recap, then continue talking or typing without starting over.
 
 A compelling demonstration should show those actions and their actual receipts, not imply full-duplex, arbitrary agent execution, or live deployment before they are independently proven.
