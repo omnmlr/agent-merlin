@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 /** Boundary shapes mirror docs/contracts-v0.md. This module is the temporary
  * independent server boundary while the shared @merlin/protocol lane lands. */
 export type Json = null | boolean | number | string | Json[] | JsonObject;
@@ -15,9 +16,23 @@ export interface ActionRequest { id: string; projectId: string; surfaceId: strin
 export interface Requirement { id: string; projectId: string; title: string; status: 'proposed' | 'approved' | 'superseded'; evidenceIds: string[]; spec: JsonObject }
 export type SessionStatus = 'queued' | 'running' | 'awaiting_approval' | 'cancel_requested' | 'cancelled' | 'completed' | 'failed';
 export interface ManagedSession { id: string; projectId: string; adapter: string; threadId: string | null; turnId: string | null; status: SessionStatus; revision: number; metadata: JsonObject }
-export interface Principal { id: string; canCreateProject: boolean }
+export interface Principal {
+  id: string;
+  canCreateProject: boolean;
+  /** Verified identity namespace. Absent for legacy local fixtures/external adapters. */
+  authScope?: string;
+  /** Provider membership is a privilege ceiling, never a project grant. */
+  roleCeiling?: Role;
+}
 export interface Authenticator {
   mode: 'local-fixture' | 'external';
+  provider?: 'workos-authkit-staging';
+  /** Cookie-authenticated deployments require a fixed, exact same-origin ingress. */
+  browserOrigin?: string;
+  reauthorizeStreams?: boolean;
+  assertRequest?(request: IncomingMessage, upgrade: boolean): void;
+  handleAuth?(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean>;
+  canGrantMember?(actor: Principal, subjectId: string, role: 'collaborator' | 'viewer'): Promise<boolean>;
   authenticate(headers: Readonly<Record<string, string | string[] | undefined>>): Promise<Principal | null> | Principal | null;
   /** Optional restriction against assigning memberships to unknown fixture identities. */
   knownSubject?(id: string): boolean;
