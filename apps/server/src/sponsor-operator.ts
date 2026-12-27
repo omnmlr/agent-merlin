@@ -10,8 +10,8 @@ import { VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts
 
 export type SponsorOperatorMode='disabled'|'fixture'|'workos-staging';
 const providers=['box','pinecone','deepgram'] as const;
-const operations={box:['archive-artifact','retrieve-artifact'],pinecone:['index-approved-memory','search-approved-memory'],deepgram:['transcribe-utterance','speak-reply']} as const;
-const providerOperation:Readonly<Record<SponsorOperation,string>>=Object.freeze({'archive-artifact':'archive-upload','retrieve-artifact':'archive-download','index-approved-memory':'memory-upsert','search-approved-memory':'memory-search','transcribe-utterance':'transcribe-recorded','speak-reply':'synthesize-speech'});
+const operations={box:['archive-artifact','retrieve-artifact'],pinecone:['index-approved-memory','search-approved-memory','readback-approved-memory'],deepgram:['transcribe-utterance','speak-reply']} as const;
+const providerOperation:Readonly<Record<SponsorOperation,string>>=Object.freeze({'archive-artifact':'archive-upload','retrieve-artifact':'archive-download','index-approved-memory':'memory-upsert','search-approved-memory':'memory-search','readback-approved-memory':'memory-readback','transcribe-utterance':'transcribe-recorded','speak-reply':'synthesize-speech'});
 const limitKeys=['maxOperations','maxBytes','maxRecords','maxAudioMs','maxSpeechChars'] as const;
 const zero=():SponsorLimit=>({maxOperations:0,maxBytes:0,maxRecords:0,maxAudioMs:0,maxSpeechChars:0});
 /** Intentionally small lifetime logical ceilings for the operator CLI. These
@@ -92,7 +92,7 @@ function parseConnector(provider:GatewayProvider,raw:unknown,mode:Exclude<Sponso
   const input=asObject(raw,'connector');
   const common=['operations','limits',...(mode==='workos-staging'?['gatewayBaseUrl']:[])];
   onlyKeys(input,[...common,...(provider==='box'?['folderId']:provider==='pinecone'?['indexName']:['model','voice','language'])],'connector');
-  const allow=operations[provider] as readonly string[];
+  const allow=(operations[provider] as readonly string[]).filter(op=>mode==='fixture'||op!=='readback-approved-memory');
   if(!Array.isArray(input.operations)||!input.operations.length||input.operations.length>allow.length||new Set(input.operations).size!==input.operations.length||input.operations.some(v=>typeof v!=='string'||!allow.includes(v)))
     bad('invalid or duplicate connector operation');
   const op=Object.freeze([...(input.operations as SponsorOperation[])]),limits=parseLimits(provider,input.limits,op);

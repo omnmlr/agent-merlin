@@ -13,7 +13,7 @@ import {boundedId,boundedText,invalid,IntegrationError,projectScope,type Provide
 
 type Sponsor='box'|'pinecone'|'deepgram';
 export type SponsorMode='fixture'|'live';
-export type SponsorOperation='archive-artifact'|'retrieve-artifact'|'index-approved-memory'|'search-approved-memory'|'transcribe-utterance'|'speak-reply';
+export type SponsorOperation='archive-artifact'|'retrieve-artifact'|'index-approved-memory'|'search-approved-memory'|'readback-approved-memory'|'transcribe-utterance'|'speak-reply';
 export type ApprovalStatus='approved'|'proposed'|'superseded'|'revoked';
 export interface SponsorContext extends ProjectScope {actorId:string;requestId:string}
 export interface CanonicalArtifact extends ProjectScope {
@@ -421,6 +421,26 @@ export class SponsorWorkflows {
     const receipt=await adapter.upsert(canonical.map(r=>({kind:r.kind,sourceId:r.sourceId,revision:r.revision,title:r.title,body:r.body,approved:true})));
     await this.#allow(a,'deliver');await ensure();
     return {evidence:this.#evidence(a,canonical.map(r=>({id:r.sourceId,revision:r.revision,approvalId:r.approvalId})),{upsertedCount:receipt.upsertedCount,freshness:receipt.freshness})};
+  }
+  /** One explicit read of a currently approved correction. Fixture only:
+   * a missing document is not evidence of failure or success of an earlier write. */
+  async readbackApprovedMemory(ctx:SponsorContext,ref:MemorySourceRef&{approvalId:string}):Promise<{evidence:SponsorEvidence}>{
+    if(this.#mode!=='fixture')restricted('pinecone');
+    const kind=memoryKind(ref.kind),sourceId=boundedId(ref.sourceId,'pinecone','source'),
+      revision=rev(ref.expectedRevision,'pinecone'),approvalId=boundedId(ref.approvalId,'pinecone','approval');
+    if(kind!=='correction')restricted('pinecone');
+    const r=await this.#memory(kind,sourceId);
+    if(!r||r.revision!==revision||r.approvalId!==approvalId)stale('pinecone');
+    approved(r.status,'pinecone');
+    const a=await this.#admit(ctx,'pinecone','readback-approved-memory',[sourceId],[kind,sourceId,revision,approvalId,sha(stableMemory(r))]);
+    const ensure=async()=>{const c=await this.#memory(kind,sourceId);if(!c||stableMemory(c)!==stableMemory(r))stale('pinecone');};
+    const c=this.#connector('pinecone'),adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-readback'],ensure)});
+    await ensure();await this.#claim(a);
+    const receipt=await adapter.verifyReadback([{kind,sourceId,revision,title:r.title,body:r.body,approved:true}]);
+    await this.#allow(a,'deliver');await ensure();
+    return {evidence:this.#evidence(a,[{id:sourceId,revision,approvalId}],{
+      observed:receipt.observedIds.length===1,notObserved:receipt.notObservedIds.length===1,freshness:receipt.freshness
+    })};
   }
   /** Provider rankings are hints. Release canonical approved bodies only after
    * identity, current revision and exact title/body checks; never release stale,

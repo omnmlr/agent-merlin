@@ -66,6 +66,10 @@ test('operator config is disabled by default; strict, bounded, unambiguous and e
     for(const x of [{...op(p.id),actorId:viewer},{...op(p.id),tenantId:'wrong-tenant'},{...op(p.id),projectId:uuid()},
       {...op(p.id),providerOperation:{provider:'pinecone' as const,operation:'verify-index',scope:{projectId:p.id,tenantId:sponsorTenant(null,owner)}}},
       {...op(p.id),provider:'box' as const,operation:'archive-artifact' as const}])assert.equal(await result.host!.authorize(x),false);
+    const readback={...op(p.id),operation:'readback-approved-memory' as const,providerOperation:{...op(p.id).providerOperation!,operation:'memory-readback'}};
+    assert.equal(await result.host!.authorize(readback),false);
+    const enabled=await resolveSponsorOperator(env('fixture',cfg(p.id,{pinecone:{...pinecone,operations:['readback-approved-memory']}})),ctx);
+    assert.equal(await enabled.host!.authorize(readback),true);
     const dry=await resolveSponsorOperator(env('fixture',cfg(p.id,{pinecone}),true),ctx);assert.equal(await dry.host!.authorize(op(p.id)),false);
   }finally{store.close();}
 });
@@ -85,6 +89,7 @@ test('WorkOS operator stage binds exact real identity namespace and native endpo
     assert.equal(await actual.host!.authorize(op(p.id,workosScope,workosOwner)),true);
     assert.equal(await actual.host!.authorize(op(p.id,workosScope,owner)),false);
     const base=stagingCfg(p.id),item=base.projects[0]!,connector=item.connectors.pinecone;
+    await assert.rejects(resolveSponsorOperator(env('workos-staging',{...base,projects:[{...item,connectors:{pinecone:{...connector,operations:['readback-approved-memory']}}}]}),ctx),/invalid or duplicate connector operation/);
     for(const badEndpoint of [undefined,'https://example.invalid','http://sprite.internal/v1/gateway/../other','http://sprite.internal/v1/gateway/pinecone/fixture?token=not-real','http://user:pass@sprite.internal/v1/gateway/pinecone/fixture','http://sprite.internal/v1/gateway/pinecone/list']){
       await assert.rejects(resolveSponsorOperator(env('workos-staging',{...base,projects:[{...item,connectors:{pinecone:{...connector,gatewayBaseUrl:badEndpoint}}}]}),ctx),/endpoint/);
     }
@@ -181,4 +186,24 @@ test('actual CLI validate-only and invalid config exit without listening; stagin
   const serving=cli({...stageEnv,...env('workos-staging',stagingCfg(scoped.id,true))});t.after(()=>serving.stop());const port=await serving.port();
   assert.equal((await request(port,'/health',undefined,null)).status,200);
   assert.equal((await request(port,'/api/projects/'+scoped.id+'/sponsors',undefined,null)).status,401);
+});
+
+
+test('explicit operator readback fixture route observes only exact indexed snapshot and persists its own receipt',async(t)=>{
+  const {db,project}=await seedDb(t),config=cfg(project.id,{pinecone:{...pinecone,operations:['index-approved-memory','readback-approved-memory']}});
+  const child=cli({...fixtureEnv(db),...env('fixture',config)});t.after(()=>child.stop());
+  const port=await child.port(),prefix='/api/projects/'+project.id,p=prefix+'/sponsors',req=(path:string,body?:unknown)=>request(port,path,body);
+  const e=await req(prefix+'/events',{type:'user.direction',payload:{text:'Exact synthetic fixture'}});assert.equal(e.status,201);
+  const proposed=await req(prefix+'/requirements',{title:'Round corners',spec:{kind:'correction',direction:'Round corners'},evidenceIds:[e.data.event.id]});assert.equal(proposed.status,201);
+  const approved=await req(prefix+'/requirements/'+proposed.data.requirement.id+'/approve',{});assert.equal(approved.status,200);
+  const ref={requirementId:proposed.data.requirement.id,expectedRevision:approved.data.event.seq};
+  const grant=await req(p+'/memory/approve',ref);assert.equal(grant.status,201);
+  const read={...ref,approvalId:grant.data.approval.approvalId,requestId:uuid()};
+  const notObserved=await req(p+'/memory/readback',read);assert.equal(notObserved.status,200,JSON.stringify(notObserved.data));
+  assert.equal(notObserved.data.evidence.metrics.notObserved,true);
+  assert.equal((await req(p+'/memory/index',{...ref,requestId:uuid()})).status,200);
+  const next={...read,requestId:uuid()},observed=await req(p+'/memory/readback',next);assert.equal(observed.status,200,JSON.stringify(observed.data));
+  assert.equal(observed.data.evidence.metrics.observed,true);
+  assert.deepEqual((await req(p+'/operations/'+next.requestId)).data.operation.evidence,observed.data.evidence);
+  assert.equal((await req(p)).data.usage.pinecone.operations,3);
 });

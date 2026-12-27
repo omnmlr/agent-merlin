@@ -100,6 +100,15 @@ export class SponsorState {
       const row=this.db.prepare('SELECT * FROM sponsor_admissions WHERE project_id=? AND tenant_id=? AND owner_id=? AND request_id=?').get(...this.params(b),requestId) as Row|undefined;
       if(!row||row.status!=='pending'||e.schema!==1||e.actorId!==b.ownerId||e.requestId!==requestId||e.operation!==row.operation||e.provider!==row.provider||e.mode!==row.mode||
         e.result!==(row.mode==='fixture'?'synthetic-fixture':'provider-response-validated'))fail(409,'sponsor_outcome_uncertain','Sponsor evidence does not match durable admission');
+      // A readback receipt is independent of any write admission. Recheck
+      // the current owner grant in the same transaction that seals its evidence.
+      if(e.operation==='readback-approved-memory'){
+        const ref=e.refs[0],current=ref&&this.memory(b,'correction',ref.id);
+        if(e.mode!=='fixture'||e.refs.length!==1||!ref||!current||current.status!=='approved'||current.revision!==ref.revision||current.approvalId!==ref.approvalId||
+          e.metrics.observed!==!e.metrics.notObserved||typeof e.metrics.observed!=='boolean'||typeof e.metrics.notObserved!=='boolean'||
+          e.metrics.freshness!==(e.metrics.observed?'exact-documents-observed':'documents-not-observed'))
+          fail(409,'sponsor_stale_source','Readback no longer matches a current canonical memory grant');
+      }
       // Evidence contains only bounded refs and logical metrics from the
       // existing SponsorWorkflows validators; never provider/audio bytes.
       const evidence=jsonObject(e,'sponsor evidence');

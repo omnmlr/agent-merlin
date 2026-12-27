@@ -43,7 +43,7 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
   const wire:{provider:string;path:string;method:string}[]=[];
   const policyCalls:SponsorAuthorization[]=[];
   const index=new Map<string,Record<string,unknown>>();let boxFile:{id:string;name:string;folder:string;bytes:Buffer}|null=null;
-  const controls:{failUpload:boolean;tamperDownload:boolean;denyStage:string;policyHook?:(a:SponsorAuthorization)=>Promise<void>|void;transcribeHook?:()=>Promise<void>;searchHook?:()=>Promise<void>}={failUpload:false,tamperDownload:false,denyStage:''};
+  const controls:{failUpload:boolean;tamperDownload:boolean;denyStage:string;policyHook?:(a:SponsorAuthorization)=>Promise<void>|void;transcribeHook?:()=>Promise<void>;searchHook?:()=>Promise<void>;readbackHook?:()=>Promise<void>;tamperReadback?:boolean;uncertainUpsert?:boolean}={failUpload:false,tamperDownload:false,denyStage:''};
   const makeFetch=(provider:string):FetchLike=>async(url,init)=>{
     // Deliberately finite in-process transport: any unknown path fails rather
     // than falling back to a network or consuming credentials.
@@ -65,7 +65,12 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
     if(provider==='pinecone'){
       assert(path.startsWith('/indexes/merlin-memory/namespaces/'+pineconeNamespace(scope)+'/documents/'));
       const body=JSON.parse(String(init?.body));
-      if(path.endsWith('/upsert')){for(const d of body.documents){assert.equal(d.tenantId,scope.tenantId);assert.equal(d.projectId,scope.projectId);index.set(d._id,d);}return json({upserted_count:body.documents.length},202);}
+      if(path.endsWith('/upsert')){for(const d of body.documents){assert.equal(d.tenantId,scope.tenantId);assert.equal(d.projectId,scope.projectId);index.set(d._id,d);}if(controls.uncertainUpsert)throw Error('synthetic ambiguous write');return json({upserted_count:body.documents.length},202);}
+      if(path.endsWith('/fetch')){
+        await controls.readbackHook?.();
+        assert.equal(body.ids.length,1);const id=body.ids[0],doc=index.get(id);
+        return json({namespace:pineconeNamespace(scope),documents:doc?{[id]:{...doc,...(controls.tamperReadback?{title:'tampered'}:{})}}:{}});
+      }
       if(path.endsWith('/search')){
         assert.deepEqual(body.filter.$and.slice(0,2),[{tenantId:{$eq:scope.tenantId}},{projectId:{$eq:scope.projectId}}]);
         await controls.searchHook?.();
@@ -464,4 +469,56 @@ test('owner revoked between initial large upload authorization and completed bod
   armed=true;assert.equal((await x.req(path,body)).status,403);assert(count>=2);
   armed=false;const retry=await x.req(path,body);
   assert.equal(retry.status,201);assert.equal(retry.data.capture.consentStatus,'pending');assert.equal(h.wire.length,0);
+});
+
+
+test('fixture readback: exact current grant, bounded independent evidence, no replay or implicit upsert',async(t)=>{
+  const h=await setup(t,{budget:{pinecone:{maxOperations:5}}}),p=h.sponsor,r=await h.requirement();
+  let x=h.current();
+  const grant=await x.req(p+'/memory/approve',r);assert.equal(grant.status,201);
+  const input={...r,approvalId:grant.data.approval.approvalId,requestId:uuid()};
+  const read=(extra:Record<string,unknown>={},actor=owner)=>x.req(p+'/memory/readback',{...input,...extra},actor);
+  assert.equal((await read({approvalId:uuid()})).status,409);
+  assert.equal((await read({expectedRevision:r.expectedRevision+1})).status,409);
+  assert.equal((await read({},viewer)).status,403);
+  assert.equal(h.wire.length,0);
+  const absent=await read();assert.equal(absent.status,200,JSON.stringify(absent.data));
+  assert.deepEqual(absent.data.evidence.metrics,{observed:false,notObserved:true,freshness:'documents-not-observed'});
+  assert.equal(absent.data.evidence.result,'synthetic-fixture');
+  assert.equal((await read()).status,409);
+  const indexId=uuid(),indexed=await x.req(p+'/memory/index',{...r,requestId:indexId});
+  assert.equal(indexed.status,200);
+  const nextId=uuid(),observed=await read({requestId:nextId});assert.equal(observed.status,200);
+  assert.deepEqual(observed.data.evidence.metrics,{observed:true,notObserved:false,freshness:'exact-documents-observed'});
+  assert.equal((await x.req(p+'/operations/'+indexId)).data.operation.evidence.metrics.freshness,'accepted-not-readback-verified');
+  assert.deepEqual(h.wire.map(w=>w.path.split('/').at(-1)),['fetch','upsert','fetch']);
+  x=await h.restart();
+  assert.equal((await read({requestId:nextId})).status,409);
+  assert.equal((await x.req(p+'/operations/'+nextId)).data.operation.evidence.metrics.observed,true);
+  h.controls.tamperReadback=true;
+  const tamperedId=uuid();assert.equal((await read({requestId:tamperedId})).status,409);
+  assert.equal((await x.req(p+'/operations/'+tamperedId)).data.operation.status,'uncertain');
+  h.controls.tamperReadback=false;
+  h.controls.readbackHook=async()=>{assert.equal((await x.req(p+'/memory/revoke',r)).status,200);};
+  const revokedId=uuid();assert.equal((await read({requestId:revokedId})).status,409);
+  assert.equal((await x.req(p+'/operations/'+revokedId)).data.operation.status,'uncertain');
+  assert.equal((await read({requestId:uuid()})).status,403);
+  assert.deepEqual(h.wire.map(w=>w.path.split('/').at(-1)),['fetch','upsert','fetch','fetch','fetch']);
+  assert.equal((await x.req(p)).data.usage.pinecone.operations,5);
+});
+
+
+test('readback observes an uncertain synthetic write independently and obeys exhausted budget before transport',async(t)=>{
+  const h=await setup(t,{budget:{pinecone:{maxOperations:2}}}),x=h.current(),p=h.sponsor,r=await h.requirement();
+  const grant=await x.req(p+'/memory/approve',r);assert.equal(grant.status,201);
+  h.controls.uncertainUpsert=true;
+  const writeId=uuid(),write=await x.req(p+'/memory/index',{...r,requestId:writeId});assert.equal(write.status,502);
+  assert.equal((await x.req(p+'/operations/'+writeId)).data.operation.status,'uncertain');
+  const read={...r,approvalId:grant.data.approval.approvalId,requestId:uuid()};
+  const verified=await x.req(p+'/memory/readback',read);assert.equal(verified.status,200);
+  assert.equal(verified.data.evidence.metrics.observed,true);
+  assert.equal((await x.req(p+'/operations/'+writeId)).data.operation.status,'uncertain');
+  assert.equal((await x.req(p+'/memory/readback',{...read,requestId:uuid()})).status,403);
+  assert.equal((await x.req(p+'/memory/index',{...r,requestId:uuid()})).status,409);
+  assert.deepEqual(h.wire.map(w=>w.path.split('/').at(-1)),['upsert','fetch']);
 });
