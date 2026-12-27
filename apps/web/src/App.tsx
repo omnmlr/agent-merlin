@@ -7,6 +7,7 @@ import type { Position } from './Surface';
 import type { PreviewMode } from './preview';
 import type { Data, LinkStatus, Project, Requirement, Selection, Surface, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types';
 import { asData, finiteOf, stringOf } from './types';
+import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,isCanonicalStateEvent,mergeRequirement,requirementContext,uniqueEvents } from './workspace-events';
 
 type Panel = 'activity'|'requirements'|null;
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
@@ -15,26 +16,6 @@ function toHex(color:unknown):string{
   if(/^#[a-f0-9]{6}$/i.test(text))return text;
   const match=text.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
   return match?'#'+match.slice(1).map(v=>Math.min(255,Number(v)).toString(16).padStart(2,'0')).join(''):'#153b32';
-}
-function uniqueEvents(events:WorkspaceEvent[]) {
-  const unique=new Map(events.map(e=>[e.id,e]));
-  return [...unique.values()].sort((a,b)=>(a.seq??0)-(b.seq??0)||a.timestamp.localeCompare(b.timestamp)).slice(-500);
-}
-function evolve(snapshot:WorkspaceSnapshot,event:WorkspaceEvent):WorkspaceSnapshot {
-  const payload=asData(event.payload);
-  const events=uniqueEvents([...snapshot.events,event]);
-  const surface=payload.surface as Surface|undefined;
-  const requirement=payload.requirement as Requirement|undefined;
-  let surfaces=snapshot.surfaces,requirements=snapshot.requirements;
-  if(surface&&surface.projectId===snapshot.project.id&&typeof surface.id==='string'&&typeof surface.revision==='number'){
-    const current=surfaces.find(s=>s.id===surface.id);
-    if(!current||current.revision<=surface.revision)surfaces=[...surfaces.filter(s=>s.id!==surface.id),surface].sort((a,b)=>{
-      const aIndex=snapshot.surfaces.findIndex(s=>s.id===a.id),bIndex=snapshot.surfaces.findIndex(s=>s.id===b.id);
-      return (aIndex<0?999:aIndex)-(bIndex<0?999:bIndex);
-    });
-  }
-  if(requirement&&requirement.projectId===snapshot.project.id&&typeof requirement.id==='string')requirements=[...requirements.filter(r=>r.id!==requirement.id),requirement];
-  return {...snapshot,surfaces,requirements,events,latestSeq:Math.max(snapshot.latestSeq??0,event.seq??0)};
 }
 function usePositions(projectId:string|undefined){
   const [positions,setPositions]=useState<Record<string,Position>>({});
@@ -125,11 +106,11 @@ function eventDescription(event:WorkspaceEvent):string{
   if(event.type.startsWith('requirement.'))return stringOf(asData(p.requirement).title,event.type.replaceAll('.',' '));
   return stringOf(p.message,stringOf(p.summary,event.type.replaceAll('.',' ')));
 }
-function ActivityPanel({panel,events,requirements,fixture,onClose,onApprove,busy}:{panel:Panel;events:WorkspaceEvent[];requirements:Requirement[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean}){
+function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApprove,busy}:{panel:Panel;events:WorkspaceEvent[];requirements:Requirement[];surfaces:Surface[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean}){
   return <aside className="activity-panel" aria-label={panel==='requirements'?'Requirements':'Activity'}><div className="panel-top"><h2>{panel==='requirements'?'Requirements':'Activity'}</h2><button className="icon-button" aria-label="Close panel" onClick={onClose}><Icon name="close"/></button></div>
     <p className="muted">{fixture?'Local fixture events only. No live agent is connected.':'Observable events received from Core. No private model reasoning.'}</p>
     {panel==='requirements'?
-      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{r.status==='proposed'&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
+      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{requirementContext(r,surfaces)&&<span className="fine-print">{requirementContext(r,surfaces)}</span>}{r.status==='proposed'&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
       : <div className="event-list">{events.length===0&&<div className="drawer-empty"><Icon name="activity" size={22}/><p>No events yet. Interact with a surface or send direction to get started.</p></div>}{[...events].reverse().map(e=><article className="event-row" key={e.id}><span className={'event-source '+e.source}/><div><div className="event-meta"><span>{e.source}</span><time dateTime={e.timestamp}>{new Date(e.timestamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time></div><p>{eventDescription(e)}</p><small>{e.type}{typeof e.seq==='number'?' · #'+e.seq:''}</small></div></article>)}</div>}
   </aside>;
 }
@@ -175,7 +156,7 @@ export function App(){
     const target=list.find(p=>p.id===prefer)||list[0];
     const data=target?await next.getProject(target.id):null;
     if(run!==epoch.current)return;
-    latestClient.current=next;snapRef.current=data;setClient(next);setProjects(list);setSnapshot(data);setStatus(next.mode==='fixture'?'fixture':'connecting');clearContext();
+    latestClient.current=next;snapRef.current=data;setClient(next);setProjects(list);setSnapshot(data);setStatus(next.mode==='fixture'?'fixture':'connecting');setBusy(false);clearContext();
   };
   useEffect(()=>{
     let cancelled=false;
@@ -194,13 +175,13 @@ export function App(){
     const refresh=()=>{
       if(refreshTimer)clearTimeout(refreshTimer);
       refreshTimer=setTimeout(()=>void client.getProject(projectId).then(data=>{
-        if(active&&snapRef.current?.project.id===projectId)setSnapshot(previous=>previous&&previous.project.id===projectId?{...data,events:uniqueEvents([...data.events,...previous.events])}:previous);
+        if(active&&snapRef.current?.project.id===projectId)setSnapshot(previous=>previous&&previous.project.id===projectId&&(data.latestSeq??0)>=(previous.latestSeq??0)?{...data,events:uniqueEvents([...data.events,...previous.events])}:previous);
       }).catch(()=>{/* replay/reconnect handles availability */}),120);
     };
     const stop=client.subscribe(projectId,snapshot.latestSeq??Math.max(0,...snapshot.events.map(e=>e.seq??0)),event=>{
       if(!active)return;
       setSnapshot(old=>old?.project.id===event.projectId?evolve(old,event):old);
-      if((event.type.startsWith('surface.')&&!asData(event.payload).surface)||(event.type.startsWith('requirement.')&&!asData(event.payload).requirement))refresh();
+      if(isCanonicalStateEvent(event)&&!authoritativeMutation(event))refresh();
     },s=>{if(active)setStatus(s);});
     return()=>{active=false;stop();if(refreshTimer)clearTimeout(refreshTimer);};
   },[client,snapshot?.project.id]);
@@ -218,7 +199,8 @@ export function App(){
     }
   },[snapshot?.surfaces,selection]);
   const selectedSurface=snapshot?.surfaces.find(s=>s.id===selection?.surfaceId);
-  const selectedCurrent=selection&&selectedSurface?.revision===selection.surfaceRevision?selection:null;
+  const selectedCurrent=selection&&selection.projectId===snapshot?.project.id&&selectedSurface?.revision===selection.surfaceRevision?selection:null;
+  const boundFeedback=feedbackForSelection(selectedCurrent,feedback);
   const safeReceipt=(message:string)=>{setReceipt(message);setError('');};
   const switchProject=async(id:string)=>{
     if(!client)return;
@@ -231,8 +213,8 @@ export function App(){
     if(!client||snapRef.current?.project.id!==next.projectId)return;
     const current=snapRef.current.surfaces.find(s=>s.id===next.surfaceId);
     if(!current||current.revision!==next.surfaceRevision){setError('That surface changed. Select the object again.');return;}
-    selectionEpoch.current++;setSelection(next);setInspectorOpen(true);setFeedback(undefined);setError('');
-    void client.appendEvent(next.projectId,'user.selection',{selection:next}).then(event=>setSnapshot(old=>old?.project.id===next.projectId?evolve(old,event):old)).catch(e=>setError(formatError(e)));
+    const selectionRun=++selectionEpoch.current;setSelection(next);setInspectorOpen(true);setFeedback(undefined);setError('');
+    void client.appendEvent(next.projectId,'user.selection',{selection:next}).then(event=>{if(latestClient.current===client)setSnapshot(old=>old?.project.id===next.projectId?evolve(old,event):old);}).catch(e=>{if(latestClient.current===client&&selectionEpoch.current===selectionRun&&snapRef.current?.project.id===next.projectId)setError(formatError(e));});
   },[client]);
   const applyAction=useCallback(async(surface:Surface,actionId:string,input:Data)=>{
     if(!client||snapRef.current?.project.id!==surface.projectId)return;
@@ -278,27 +260,41 @@ export function App(){
     event.preventDefault();
     if(!client||!snapshot||!direction.trim()||busy)return;
     if(selection&&!selectedCurrent){setError('That selection is stale. Select again before directing the agent.');return;}
-    const projectId=snapshot.project.id;const text=direction.trim();
-    const type=selectedCurrent?'user.feedback':'user.direction';
+    const active=client,projectId=snapshot.project.id,text=direction.trim(),draft=direction;
+    const selectedAtStart=selectedCurrent,selectionRun=selectionEpoch.current,workspaceRun=epoch.current;
+    const type=selectedAtStart?'user.feedback':'user.direction';
+    const isWorkspace=()=>latestClient.current===active&&epoch.current===workspaceRun&&snapRef.current?.project.id===projectId;
+    const isContext=()=>isWorkspace()&&selectionEpoch.current===selectionRun&&(!selectedAtStart||
+      snapRef.current?.surfaces.find(s=>s.id===selectedAtStart.surfaceId)?.revision===selectedAtStart.surfaceRevision);
     setBusy(true);setError('');
     try{
-      const sent=await client.appendEvent(projectId,type,{text,...(selectedCurrent?{selection:selectedCurrent}:{})});
-      if(snapRef.current?.project.id!==projectId)return;
+      const sent=await active.appendEvent(projectId,type,{text,...(selectedAtStart?{selection:selectedAtStart}:{})});
+      if(!isWorkspace())return;
+      // Even when selection A has been replaced by B, preserve A's committed
+      // feedback in activity. Never offer A's evidence as a correction for B.
       setSnapshot(old=>old?.project.id===projectId?evolve(old,sent):old);
-      setDirection('');setFeedback(selectedCurrent?sent:undefined);
-      safeReceipt(client.mode==='fixture'?'Direction recorded locally. No agent is connected.':'Direction recorded by Core; agent delivery is not yet confirmed.');
-    }catch(e){setError(formatError(e));}finally{setBusy(false);}
+      if(!isContext())return;
+      setDirection(current=>current===draft?'':current);
+      setFeedback(feedbackForSelection(selectedAtStart,sent)?sent:undefined);
+      safeReceipt(active.mode==='fixture'?'Direction recorded locally. No agent is connected.':'Direction recorded by Core; agent delivery is not yet confirmed.');
+    }catch(e){if(isContext())setError(formatError(e));}finally{if(isWorkspace())setBusy(false);}
   };
   const propose=async()=>{
-    if(!client||!selectedCurrent||!feedback||!snapshot)return;
-    const projectId=snapshot.project.id;setBusy(true);
+    if(!client||!selectedCurrent||!feedback||!boundFeedback||!snapshot)return;
+    const active=client,projectId=snapshot.project.id,selectionRun=selectionEpoch.current,workspaceRun=epoch.current;
+    const isWorkspace=()=>latestClient.current===active&&epoch.current===workspaceRun&&snapRef.current?.project.id===projectId;
+    const isContext=()=>isWorkspace()&&selectionEpoch.current===selectionRun&&
+      snapRef.current?.surfaces.find(s=>s.id===boundFeedback.selection.surfaceId)?.revision===boundFeedback.selection.surfaceRevision;
+    setBusy(true);setError('');
     try{
-      const text=stringOf(feedback.payload.text,'Selected object feedback');
-      const requirement=await client.proposeRequirement(projectId,text.slice(0,137),{kind:'uncompiled-feedback',direction:text,selection:selectedCurrent},[feedback.id]);
-      if(snapRef.current?.project.id!==projectId)return;
-      setSnapshot(old=>old?.project.id===projectId?{...old,requirements:[...old.requirements.filter(r=>r.id!==requirement.id),requirement]}:old);
+      const text=boundFeedback.direction;
+      const title=text.replace(/\s+/g,' ').trim().slice(0,137);
+      const requirement=await active.proposeRequirement(projectId,title,{kind:'uncompiled-feedback',direction:text,selection:boundFeedback.selection},[feedback.id]);
+      if(!isWorkspace())return;
+      setSnapshot(old=>old?.project.id===projectId?{...old,requirements:mergeRequirement(old.requirements,requirement)}:old);
+      if(!isContext())return;
       setPanel('requirements');setInspectorOpen(false);setFeedback(undefined);safeReceipt('Requirement proposed. An executable check has not been compiled.');
-    }catch(e){setError(formatError(e));}finally{setBusy(false);}
+    }catch(e){if(isContext())setError(formatError(e));}finally{if(isWorkspace())setBusy(false);}
   };
   const approve=async(requirement:Requirement)=>{
     if(!client)return;setBusy(true);
@@ -342,8 +338,8 @@ export function App(){
         : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)}/>)}</div>}
       </section>
       {isFixture&&snapshot?.surfaces.length!==0&&<div className="canvas-hint"><span className="hint-dot"/>{mode==='inspect'?'Select an object in the preview to direct a change.':'Interact with the working preview. No checkout or real purchase exists.'}</div>}
-      {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={feedback} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
-      {panel&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} fixture={isFixture} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
+      {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
+      {panel&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
       <div className="composer-zone">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}</div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}

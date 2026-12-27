@@ -88,7 +88,11 @@ results.
    consequence of that defect.
 3. Select an observation and enter your correction. Preserve feedback as a
    proposed requirement and approve it as owner. This is an actual persisted
-   user event and requirement, not an executable assertion yet.
+   user event and requirement, not an executable assertion yet. The proposal
+   binds exact text and selection to the recorded feedback event; stale or
+   mismatched evidence is rejected. After the surface advances, approval
+   remains linked to the historical revision rather than claiming current
+   verification.
 4. Run checks; the independently declared scenario groups show the failing
    cancellation behavior. Reset fixture clears the synthetic session only.
 5. Stop and restart Core with the same database and token to inspect
@@ -118,7 +122,10 @@ really authenticated, rendered the four message cases, persisted the selected
 correction and approval, displayed the 4/5 intentionally failing regression,
 received an independent client's new SSE revision, and recovered approval
 after re-authentication on reload. No bearer appeared in a URL or storage,
-and there were no browser page errors. Run npm run test:browser:core after
+and there were no browser page errors. The current browser test also
+rejects attempted collaborator-forged state, ignores a noncanonical streamed
+payload and holds a real successful feedback response for object A while the
+user selects B; B never acquires A's evidence. Run npm run test:browser:core after
 building and installing Playwright Chromium. MERLIN_CORE_BROWSER_PORT can
 override the loopback-only test port (default 4813).
 

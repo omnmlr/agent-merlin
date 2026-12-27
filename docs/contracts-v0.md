@@ -27,6 +27,31 @@ No arbitrary HTML/JS in trusted Core state. Render generated material in a separ
 - POST /api/projects/:id/requirements/:rid/approve — owner only
 - WS /api/live?projectId=... — authenticated event stream with reconnect/replay
 
+### Authoritative state and uncompiled feedback
+
+A public client may append user.* events; the server owns the committed
+identity, source and sequence. Top-level surface and requirement payload
+fields are reserved for state receipts, not ordinary user events. Only
+transactional Core mutations emit system surface.created/surface.updated
+or server-authored user requirement.proposed/requirement.approved. The
+canvas validates the exact source, event type, scope and shared nested
+model before applying those receipts. Noncanonical activity, including old
+stored descriptive payloads, must never mutate the visible workspace.
+Action.completed is observable completion, not a surface update.
+
+For a requirement with spec.kind = uncompiled-feedback, the exact spec is
+{kind, direction, selection}. It cites exactly one committed in-project
+user.feedback event containing the same text and the same complete
+selection, including object ID, surface revision and recorded properties.
+Core checks that revision is current in the same transaction as proposal
+creation. Approval preserves the previously recorded evidence; if a
+surface has advanced, its requirement is historical and not evidence of
+current verification. Older unbound records are not executable
+verification. A client must not attach a delayed response from selection
+A to a different selection B. This validates provenance of user-recorded
+claims, not independent proof of rendered properties or an executable
+assertion.
+
 Managed agent adapter: start a new managed thread; submit/steer a turn using supported transport; emit progress, artifact changes, completion, failure, approvals. Cancel distinguish requested from confirmed. Resume by persisted adapter/thread/turn IDs. Never expose unsupported attach as completed. Do not expose private chain-of-thought.
 
 Provider integrations: define explicit availability, authenticated connector URL discovery/configuration, scoped permissions, bounded actions, typed errors. No hidden fixture fallback. No external service access, signup, spend, deployment, or public share from initial lanes.

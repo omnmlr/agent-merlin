@@ -442,6 +442,27 @@ function canonical(value: JsonValue): string {
   if (Array.isArray(value)) return '['+value.map(canonical).join(',')+']';
   return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key]!)).join(',')+'}';
 }
+
+/**
+ * A v0 uncompiled visual correction is evidence, not an executable check.
+ * Bind it to the exact committed user.feedback message and selection (including
+ * the recorded properties). The caller separately authorizes the actor and
+ * checks the current surface revision atomically before creating a proposal.
+ */
+export function validateUncompiledFeedbackEvidence(spec: unknown, evidence: unknown): {direction:string;selection:Selection} {
+  const r=exact(parseJson(spec),'$.spec',['kind','direction','selection']);
+  if(r.kind!=='uncompiled-feedback')fail('invalid_value','$.spec.kind','expected uncompiled feedback');
+  const direction=stringValue(r.direction,'$.spec.direction',LIMITS.jsonStringLength);
+  if(!direction.trim())fail('invalid_value','$.spec.direction','feedback must not be empty');
+  const selection=parseSelection(r.selection),event=parseEvent(evidence);
+  if(event.source!=='user'||event.type!=='user.feedback'||event.seq===undefined||event.seq<1)fail('invalid_value','$.evidence','expected a committed user feedback event');
+  if(event.projectId!==selection.projectId)fail('scope_mismatch','$.evidence.projectId','feedback belongs to another project');
+  if(event.payload.text!==direction)fail('invalid_value','$.spec.direction','direction differs from recorded feedback');
+  const observed=parseSelection(event.payload.selection);
+  if(canonical(parseJson(selection))!==canonical(parseJson(observed)))fail('invalid_value','$.spec.selection','selection differs from recorded feedback');
+  return {direction,selection};
+}
+
 function typeMatches(value: JsonValue, type: JsonValue | undefined): boolean {
   switch(type) {
     case 'object': return isRecord(value);

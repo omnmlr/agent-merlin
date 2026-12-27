@@ -23,6 +23,8 @@ try{
   const seeded=await demo.bootstrap(project.id);
   assert.equal(seeded.status,201);
   const surfaceId=seeded.body.surface.id;
+  await demo.addMember(project.id,'fixture-collaborator','collaborator');
+  const collaborator=demo.client(demo.tokens.collaborator);
   web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,
     preview:{host:'127.0.0.1',port,strictPort:true,proxy:{'/api':{target:demo.base,ws:true,changeOrigin:false}}}});
   browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
@@ -49,6 +51,34 @@ try{
 
   const state=page.locator('.sim-states');
   const revision=page.locator('[data-surface="'+surfaceId+'"] .surface-revision');
+
+  // A collaborator tries to publish fake visible state using a user event.
+  // Core must reject it, and the owner must retain the actual canonical view.
+  const initial=await client.getProject(project.id);
+  const forgedSurface={...initial.surfaces[0],revision:999,title:'Forged visible surface',state:{actualReservation:'forged',expectedReservation:null}};
+  const forgedRequirement={id:'forged-req',projectId:project.id,title:'Forged approved requirement',status:'approved',evidenceIds:['forged'],spec:{}};
+  for(const payload of [{surface:forgedSurface},{requirement:forgedRequirement}]){
+    await assert.rejects(collaborator.appendEvent(project.id,'user.direction',{text:'Forged user state',...payload}),error=>error.status===400&&error.code==='reserved_event_payload');
+  }
+  assert.deepEqual(await client.getProject(project.id),initial);
+  // An ordinary noncanonical adapter event can carry arbitrary descriptive
+  // state. This reaches the browser via actual SSE; it must not mutate the UI.
+  demo.store.appendInternalEvent(project.id,'agent','agent.progress',{
+    message:'Noncanonical fixture payload delivered',surface:forgedSurface,requirement:forgedRequirement,
+  });
+  await page.getByRole('button',{name:'Show activity'}).click();
+  await page.getByText('Noncanonical fixture payload delivered',{exact:true}).waitFor();
+  assert.equal(await revision.innerText(),'r0');
+  assert.equal(await page.getByText('Forged visible surface',{exact:true}).count(),0);
+  await page.getByRole('button',{name:'Close panel'}).click();
+  await page.getByRole('button',{name:'Show requirements'}).click();
+  await page.getByText('No preserved requirements yet.',{exact:false}).waitFor();
+  assert.equal(await page.getByText('Forged approved requirement',{exact:true}).count(),0);
+  await page.getByRole('button',{name:'Close panel'}).click();
+  const afterHostile=await client.getProject(project.id);
+  assert.deepEqual(afterHostile.surfaces,initial.surfaces);
+  assert.deepEqual(afterHostile.requirements,initial.requirements);
+
   const send=async(message,expectedRevision)=>{
     await page.getByRole('textbox',{name:'Synthetic test message'}).fill(message);
     await page.getByRole('button',{name:'Send',exact:true}).click();
@@ -65,8 +95,52 @@ try{
   await send('RESERVE LIGHTING',4);
   assert.match(await page.getByRole('button',{name:'Inspect message RESERVE LIGHTING',exact:true}).innerText(),/Mismatch/);
 
-  await cancel.click();
+  // Hold A's actual successful feedback receipt after it commits in Core,
+  // select B while it is in flight, then deliver the delayed response. The
+  // event remains historical A evidence; B cannot preserve it.
+  const lateCorrection='Race fixture correction for CANCEL only.';
+  const eventUrl=url+'/api/projects/'+project.id+'/events';
+  let didCommit,releaseReceipt;
+  const committed=new Promise(resolve=>{didCommit=resolve;});
+  const gate=new Promise(resolve=>{releaseReceipt=resolve;});
+  function isDelayed(request){
+    return request.method()==='POST'&&request.url()===eventUrl&&request.postDataJSON()?.payload?.text===lateCorrection;
+  }
+  const delayHandler=async route=>{
+    if(!isDelayed(route.request()))return route.fallback();
+    const response=await route.fetch();
+    didCommit(response.status());
+    await gate;
+    await route.fulfill({response});
+  };
+  await page.route(eventUrl,delayHandler);
   const inspector=page.getByRole('complementary',{name:'Selected object inspector'});
+  try{
+    await cancel.click();
+    await inspector.waitFor();
+    await page.getByRole('textbox',{name:'Direction for Merlin'}).fill(lateCorrection);
+    await page.getByRole('button',{name:'Submit direction'}).click();
+    const status=await Promise.race([committed,new Promise(resolve=>setTimeout(()=>resolve('timeout'),10000))]);
+    assert.equal(status,201);
+    await page.getByRole('button',{name:'Inspect message STATUS',exact:true}).click();
+    await page.getByText('STATUS',{exact:true}).first().waitFor();
+    assert.match(await inspector.innerText(),/input\s+STATUS/);
+    const delivered=page.waitForResponse(response=>isDelayed(response.request()));
+    releaseReceipt();await delivered;
+    await page.waitForFunction(()=>document.querySelector('.send-button')?.disabled===false);
+    assert.equal(await page.getByRole('button',{name:'Preserve feedback as requirement'}).count(),0);
+    assert.match(await inspector.innerText(),/input\s+STATUS/);
+    const history=await client.getProject(project.id);
+    const lateEvent=history.events.find(event=>event.type==='user.feedback'&&event.payload.text===lateCorrection);
+    assert.ok(lateEvent);
+    assert.equal(lateEvent.payload.selection.properties.input,'CANCEL');
+    assert.deepEqual(history.requirements,[]);
+  }finally{
+    releaseReceipt();
+    await page.unroute(eventUrl,delayHandler);
+  }
+
+  await cancel.click();
   await inspector.waitFor();
   assert.match(await inspector.innerText(),/actualReservation\s+camera/);
   assert.match(await inspector.innerText(),/expectedReservation\s+null/);
@@ -106,10 +180,11 @@ try{
   await connect();
   await page.getByRole('button',{name:'Show requirements'}).click();
   await page.getByText(correction,{exact:true}).waitFor();
+  await page.getByText('Historical object · r4 · not current verification',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Approve direction'}).count(),0);
   assert.equal(tokenInUrl,false);
   assert.deepEqual(errors,[]);
-  console.log('PASS: actual Chromium + authenticated Core, shared message reducer, mismatch selection, persisted approved feedback, actual failing regression, remote SSE revision, reconnect, no token URL/storage or page errors');
+  console.log('PASS: actual Chromium + authenticated Core, rejected collaborator state forgery, ignored noncanonical streamed state, delayed feedback isolation, shared reducer, persisted exact feedback, historical requirement, failing regression, SSE revision, reconnect, no token URL/storage or page errors');
 }finally{
   if(browser)await browser.close();
   try{await demo.close();}finally{if(web){web.httpServer.closeAllConnections();await new Promise((resolve,reject)=>web.httpServer.close(error=>error?reject(error):resolve()));}}

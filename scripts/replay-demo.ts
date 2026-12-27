@@ -31,7 +31,7 @@ try {
     text:'Cancellation should release the reservation before requesting another item.',
     selection:{projectId:project.id,surfaceId:surface.id,objectId:'reservation-state',surfaceRevision:changed.revision,properties:{actual:changed.state.actualReservation,expected:changed.state.expectedReservation}}
   });
-  const proposed=await client.proposeRequirement(project.id,'Preserve cancellation expectation',{kind:'uncompiled-feedback',direction:'Cancellation should release the reservation.'},[feedback.id]);
+  const proposed=await client.proposeRequirement(project.id,'Preserve cancellation expectation',{kind:'uncompiled-feedback',direction:feedback.payload.text,selection:feedback.payload.selection},[feedback.id]);
   const approved=await client.approveRequirement(project.id,proposed.id);
   const final=await client.getProject(project.id);
   const events=await client.eventsSince(project.id,0);

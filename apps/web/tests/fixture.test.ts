@@ -47,7 +47,7 @@ test('recorded feedback stays explicit and approvable, not a fake compiled asser
   const selection={projectId,surfaceId,objectId:'hero.cta',surfaceRevision:0,properties:{label:'Explore collection'}};
   const e=await c.appendEvent(projectId,'user.feedback',{text:'Keep the button rounded',selection});
   assert.deepEqual(e.payload.selection,selection);
-  const requirement=await c.proposeRequirement(projectId,'Keep the button rounded',{kind:'uncompiled-feedback',selection},[e.id]);
+  const requirement=await c.proposeRequirement(projectId,'Keep the button rounded',{kind:'uncompiled-feedback',direction:'Keep the button rounded',selection},[e.id]);
   assert.equal(requirement.status,'proposed');
   const approved=await c.approveRequirement(projectId,requirement.id);
   assert.equal(approved.status,'approved');
@@ -81,4 +81,20 @@ test('live adapter uses same-origin scoped JSON requests, not query-string beare
   assert.equal(calls[0].init?.credentials,'same-origin');
   const bad=new HttpWorkspace('',async()=>new Response(JSON.stringify({error:{code:'stale_selection',message:'Select again'}}),{status:409,headers:{'content-type':'application/json'}}));
   await assert.rejects(bad.listProjects(),(e:unknown)=>e instanceof ApiError&&e.status===409&&e.code==='stale_selection');
+});
+
+test('local fixture denies reserved state forgery and mismatched or stale uncompiled evidence',async()=>{
+  const c=new FixtureWorkspace();
+  const initial=await c.getProject(projectId);
+  const selected: Record<string,unknown>={projectId,surfaceId,objectId:'hero.cta',surfaceRevision:0,properties:{radius:7}};
+  await assert.rejects(c.appendEvent(projectId,'user.direction',{surface:{...initial.surfaces[0],revision:999}}),error=>error instanceof ApiError&&error.code==='reserved_event_payload');
+  const feedback=await c.appendEvent(projectId,'user.feedback',{text:'Keep shape',selection:selected});
+  await assert.rejects(c.proposeRequirement(projectId,'Wrong object',{kind:'uncompiled-feedback',direction:'Keep shape',selection:{...selected,objectId:'hero.card'}},[feedback.id]),error=>error instanceof ApiError&&error.status===400);
+  const spec={kind:'uncompiled-feedback',direction:'Keep shape',selection:selected};
+  const exact=await c.proposeRequirement(projectId,'Keep shape',spec,[feedback.id]);
+  await c.applyAction(action('advance',0,{objectId:'hero.cta',radius:9}));
+  await assert.rejects(c.proposeRequirement(projectId,'Stale',spec,[feedback.id]),error=>error instanceof ApiError&&error.status===409);
+  const approved=await c.approveRequirement(projectId,exact.id);
+  assert.equal(approved.status,'approved');
+  assert.deepEqual(approved.spec,spec);
 });

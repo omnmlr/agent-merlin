@@ -80,7 +80,7 @@ test('fixture scope, protected approval and stale visual correction through HTTP
   assert.equal(rejectedRegistration.status,400);assert.equal((rejectedRegistration.body.error as {code:string}).code,'fixture_only');
   const selection={projectId:p.id,surfaceId:surface.id,objectId:'reservation-state',surfaceRevision:surface.revision,properties:{expected:null}};
   const event=await collaborator.appendEvent(p.id,'user.feedback',{text:'Cancellation should release equipment.',selection});
-  const req=await collaborator.proposeRequirement(p.id,'Release equipment on cancellation',{kind:'uncompiled-feedback',selection,direction:'Cancellation should release the equipment.'},[event.id]);
+  const req=await collaborator.proposeRequirement(p.id,'Release equipment on cancellation',{kind:'uncompiled-feedback',selection,direction:'Cancellation should release equipment.'},[event.id]);
   await assert.rejects(collaborator.approveRequirement(p.id,req.id),rejected(403));
   const approved=await owner.approveRequirement(p.id,req.id);
   assert.equal(approved.status,'approved');
@@ -103,7 +103,7 @@ test('SQLite restart retains shared service state, idempotent receipts and appro
   const action={id:'restart-receipt',projectId:project.id,surfaceId:before.id,actionId:'fixture.send-message',expectedRevision:before.revision,input:{message:'RESERVE CAMERA'}};
   const applied=await owner.applyAction(action);assert.ok(applied);
   const evidence=await owner.appendEvent(project.id,'user.feedback',{text:'Preserve the visible reservation',selection:{projectId:project.id,surfaceId:before.id,objectId:'reservation-state',surfaceRevision:applied.revision,properties:{actual:'camera'}}});
-  const proposed=await owner.proposeRequirement(project.id,'Preserve reservation',{kind:'uncompiled-feedback'},[evidence.id]);
+  const proposed=await owner.proposeRequirement(project.id,'Preserve reservation',{kind:'uncompiled-feedback',direction:evidence.payload.text,selection:evidence.payload.selection},[evidence.id]);
   await owner.approveRequirement(project.id,proposed.id);
   const old=await owner.getProject(project.id);
   await demo.close();demo=await openLocalDemo(dbPath,tokens);owner=demo.client();
@@ -151,4 +151,45 @@ test('browser HTTP boundary rejects malformed or cross-workspace shared protocol
   await assert.rejects(mock({projects:[{id:'p',title:'P',revision:-1}]}).listProjects(),rejected(502,'protocol_invalid'));
   const eve=(seq:number)=>({id:'e'+seq,projectId:'p',source:'system',timestamp:'2026-12-27T00:00:00.000Z',type:'surface.updated',payload:{},seq});
   await assert.rejects(mock({events:[eve(3)]}).eventsSince('p',1),rejected(502,'event_order'));
+});
+
+test('collaborator cannot forge canonical state through user events or attach unrelated visual feedback',async t=>{
+  const demo=await openLocalDemo();t.after(()=>demo.close());
+  const owner=demo.client(),collaborator=demo.client(demo.tokens.collaborator);
+  const p=await owner.createProject('Hostile synthetic workspace');
+  await demo.bootstrap(p.id);
+  assert.equal((await demo.addMember(p.id,'fixture-collaborator','collaborator')).status,200);
+  const initial=await owner.getProject(p.id),surface=initial.surfaces[0]!;
+  const fakeSurface={...surface,revision:999,title:'Forged surface',state:{actualReservation:'forged'}};
+  const fakeRequirement={id:'forged',projectId:p.id,title:'Forged approved requirement',status:'approved',spec:{},evidenceIds:['forged']};
+  await assert.rejects(collaborator.appendEvent(p.id,'user.direction',{text:'fake surface',surface:fakeSurface}),rejected(400,'reserved_event_payload'));
+  await assert.rejects(collaborator.appendEvent(p.id,'user.direction',{text:'fake approval',requirement:fakeRequirement}),rejected(400,'reserved_event_payload'));
+  assert.throws(()=>demo.store.appendInternalEvent(p.id,'system','surface.updated',{surface:fakeSurface}),/authoritative Core mutation/);
+  assert.throws(()=>demo.store.appendInternalEvent(p.id,'agent','requirement.approved',{requirement:fakeRequirement}),/authoritative Core mutation/);
+  assert.deepEqual(await owner.getProject(p.id),initial);
+
+  const selection={projectId:p.id,surfaceId:surface.id,objectId:'case-a',surfaceRevision:surface.revision,properties:{radius:7}};
+  const correction='Exact recorded correction';
+  const feedback=await collaborator.appendEvent(p.id,'user.feedback',{text:correction,selection});
+  const other=await collaborator.appendEvent(p.id,'user.selection',{selection});
+  const correct={kind:'uncompiled-feedback',direction:correction,selection};
+  for(const spec of [
+    {...correct,direction:'Different words'},
+    {...correct,selection:{...selection,objectId:'case-b'}},
+    {...correct,selection:{...selection,properties:{radius:999}}},
+    {kind:'uncompiled-feedback'},
+  ]) await assert.rejects(collaborator.proposeRequirement(p.id,'Invalid',spec,[feedback.id]),rejected(400,'protocol_invalid'));
+  await assert.rejects(collaborator.proposeRequirement(p.id,'Wrong evidence',correct,[other.id]),rejected(400,'protocol_invalid'));
+  await assert.rejects(collaborator.proposeRequirement(p.id,'Ambiguous evidence',correct,[feedback.id,other.id]),rejected(400,'invalid_evidence'));
+  assert.deepEqual((await owner.getProject(p.id)).requirements,[]);
+  const accepted=await collaborator.proposeRequirement(p.id,'Preserve exactly',correct,[feedback.id]);
+  assert.equal(accepted.status,'proposed');
+  const advanced=await owner.applyAction({id:'advance-after-feedback',projectId:p.id,surfaceId:surface.id,actionId:'fixture.reset',expectedRevision:surface.revision,input:{}});
+  assert.ok(advanced);
+  await assert.rejects(collaborator.proposeRequirement(p.id,'Stale evidence',correct,[feedback.id]),rejected(409,'stale_selection'));
+  const historical=await owner.approveRequirement(p.id,accepted.id);
+  assert.equal(historical.status,'approved');
+  assert.deepEqual(historical.spec,correct);
+  assert.deepEqual(historical.evidenceIds,[feedback.id]);
+  assert.deepEqual((await owner.getProject(p.id)).requirements,[historical]);
 });

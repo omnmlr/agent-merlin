@@ -1,7 +1,7 @@
 import type { ActionDescriptor, ActionRequest, Data, Project, Requirement, Surface, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
 import { asData, finiteOf, stringOf } from './types.ts';
 import { ApiError } from './api.ts';
-import { ProtocolError, parseSelection, assertSelectionRevision, parseSurface, validateActionRequest } from '@merlin/protocol';
+import { ProtocolError, parseSelection, assertSelectionRevision, parseSurface, validateActionRequest, validateUncompiledFeedbackEvidence } from '@merlin/protocol';
 
 const STORAGE_KEY = 'merlin-local-fixture-v1';
 const MAX_EVENTS = 500;
@@ -85,6 +85,7 @@ export class FixtureWorkspace implements WorkspaceClient {
   }
   async appendEvent(projectId: string, type: string, payload: Data) {
     if (!['user.selection','user.feedback','user.direction'].includes(type)) throw new ApiError('Unsupported local event type.', 400);
+    if(Object.hasOwn(payload,'surface')||Object.hasOwn(payload,'requirement'))throw new ApiError('User events cannot publish authoritative state.',400,'reserved_event_payload');
     if (JSON.stringify(payload).length > 64_000) throw new ApiError('Feedback is too large.', 400);
     const snapshot=this.snapshot(projectId);
     if(type==='user.selection'||payload.selection!==undefined){
@@ -139,6 +140,14 @@ export class FixtureWorkspace implements WorkspaceClient {
   async proposeRequirement(projectId: string, title: string, spec: Data, evidenceIds: string[]) {
     const s = this.snapshot(projectId);
     if (!title.trim() || title.length > 140 || !evidenceIds.length || !evidenceIds.every(e => s.events.some(v => v.id === e))) throw new ApiError('A title and local evidence are required.',400);
+    if(spec.kind==='uncompiled-feedback'){
+      if(evidenceIds.length!==1)throw new ApiError('Uncompiled selected feedback must cite one exact feedback event.',400,'invalid_evidence');
+      const event=s.events.find(e=>e.id===evidenceIds[0]);
+      const bound=validated(()=>validateUncompiledFeedbackEvidence(spec,event));
+      const surface=s.surfaces.find(surface=>surface.id===bound.selection.surfaceId);
+      if(!surface)throw new ApiError('Surface not found.',404);
+      validated(()=>assertSelectionRevision(parseSurface(surface),bound.selection));
+    }
     const requirement: Requirement = {id:id(),projectId,title:title.trim(),status:'proposed',spec:clone(spec),evidenceIds:[...evidenceIds]};
     s.requirements.push(requirement);
     this.event(s,'requirement.proposed',{requirement},'user');
@@ -147,6 +156,10 @@ export class FixtureWorkspace implements WorkspaceClient {
   async approveRequirement(projectId: string, requirementId: string) {
     const s = this.snapshot(projectId); const requirement = s.requirements.find(r => r.id === requirementId);
     if (!requirement || requirement.status !== 'proposed') throw new ApiError('Requirement cannot be approved.',409);
+    if(requirement.spec.kind==='uncompiled-feedback'){
+      if(requirement.evidenceIds.length!==1)throw new ApiError('Uncompiled selected feedback must cite one exact feedback event.',400,'invalid_evidence');
+      validated(()=>validateUncompiledFeedbackEvidence(requirement.spec,s.events.find(e=>e.id===requirement.evidenceIds[0])));
+    }
     requirement.status='approved';
     this.event(s,'requirement.approved',{requirement},'user');
     return clone(requirement);

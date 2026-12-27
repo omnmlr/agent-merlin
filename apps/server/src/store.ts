@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { parseEvent as sharedEvent, parseSelection as sharedSelection, parseRequirement as sharedRequirement, validateActionRequest as sharedAction, nextRevision } from '@merlin/protocol';
+import { parseEvent as sharedEvent, parseSelection as sharedSelection, parseRequirement as sharedRequirement, validateActionRequest as sharedAction, validateUncompiledFeedbackEvidence, nextRevision } from '@merlin/protocol';
 import { DatabaseSync } from 'node:sqlite';
 import { fail } from './errors.ts';
 import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, protocolBoundary, revision, str, surface as parseSurface } from './validation.ts';
@@ -184,6 +184,9 @@ export class CoreStore {
   }
   appendInternalEvent(projectId:string,source:Exclude<Source,'user'>,type:string,payload:unknown):Event {
     if(!['merlin','agent','system'].includes(source)) fail(400,'invalid_source','Internal event source is not supported');
+    // Only canonical transactional mutation methods may emit state receipts.
+    if(['surface.created','surface.updated','action.completed','requirement.proposed','requirement.approved'].includes(type))
+      fail(400,'reserved_event_type','State events must be emitted by the authoritative Core mutation');
     return this.write(events=>this.append(projectId,source,type,payload,events));
   }
   private assertCurrentSelection(projectId:string, raw:unknown):void {
@@ -206,6 +209,8 @@ export class CoreStore {
     const type=eventType(o.type);
     if(!/^user\./.test(type)) fail(400,'invalid_event_type','Clients must use the user.* namespace');
     const payload=eventPayload('user',type,o.payload);
+    if(Object.hasOwn(payload,'surface')||Object.hasOwn(payload,'requirement'))
+      fail(400,'reserved_event_payload','User events cannot publish authoritative surface or requirement state');
     const clientId=o.clientEventId===undefined?null:id(o.clientEventId,'clientEventId');
     const hash=fingerprint({type,payload});
     return this.write(events=>{
@@ -294,6 +299,14 @@ export class CoreStore {
     if(!row) fail(404,'requirement_not_found','Requirement not found');
     return decoded<Requirement>(row);
   }
+  private assertBoundFeedback(projectId:string,r:Requirement,requireCurrent:boolean):void {
+    if(r.spec.kind!=='uncompiled-feedback')return;
+    if(r.evidenceIds.length!==1)fail(400,'invalid_evidence','Uncompiled selected feedback must cite one exact feedback event');
+    const evidence=this.getEvent(projectId,r.evidenceIds[0]!);
+    if(!evidence)fail(400,'invalid_evidence','Recorded feedback is unavailable in this project');
+    const bound=protocolBoundary(spec=>validateUncompiledFeedbackEvidence(spec,evidence),r.spec,'feedback evidence');
+    if(requireCurrent)this.assertCurrentSelection(projectId,bound.selection);
+  }
   proposeRequirement(projectId:string,subjectId:string,raw:unknown):{requirement:Requirement;event:Event} {
     const o=asObject(raw);onlyKeys(o,['title','spec','evidenceIds','projectId','status']);
     if(o.projectId!==undefined&&o.projectId!==projectId) fail(400,'scope_mismatch','Requirement belongs to another project');
@@ -306,6 +319,7 @@ export class CoreStore {
     return this.write(events=>{
       this.requireRole(projectId,subjectId,['owner','collaborator']);
       for(const evidenceId of evidenceIds) if(!this.getEvent(projectId,evidenceId)) fail(400,'invalid_evidence','Evidence event is unavailable in this project');
+      this.assertBoundFeedback(projectId,r,true);
       this.db.prepare('INSERT INTO requirements(project_id,id,data) VALUES(?,?,?)').run(projectId,r.id,JSON.stringify(r));
       this.bumpProject(projectId);
       const event=this.append(projectId,'user','requirement.proposed',{requirement:jsonObject(r),subjectId},events);
@@ -318,6 +332,9 @@ export class CoreStore {
       const r=this.getRequirement(projectId,rid);
       if(r.status==='approved') return {requirement:r,event:null,replayed:true};
       if(r.status!=='proposed') fail(409,'invalid_status','Only a proposed requirement may be approved');
+      // A valid earlier proposal stays historical when its surface advances;
+      // approval preserves that original evidence, never rebinds it.
+      this.assertBoundFeedback(projectId,r,false);
       r.status='approved';
       this.db.prepare('UPDATE requirements SET data=? WHERE project_id=? AND id=?').run(JSON.stringify(r),projectId,rid);
       this.bumpProject(projectId);

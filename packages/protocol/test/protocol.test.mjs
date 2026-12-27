@@ -5,7 +5,7 @@ import {
   parseActionDescriptor, parseActionRequest, parseActionSchema, parseArtifactRef,
   parseEvent, parseEventStream, parseId, parseJson, parseJsonRecord, parseProject,
   parseRequirement, parseRevision, parseSelection, parseSurface, safeParse,
-  validateActionInput, validateActionRequest
+  validateActionInput, validateActionRequest, validateUncompiledFeedbackEvidence
 } from '@merlin/protocol';
 
 // Synthetic, local-only protocol fixtures. No live provider or user data.
@@ -234,4 +234,21 @@ test('safeParse handles protocol errors, not unexpected programmer exceptions',(
   assert.equal(fail.success,false);
   assert(fail.error instanceof ProtocolError);
   assert.throws(()=>safeParse(()=>{throw new TypeError('bug');},null),TypeError);
+});
+
+
+test('uncompiled feedback binds exact text, selection properties, scope and committed evidence',()=>{
+  const selected=selection();
+  const evidence={...event(),source:'user',type:'user.feedback',payload:{text:'Keep selected button blue',selection:selected}};
+  const spec={kind:'uncompiled-feedback',direction:evidence.payload.text,selection:{...selected,properties:{color:'red',radius:0}}};
+  assert.deepEqual(validateUncompiledFeedbackEvidence(spec,evidence),{direction:spec.direction,selection:selected});
+  assert.throws(()=>validateUncompiledFeedbackEvidence({...spec,direction:'different'},evidence),ProtocolError);
+  assert.throws(()=>validateUncompiledFeedbackEvidence({...spec,selection:{...selected,properties:{radius:7,color:'red'}}},evidence),ProtocolError);
+  assert.throws(()=>validateUncompiledFeedbackEvidence({...spec,selection:{...selected,objectId:'other'}},evidence),ProtocolError);
+  assert.throws(()=>validateUncompiledFeedbackEvidence(spec,{...evidence,type:'user.direction'}),ProtocolError);
+  assert.throws(()=>validateUncompiledFeedbackEvidence(spec,{...evidence,source:'agent'}),ProtocolError);
+  assert.throws(()=>validateUncompiledFeedbackEvidence(spec,{...evidence,projectId:'other'}),ProtocolError);
+  const {seq,...uncommitted}=evidence;
+  assert.throws(()=>validateUncompiledFeedbackEvidence(spec,uncommitted),ProtocolError);
+  assert.throws(()=>validateUncompiledFeedbackEvidence(spec,{...evidence,seq:0}),ProtocolError);
 });
