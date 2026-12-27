@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 import {fileURLToPath} from 'node:url';
-const web=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,server:{host:'127.0.0.1',port:4968,strictPort:true}});
+const web=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,optimizeDeps:{include:['react','react-dom/client','react/jsx-dev-runtime']},server:{host:'127.0.0.1',port:4968,strictPort:true}});
 let browser;
 try{
  await web.listen();
@@ -29,6 +29,7 @@ try{
  await controls.waitFor();
  assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
  assert.equal(await controls.getAttribute('data-call-phase'),'listening');
+ assert.equal(await controls.evaluate(el=>getComputedStyle(el).pointerEvents),'auto');
  await controls.getByRole('button',{name:'Mute',exact:true}).click();
  assert(await controls.getByRole('button',{name:'Simulate turn'}).isDisabled());
  await controls.getByRole('button',{name:'Unmute',exact:true}).click();
