@@ -5,3 +5,7 @@ export type {
 } from './schema.js';
 export type { ErrorCode } from './validation.js';
 export { compileIntent, type Choice, type CompileResult } from './compiler.js';
+export {
+  verifyRequirement, type ActionReceipt, type CheckResult, type ReplayDriver,
+  type VerificationOptions, type VerificationResult,
+} from './verify.js';
