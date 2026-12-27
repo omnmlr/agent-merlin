@@ -1,7 +1,7 @@
 /** Workspace UI + actual loopback scoped synthetic host. No Core, provider or microphone. */
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {createServer,build,preview} from 'vite';
+import {build,preview} from 'vite';
 import {WebSocketServer,WebSocket} from 'ws';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -9,14 +9,19 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),tmp=await mkdtemp(join(tmpdir(),'merlin-scoped-workspace-'));
 process.env.VITE_MERLIN_SCOPED_CALL_FIXTURE='1';
-let web,publicWeb,wss,browser;
+let web,publicWeb,stagingWeb,wss,browser;
 const seen={connections:0,closed:0,controls:[],errors:[],drains:0,generations:[]};
 const packet=()=>Array.from(new Uint8Array(2560));
 let active;
 try{
- web=await createServer({root,configFile:false,optimizeDeps:{include:['react','react-dom/client','react/jsx-dev-runtime']},server:{host:'127.0.0.1',port:4969,strictPort:true,hmr:false,warmup:{clientFiles:['./src/main.tsx']}}});
- await web.listen();const origin='http://127.0.0.1:4969';
- assert((await fetch(origin+'/?fixture=1',{signal:AbortSignal.timeout(7000)})).ok,'Local dev fixture HTTP ready');
+ // Vite documents NODE_ENV=development plus build mode development as a DEV build.
+ // This retains the real import.meta.env.DEV guard; no defines or source changes.
+ process.env.NODE_ENV='development';
+ const devOut=join(tmp,'dev');
+ await build({root,configFile:false,mode:'development',logLevel:'warn',build:{outDir:devOut,emptyOutDir:true}});
+ web=await preview({root,configFile:false,mode:'development',build:{outDir:devOut},preview:{host:'127.0.0.1',port:4969,strictPort:true}});
+ const origin='http://127.0.0.1:4969';
+ assert((await fetch(origin+'/?fixture=1',{signal:AbortSignal.timeout(7000)})).ok,'Compiled local dev fixture HTTP ready');
  wss=new WebSocketServer({noServer:true,maxPayload:16384,perMessageDeflate:false});
  web.httpServer.on('upgrade',(req,socket,head)=>{if(req.url!=='/merlin-scoped-call-fixture'||req.headers.origin!==origin){socket.destroy();return;}wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws));});
  wss.on('connection',ws=>{
@@ -80,15 +85,30 @@ try{
  assert.deepEqual(seen.generations,[1,2,3]);assert.equal(seen.connections,3);assert.equal(seen.drains,1);
  await page.waitForTimeout(100);assert.equal(seen.closed,3);assert.deepEqual(seen.errors,[]);
  // Even a build with the opt-in variable supplied cannot show this capability publicly.
+ process.env.NODE_ENV='production';
  process.env.VITE_MERLIN_PUBLIC_FIXTURE='1';
  const out=join(tmp,'public');await build({root,configFile:false,logLevel:'warn',mode:'production',build:{outDir:out,emptyOutDir:true}});
  publicWeb=await preview({root,configFile:false,build:{outDir:out},preview:{host:'127.0.0.1',port:4970,strictPort:true}});
  await page.goto('http://127.0.0.1:4970/?fixture=1&call-demo=1&call-transport=1',{waitUntil:'domcontentloaded'});await open();
  assert.equal(await page.getByRole('button',{name:'Open local transport call'}).count(),0);assert.equal(await page.getByRole('button',{name:'Start local call rehearsal'}).count(),0);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(api,[]);assert.equal(sockets.length,3);assert(sockets.every(u=>u==='ws://127.0.0.1:4969/merlin-scoped-call-fixture'));
- console.log(JSON.stringify({workspaceScopedTransport:true,actualLoopbackSockets:seen.connections,measuredWebAudioStops:true,explicitConsent:true,mutedInputPrevented:true,drainAckBeforeListening:seen.drains,interruptDisconnectAndProjectSwitch:true,publicBuildNoEntry:true,unarmedNoSocket:true,noMicProviderCore:true,externalRequests:external.length,pass:true}));
+ // Production staging uses the repository's real staging build config;
+ // provide only the synthetic signed-out response expected by the UI.
+ delete process.env.VITE_MERLIN_PUBLIC_FIXTURE;
+ const stagingOut=join(tmp,'staging');await build({root,mode:'staging',logLevel:'warn',build:{outDir:stagingOut,emptyOutDir:true}});
+ stagingWeb=await preview({root,configFile:false,mode:'staging',build:{outDir:stagingOut},preview:{host:'127.0.0.1',port:4971,strictPort:true}});
+ const stagingContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+ const stagingRequests=[],stagingSockets=[];
+ await stagingContext.route('**/*',r=>{const u=new URL(r.request().url());if(u.protocol==='data:'||u.protocol==='blob:')return r.continue();if(u.origin!=='http://127.0.0.1:4971'){stagingRequests.push(u.origin);return r.abort();}if(u.pathname==='/api/whoami')return r.fulfill({status:401,contentType:'application/json',body:'{"error":{"code":"unauthenticated"}}'});if(u.pathname.startsWith('/api/')){stagingRequests.push(u.pathname);return r.abort();}return r.continue();});
+ const stagingPage=await stagingContext.newPage();stagingPage.on('websocket',ws=>stagingSockets.push(ws.url()));
+ await stagingPage.goto('http://127.0.0.1:4971/?fixture=1&call-demo=1&call-transport=1',{waitUntil:'domcontentloaded'});
+ await stagingPage.getByRole('link',{name:'Sign in to Merlin'}).waitFor();
+ assert.equal(await stagingPage.locator('meta[name="merlin-build"]').getAttribute('content'),'workos-staging');
+ assert.equal(await stagingPage.getByRole('button',{name:'Open Merlin controls'}).count(),0);assert.equal(await stagingPage.getByRole('region',{name:'Local synthetic transport call'}).count(),0);
+ assert.deepEqual(stagingSockets,[]);assert.deepEqual(stagingRequests,[]);await stagingContext.close();
+ console.log(JSON.stringify({workspaceScopedTransport:true,actualLoopbackSockets:seen.connections,measuredWebAudioStops:true,explicitConsent:true,mutedInputPrevented:true,drainAckBeforeListening:seen.drains,interruptDisconnectAndProjectSwitch:true,publicBuildNoEntry:true,stagingBuildSignedOutNoEntry:true,unarmedNoSocket:true,noMicProviderCore:true,externalRequests:external.length,pass:true}));
  await context.close();
 }finally{
  await browser?.close();if(wss){for(const s of wss.clients)s.terminate();await new Promise(r=>wss.close(r));}
- await web?.close();if(publicWeb)await new Promise(r=>publicWeb.httpServer.close(r));await rm(tmp,{recursive:true,force:true});
+ if(web)await new Promise(r=>web.httpServer.close(r));if(stagingWeb)await new Promise(r=>stagingWeb.httpServer.close(r));if(publicWeb)await new Promise(r=>publicWeb.httpServer.close(r));await rm(tmp,{recursive:true,force:true});
 }
