@@ -2309,3 +2309,11 @@ button[hidden],div[hidden],aside[hidden] {
 .reply-modal .reply-reviewed-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:155px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.6;background:#0c1013;border:1px solid #35414a;border-radius:10px;padding:12px;margin:0;color:#dce7ef}
 .reply-modal .voice-current>strong{font-size:20px}
 .reply-modal textarea{resize:vertical;max-height:170px}
+
+/* Separate private staging gate; no canvas or local fixture is mounted
+   before the existing server verifies the browser session. */
+.staging-signin{min-height:100dvh;display:grid;place-items:center;padding:24px;background:#080c14;color:#f3f5fa}
+.staging-signin section{max-width:420px;width:100%;display:grid;gap:18px;padding:32px;border:1px solid #303e5b;border-radius:20px;background:#101827}
+.staging-signin h1{font-size:clamp(42px,9vw,60px);margin:0;line-height:1}
+.staging-signin p{margin:0;line-height:1.55}
+.staging-signin .button{text-decoration:none;justify-content:center}

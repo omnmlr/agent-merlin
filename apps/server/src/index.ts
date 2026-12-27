@@ -37,6 +37,12 @@ async function start(): Promise<void> {
   if(authMode!=='local-fixture'&&authMode!=='workos-staging')throw new Error('Explicit authentication mode required: local-fixture or workos-staging');
   const fixture=authMode==='local-fixture';
   const host=process.env.MERLIN_HOST??'127.0.0.1';
+  const stagingWebMode=process.env.MERLIN_STAGING_WEB??'0';
+  if(stagingWebMode!=='0'&&stagingWebMode!=='1')throw new Error('MERLIN_STAGING_WEB must be 0 or 1');
+  const stagingWeb=stagingWebMode==='1';
+  if(stagingWeb&&(fixture||!['127.0.0.1','::1','localhost','0.0.0.0'].includes(host)))throw new Error('Staging web requires WorkOS staging and an explicitly bounded listener');
+  if(stagingWeb&&process.env.MERLIN_WORKOS_SUCCESS_PATH&&process.env.MERLIN_WORKOS_SUCCESS_PATH!=='/')throw new Error('Staging web returns only to the fixed root application');
+  const stagingWebDirectory=stagingWeb?fileURLToPath(new URL('../../web/dist-staging',import.meta.url)):undefined;
   if(fixture&&!['127.0.0.1','localhost','::1'].includes(host))throw new Error('Local fixture mode must bind to loopback only');
   const port=Number(process.env.MERLIN_PORT??'8787');
   if(!Number.isInteger(port)||port<0||port>65535)throw new Error('Invalid MERLIN_PORT');
@@ -63,6 +69,7 @@ async function start(): Promise<void> {
     }catch{throw new Error('MERLIN_WORKOS_ROLE_MAP must be a JSON object of role slugs and project privilege ceilings');}
     const clientId=required('MERLIN_WORKOS_CLIENT_ID'),expectedIssuer=required('MERLIN_WORKOS_EXPECTED_ISSUER');
     const organizationIds=required('MERLIN_WORKOS_ORGANIZATION_IDS').split(',').map(x=>x.trim());
+    if(stagingWeb&&organizationIds.length!==1)throw new Error('Staging web requires one explicitly enrolled organization');
     auth=createWorkOSStagingAuthenticator({
       clientId,apiKey:required('MERLIN_WORKOS_API_KEY'),expectedIssuer,appOrigin:required('MERLIN_WORKOS_APP_ORIGIN'),organizationIds,
       roleMap,successPath:process.env.MERLIN_WORKOS_SUCCESS_PATH,
@@ -106,7 +113,7 @@ async function start(): Promise<void> {
       console.log('Merlin sponsor configuration validated '+JSON.stringify(sponsor.summary));
       store.close();return;
     }
-    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host,intelligenceFixture});
+    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host,intelligenceFixture,stagingWebDirectory});
     if(sponsor.host)console.log('Merlin sponsor operator configured '+JSON.stringify(sponsor.summary));
   }catch(error){store.close();throw error;}
   core.server.listen(port,host,()=>{const address=core.server.address();console.log('Merlin Core '+authMode+' listening on '+host+':'+(typeof address==='object'&&address?address.port:port));});

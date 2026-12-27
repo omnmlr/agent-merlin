@@ -196,6 +196,103 @@ The staging adapter uses the documented [AuthKit authorization-code endpoint](ht
 
 Run `npm run start --workspace @merlin/server` with this configuration. The CLI rejects missing credentials, production keys, fixture token mixing, synthetic managed workers, non-HTTPS origins, and broad CORS allowlists. It does not attempt live login at startup; `/health` describes configured mode, not proof of provider connectivity. Authorization state lives in memory for one Core process; a restart invalidates pending login flows safely.
 
+### Dedicated same-origin private staging web entry point
+
+The normal development build, public standalone fixture and authenticated
+staging build are intentionally distinct. From the reviewed pinned release
+with dependencies installed, build the stage output separately:
+
+```sh
+npm run build:staging -w @merlin/web
+```
+
+This builds `apps/web/dist-staging` (not `dist`, not a public Site) and records
+a bounded SHA-256 inventory in `staging-manifest.json`. The build rejects a
+mixed public-fixture flag. It never needs a WorkOS key or any VITE secret.
+The recorded PCM worklets are self-hosted static JavaScript assets, not
+executable data URLs. The operator must build from the actual reviewed
+release; the inventory checks exact bytes, not a signature proving a
+maliciously replaced release is trusted.
+
+The existing Core CLI serves the dedicated static staging shell together with
+its actual `/auth/*`, `/api/*` (including WS/SSE), and `/health` only when
+`MERLIN_STAGING_WEB=1`. Use the existing `MERLIN_AUTH_MODE=workos-staging`
+and all WorkOS variables above, one explicitly enrolled organization, fixed
+success path `/`, private staging DB, and the provider secret delivered to
+the server through a trusted channel. No fixture token, model, managed agent,
+custom action, preview/evidence or Intelligence fixture authority is enabled
+by this shell. Existing sponsor mode remains separately operator-controlled
+and disabled for initial login qualification. The directory is fixed relative
+to the release, not browser/operator environment path input.
+
+Only exact manifest-pinned regular index, reviewed assets, brand SVGs and
+fonts are read at startup into a bounded in-memory snapshot (64 files,
+2 MiB/file, 8 MiB total). No links, unexpected files, path traversal, dynamic
+filesystem resolution, source maps, SPA catch-all, manifest download or
+runtime generated artifact execution. Static files are nonprivate app bytes,
+and the private project APIs still verify current WorkOS session, tenant and
+effective role. Restrictive CSP, permissions policy, no-store and framing
+denial are set; microphone permission remains confined to this origin.
+The configured raw `Host` must match the exact HTTPS origin for every
+request and WebSocket upgrade. Forwarded host and Fly identity headers do
+not authorize or change app identity.
+
+The staging UI first verifies `/api/whoami` through the existing secure cookie,
+shows explicit sign-in at the fixed `/auth/login` if no valid session, never
+instantiates/seeds the local fixture or exposes a local bearer field (even
+with `?fixture=1`). If identity confirmation fails, the private UI is
+unmounted; visible-tab focus and 15-second rechecks preserve this boundary.
+The actual API/stream checks remain authoritative. Sign-out closes the local
+private view first, uses the existing exact-origin `POST /auth/logout` and
+does not follow an untrusted redirect or claim a remote revoke if the
+outcome cannot be confirmed. Secure cookies never enter browser JS.
+Staging access tokens do not refresh in this slice, so re-enter sign-in on
+expiry.
+
+### Ingress qualification (separate manual gate)
+
+Core itself serves private HTTP behind an independently reviewed TLS ingress.
+Keep the default loopback listener for local behind-proxy development. Fly's
+[service URL guide](https://docs.fly.io/sprites/concepts/services) documents
+that a registered HTTP service must listen on `0.0.0.0` **inside its isolated
+Sprite**. The existing external-auth bind setting allows that only when the
+operator has independently verified the intended isolated Sprite, private
+admin-only URL, no public access/service grants, reviewed cap and trusted
+service mapping. The staging shell neither creates the service nor changes
+ingress, spend limits, network policies, account permissions or secret stores.
+Do not run the wildcard listener on an ordinary local or publicly reachable
+host, and do not make a Sprite public to repair sign-in. Local test listener
+is loopback only.
+
+Set `MERLIN_WORKOS_APP_ORIGIN` to the one actual exact reviewed private HTTPS
+browser origin, and register exactly that origin's `/auth/callback` in the
+WorkOS staging application. Do not add wildcard redirects or use a real
+origin different from what the browser sees. Verify that the private ingress
+preserves raw Host, exact browser Origin, path/query, app Cookie/Set-Cookie and
+redirects, unbuffered SSE and WebSocket upgrades. Its own Fly admin browser
+session gates initial access, not WorkOS project identity. A browser must be
+authorized at both layers. If the cross-site AuthKit return is intercepted,
+rewritten, loses the state cookie, reaches a different Host, or requires
+public exposure/extra grants, **hold**. Do not trust a caller-controlled
+forwarded header, relax CSRF, move a token in a URL or synthesize membership.
+See [WorkOS staging environments](https://workos.com/docs/authkit/environments)
+and [session verification](https://workos.com/docs/authkit/sessions).
+
+Local server tests exercise the exact static route and the existing signed
+synthetic WorkOS authorization-code/state/PKCE, project/role/tenant, logout
+and denial paths. The explicit `npm run test:browser:staging -w @merlin/web`
+requires a sandbox-capable Chromium, OpenSSL, and certutil available locally.
+It runs actual compiled staging UI against a separate local TLS ingress with
+a disposable test-only CA/NSS database (no system trust modification or
+disabled certificate checks), records the mocked hosted return without
+following external authorization Location, and verifies real local HTTPS
+Secure HttpOnly cookie, exact-origin owner mutation, session revocation and
+logout. Every provider response is synthetic. A real private Fly URL,
+actual cross-site AuthKit login, account membership, egress, proxy and live
+provider operation are **not** established by these local tests. Verify
+those separately with exact current owner and approval; no public deployment
+or sponsor inference is authorized by this entry point.
+
 ### Browser contract
 
 | Request | Result |

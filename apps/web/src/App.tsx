@@ -22,7 +22,8 @@ import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,is
 
 type Panel = 'activity'|'requirements'|'agents'|null;
 // Public static builds never probe Core or surface a local credential field.
-const PUBLIC_FIXTURE=import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
+const STAGING=import.meta.env.MODE==='staging';
+const PUBLIC_FIXTURE=!STAGING&&import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
 function toHex(color:unknown):string{
   const text=stringOf(color);
@@ -84,8 +85,8 @@ function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApp
   </aside>;
 }
 
-export function App(){
-  const fixture=useMemo(()=>new FixtureWorkspace(typeof localStorage!=='undefined'?localStorage:undefined),[]);
+export function App({onStagingSignOut}:{onStagingSignOut?:()=>void}={}){
+  const fixture=useMemo(()=>STAGING?null:new FixtureWorkspace(typeof localStorage!=='undefined'?localStorage:undefined),[]);
   const [client,setClient]=useState<WorkspaceClient|null>(null);
   const [projects,setProjects]=useState<Project[]>([]);
   const [snapshot,setSnapshot]=useState<WorkspaceSnapshot|null>(null);
@@ -141,6 +142,7 @@ export function App(){
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
   const clearContext=()=>{closeVoice();clearSelection();setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
+    if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
     const run=++epoch.current;closeVoice();setWorkspaceChanging(true);
     try{
@@ -154,9 +156,9 @@ export function App(){
   useEffect(()=>{
     let cancelled=false;
     const boot=async()=>{
-      const wantsFixture=PUBLIC_FIXTURE||new URLSearchParams(window.location.search).get('fixture')==='1';
-      if(!wantsFixture)try{await install(new HttpWorkspace());if(!cancelled)setInitialLoading(false);return;}catch(e){if(cancelled)return;setReceipt(e instanceof ApiError&&e.status===401?'Core requires authentication. Showing a clearly local fixture.':'Core is not connected. Showing a clearly local fixture.');}
-      if(!cancelled){try{await install(fixture);}catch(e){setError(formatError(e));}setInitialLoading(false);}
+      const wantsFixture=!STAGING&&(PUBLIC_FIXTURE||new URLSearchParams(window.location.search).get('fixture')==='1');
+      if(!wantsFixture)try{await install(new HttpWorkspace());if(!cancelled)setInitialLoading(false);return;}catch(e){if(cancelled)return;if(STAGING){setError('The verified staging workspace is unavailable. Sign in again or reload.');setInitialLoading(false);return;}setReceipt(e instanceof ApiError&&e.status===401?'Core requires authentication. Showing a clearly local fixture.':'Core is not connected. Showing a clearly local fixture.');}
+      if(!cancelled&&fixture){try{await install(fixture);}catch(e){setError(formatError(e));}setInitialLoading(false);}
     };
     void boot();return()=>{cancelled=true;epoch.current++;};
   },[]);
@@ -323,11 +325,11 @@ export function App(){
     catch(e){setError(formatError(e));}finally{setBusy(false);}
   };
   const connect=async(event:React.FormEvent)=>{
-    event.preventDefault();setConnectionBusy(true);setError('');
+    event.preventDefault();if(STAGING)return;setConnectionBusy(true);setError('');
     try{await install(new HttpWorkspace(token.trim()),snapshot?.project.id);setToken('');setConnectOpen(false);safeReceipt('Connected to Merlin Core.');}
     catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}
   };
-  const newFixture=async()=>{setToken('');setConnectionBusy(true);try{await install(fixture);setConnectOpen(false);safeReceipt('Using the local synthetic fixture.');}catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}};
+  const newFixture=async()=>{if(STAGING||!fixture)return;setToken('');setConnectionBusy(true);try{await install(fixture);setConnectOpen(false);safeReceipt('Using the local synthetic fixture.');}catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}};
   const closePanel=()=>setPanel(null);
   const closeComposer=()=>{setComposerOpen(false);requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
   // Returning focus is essential for keyboard users. Do not decorate a
@@ -398,7 +400,7 @@ export function App(){
           {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
         </div>
       </div>
-      <div className="header-actions">{PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture"><span className="connection-dot"/><span>Local fixture</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
+      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={onStagingSignOut}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture"><span className="connection-dot"/><span>Local fixture</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
         <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="layers" size={19}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
@@ -416,7 +418,7 @@ export function App(){
       <MerlinBackground variant="field" active={presence.phase==='working'||presence.phase==='recording'}/>
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
-        :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
+        :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{STAGING&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
         : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
       </section>
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
@@ -444,7 +446,7 @@ export function App(){
         </div>
       </div>
     </main>
-    {!PUBLIC_FIXTURE&&connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
+    {!STAGING&&!PUBLIC_FIXTURE&&connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {voiceOpen&&snapshot&&voiceScope.current&&voiceScope.current.client===client&&voiceScope.current.epoch===epoch.current&&voiceScope.current.projectId===snapshot.project.id&&voiceScope.current.role===snapshot.role&&<VoicePanel
       projectId={voiceScope.current.projectId}

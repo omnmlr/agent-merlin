@@ -20,6 +20,7 @@ import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parse
 import type { Authenticator, Event, Principal, RegisteredAction, Role, Surface } from './types.ts';
 import { parseOperationLookup } from './fixture-operation-receipt.ts';
 import { FixtureIntelligenceHost } from './intelligence-fixture-host.ts';
+import { StagingWeb } from './staging-web.ts';
 import type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
 
 export interface CoreServerOptions {
@@ -37,6 +38,8 @@ export interface CoreServerOptions {
   intentEvidence?:IntentEvidenceHostConfig;
   /** Explicit fixed local synthetic fixture only. Default disabled. */
   intelligenceFixture?:FixtureIntelligenceConfig;
+  /** Trusted, dedicated staging-only build directory. Default disabled. */
+  stagingWebDirectory?:string;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -112,6 +115,8 @@ async function readBody(req:IncomingMessage,maxBytes=MAX_BODY_BYTES):Promise<Rec
 
 export function createCoreServer(options:CoreServerOptions) {
   const {store,auth}=options;
+  if(options.stagingWebDirectory&&(options.managedAgents||options.previewHost||options.intentEvidence||options.intelligenceFixture||options.actions?.size))throw new Error('Private staging web hosts no managed/executable artifact or fixture authority');
+  const stagingWeb=options.stagingWebDirectory?new StagingWeb(auth,options.stagingWebDirectory):null;
   if(options.intelligenceFixture&&(options.managedAgents||options.sponsorHost||options.previewHost||options.intentEvidence||options.actions?.size))throw new Error('Intelligence fixture requires a separate counter-only Core instance');
   const fixtureMode=auth.mode==='local-fixture';
   const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
@@ -251,6 +256,7 @@ export function createCoreServer(options:CoreServerOptions) {
     secureHeaders(res);
     let voiceUpload=false;
     try{
+      stagingWeb?.assertIngress(req);
       if(previews&&await previews.serve(req,res))return;
       const url=parseTarget(req.url);const path=url.pathname;
       voiceUpload=isVoiceCaptureUpload(req.method,path);
@@ -263,6 +269,7 @@ export function createCoreServer(options:CoreServerOptions) {
       auth.assertRequest?.(req,false);
       if(await auth.handleAuth?.(req,res,url))return;
       if(auth.browserOrigin&&(url.searchParams.has('token')||url.searchParams.has('access_token')))fail(400,'unsafe_auth','Credentials must not be in URLs');
+      if(stagingWeb?.serve(req,res,url))return;
       if(voiceUpload){
         // Refuse oversized declared bodies before any allocation or provider
         // check. The larger body ceiling is limited to these two exact paths.
@@ -529,6 +536,7 @@ export function createCoreServer(options:CoreServerOptions) {
     socket.pause();
     void(async()=>{
       try{
+        stagingWeb?.assertIngress(req);
         const url=parseTarget(req.url);
         if(url.pathname!=='/api/live')fail(404,'not_found','Not found');
         if(!allowedOrigin(req))fail(403,'origin_denied','Origin is not allowed');

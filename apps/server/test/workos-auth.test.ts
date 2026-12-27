@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdtemp,rm } from 'node:fs/promises';
+import { mkdtemp,rm,mkdir,writeFile,symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
@@ -32,7 +33,7 @@ const responseList=(data:unknown[],after:string|null=null)=>Response.json({objec
 const hashed=(value:string)=>createHash('sha256').update(value).digest('base64url');
 const getCookie=(r:Response,name:string)=>r.headers.getSetCookie().find(v=>v.startsWith(name+'='))?.split(';')[0]??'';
 
-async function openFixture(dbPath=':memory:'){
+async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
   let time=Date.parse('2026-12-27T06:00:00.000Z');
   const seconds=()=>Math.floor(time/1000);
   const alpha:Identity={user:userA,org:orgA,sid:'session_alpha_a',role:'merlin-owner',status:'active'};
@@ -83,12 +84,32 @@ async function openFixture(dbPath=':memory:'){
   };
   const auth=createWorkOSStagingAuthenticator(cfg,{fetch:providerFetch,now:()=>new Date(time)});
   const store=new CoreStore(dbPath);
-  const core=createCoreServer({store,auth});
+  const core=createCoreServer({store,auth,stagingWebDirectory});
   core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
   const address=core.server.address();assert(address&&typeof address==='object');
-  const base='http://127.0.0.1:'+address.port;
+  const port=address.port;const base='http://127.0.0.1:'+port;
   async function raw(path:string,options:RequestInit={}):Promise<Response>{
-    return fetch(base+path,{...options,redirect:'manual',signal:options.signal??AbortSignal.timeout(5000)});
+    const headers=new Headers(options.headers);
+    if(!stagingWebDirectory)return fetch(base+path,{...options,headers,redirect:'manual',signal:options.signal??AbortSignal.timeout(5000)});
+    // The real localhost HTTP test emulates the expected Host header from a
+    // trusted TLS ingress. Undici fetch intentionally substitutes its own
+    // URL host; the raw local HTTP client preserves the observed exact one.
+    if(!headers.has('host'))headers.set('host',new URL(appOrigin).host);
+    const method=options.method??'GET',body=options.body;
+    if(body!==undefined&&body!==null&&typeof body!=='string')throw Error('Test uses only string bodies');
+    if(typeof body==='string')headers.set('content-length',String(Buffer.byteLength(body)));
+    return await new Promise<Response>((resolve,reject)=>{
+      const request=httpRequest({hostname:'127.0.0.1',port,path,method,headers:Object.fromEntries(headers),signal:options.signal??AbortSignal.timeout(5000)},response=>{
+        const chunks:Buffer[]=[];response.on('data',chunk=>chunks.push(chunk));response.once('error',reject);
+        response.once('end',()=>{
+          const h=new Headers();
+          for(let i=0;i<response.rawHeaders.length;i+=2)h.append(response.rawHeaders[i]!,response.rawHeaders[i+1]!);
+          const status=response.statusCode??500,bytes=Buffer.concat(chunks);
+          resolve(new Response(method==='HEAD'||[204,205,304].includes(status)?null:new Uint8Array(bytes),{status,headers:h}));
+        });
+      });
+      request.once('error',reject);request.end(body??undefined);
+    });
   }
   async function req(path:string,cookie:string|null,body?:unknown,headers:Record<string,string>={}):Promise<KnownResponse>{
     const method=body===undefined?'GET':'POST';
@@ -349,4 +370,74 @@ test('Actual Core CLI boots with explicit WorkOS staging configuration, no live 
     assert.deepEqual(await health.json(),{ok:true,authMode:'external',authProvider:'workos-authkit-staging',fixture:false,managedAgentMode:'disabled'});
     assert.equal((await fetch('http://127.0.0.1:'+port+'/api/whoami')).status,401);
   }finally{if(child.exitCode===null)child.kill('SIGTERM');await done;await rm(dir,{recursive:true,force:true});}
+});
+
+
+async function stagingBuild(directory:string,mode='workos-staging'){
+  await mkdir(join(directory,'assets'));
+  const files={
+    'index.html':'<!doctype html><meta name="merlin-build" content="workos-staging"><div id="root"></div><script type="module" src="/assets/app.js"></script>',
+    'assets/app.js':'document.title="Synthetic stage";',
+    'assets/app.css':'body{color:#000}',
+  };
+  const entries=await Promise.all(Object.entries(files).map(async([path,content])=>{
+    await writeFile(join(directory,path),content);
+    return {path,size:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')};
+  }));
+  await writeFile(join(directory,'staging-manifest.json'),JSON.stringify({version:1,mode,files:entries}));
+  return files;
+}
+test('private staging static entrypoint preserves exact same-origin WorkOS mock auth and tenant authority, never serves a caller path',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'merlin-staging-static-'));let x:Awaited<ReturnType<typeof openFixture>>|undefined;
+  try{
+    const files=await stagingBuild(root);
+    x=await openFixture(':memory:',root);
+    const counts=x.counts();
+    const page=await x.raw('/?fixture=1');
+    assert.equal(page.status,200);assert.equal(await page.text(),files['index.html']);
+    assert.equal(page.headers.get('cache-control'),'no-store');
+    assert.match(page.headers.get('content-security-policy')??'',/frame-ancestors 'none'/);
+    assert.match(page.headers.get('content-security-policy')??'',/connect-src 'self' wss:\/\/merlin-staging\.example\.invalid/);
+    assert.deepEqual(x.counts(),counts,'Static assets never invoke provider authentication');
+    const js=await x.raw('/assets/app.js');assert.equal(js.status,200);assert.equal(await js.text(),files['assets/app.js']);
+    const head=await x.raw('/assets/app.js',{method:'HEAD'});assert.equal(head.status,200);assert.equal(await head.text(),'');assert.equal(Number(head.headers.get('content-length')),Buffer.byteLength(files['assets/app.js']));
+    for(const path of ['/assets/secret.txt','/assets/','/fonts/.env'])assert.equal((await x.raw(path)).status,404);
+    assert.equal((await x.raw('/assets/%61pp.js')).status,400);
+    assert.equal((await x.raw('/?access_token=synthetic')).status,400);
+    assert.equal((await x.raw('/',{headers:{host:'wrong.example.invalid','x-forwarded-host':new URL(appOrigin).host}})).status,403);
+    assert.equal((await x.raw('/api/whoami',{headers:{host:'wrong.example.invalid'}})).status,403);
+    assert.equal((await x.raw('/auth/login?organizationId='+orgA,{headers:{host:'wrong.example.invalid'}})).status,403);
+    assert.equal((await x.raw('/',{headers:{authorization:'Bearer synthetic'}})).status,401);
+    assert.equal((await x.req('/api/whoami',null)).status,401);
+    assert.equal((await x.req('/api/projects',null)).status,401);
+    // The exact existing state+PKCE, signed-cookie mock test flow remains
+    // in Core, not a new browser identity or an application bypass.
+    const cookie=await x.login();const who=await x.principal(cookie);
+    assert.equal(who.roleCeiling,'owner');
+    const project=await x.project(cookie);
+    assert.equal((await x.req('/api/projects/'+project,cookie)).status,200);
+    assert.equal((await x.req('/api/projects',cookie,{title:'Denied origin'},{origin:'https://wrong.example.invalid'})).status,403);
+    const logout=await x.raw('/auth/logout',{method:'POST',headers:{origin:appOrigin,cookie}});
+    assert.equal(logout.status,303);assert.equal((await x.req('/api/whoami',cookie)).status,401);
+    await writeFile(join(root,'assets/app.js'),'unexpected new contents');
+    assert.equal(await (await x.raw('/assets/app.js')).text(),files['assets/app.js'],'Serves only startup snapshot, not changed files');
+  }finally{await x?.close();await rm(root,{recursive:true,force:true});}
+});
+test('staging static startup denies fixture auth, nonstage build, unpinned/tampered files and symlinks',async()=>{
+  const roots=await Promise.all(Array.from({length:4},()=>mkdtemp(join(tmpdir(),'merlin-staging-invalid-'))));
+  try{
+    const [good,bad,tampered,linked]=roots as [string,string,string,string];
+    await stagingBuild(good);await stagingBuild(bad,'fixture');await stagingBuild(tampered);await stagingBuild(linked);
+    await writeFile(join(tampered,'assets/app.js'),'changed');
+    await rm(join(linked,'assets/app.js'));await symlink(join(good,'assets/app.js'),join(linked,'assets/app.js'));
+    const store=new CoreStore(':memory:');
+    try{
+      const auth=createWorkOSStagingAuthenticator(cfg,{fetch:async()=>{throw Error('No provider request expected');}});
+      for(const dir of [bad,tampered,linked])assert.throws(()=>createCoreServer({store,auth,stagingWebDirectory:dir}));
+      const {createFixtureAuthenticator}=await import('../src/auth.ts');
+      assert.throws(()=>createCoreServer({store,auth:createFixtureAuthenticator([{id:'fixture-owner',token:'synthetic-staging-token'}]),stagingWebDirectory:good}),/WorkOS staging/);
+      await writeFile(join(good,'unexpected.txt'),'do not serve');
+      assert.throws(()=>createCoreServer({store,auth,stagingWebDirectory:good}),/Unexpected staging output/);
+    }finally{store.close();}
+  }finally{await Promise.all(roots.map(root=>rm(root,{recursive:true,force:true})));}
 });
