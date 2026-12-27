@@ -2,7 +2,9 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import type { ManagedAgentsConfig } from './managed-agents.ts';
 import { createFixtureAuthenticator } from './auth.ts';
-import { createWorkOSStagingAuthenticator } from './workos-auth.ts';
+import { createWorkOSStagingAuthenticator,workOSStagingScope } from './workos-auth.ts';
+import { resolveSponsorOperator } from './sponsor-operator.ts';
+import { SponsorHost } from './sponsor-host.ts';
 import type { Authenticator, Role } from './types.ts';
 import { CoreStore } from './store.ts';
 import { createCoreServer } from './server.ts';
@@ -11,7 +13,9 @@ import type { FixtureIdentity } from './auth.ts';
 export { createCoreServer } from './server.ts';
 export { CoreStore } from './store.ts';
 export { createFixtureAuthenticator } from './auth.ts';
-export { createWorkOSStagingAuthenticator } from './workos-auth.ts';
+export { createWorkOSStagingAuthenticator,workOSStagingScope } from './workos-auth.ts';
+export { resolveSponsorOperator,SPONSOR_OPERATOR_MAX_LIMITS } from './sponsor-operator.ts';
+export type { SponsorOperatorMode,SponsorOperatorContext,SponsorOperatorResult,SponsorOperatorSummary } from './sponsor-operator.ts';
 export type { WorkOSStagingConfig } from './workos-auth.ts';
 export { makeCounterFixture,counterFixtureActions } from './fixtures.ts';
 export { makeMessageFixture,messageFixtureActions } from './message-fixture.ts';
@@ -23,7 +27,7 @@ export { VOICE_CAPTURE_MAX_BYTES, VOICE_CAPTURE_MAX_MS, VOICE_CAPTURE_MAX_JSON_B
 export type { ApprovalContext, VerifiedApprovalContext } from './managed-lineage.ts';
 export type { ManagedAgentsConfig, FixtureManagedWorker, LiveManagedWorker, LiveOperationAuthorization, ManagedApprovalPreview } from './managed-agents.ts';
 
-function start(): void {
+async function start(): Promise<void> {
   const authMode=process.env.MERLIN_AUTH_MODE;
   if(authMode!=='local-fixture'&&authMode!=='workos-staging')throw new Error('Explicit authentication mode required: local-fixture or workos-staging');
   const fixture=authMode==='local-fixture';
@@ -34,6 +38,7 @@ function start(): void {
   const dbPath=process.env.MERLIN_DB_PATH??(fixture?'merlin.sqlite':null);
   if(!dbPath)throw new Error('WorkOS staging requires an explicit separate MERLIN_DB_PATH');
   let auth:Authenticator;
+  let stagingScopes:readonly string[]|undefined;
   if(fixture){
     const identities:FixtureIdentity[]=[];
     for(const [role,env] of [['owner','MERLIN_OWNER_TOKEN'],['collaborator','MERLIN_COLLABORATOR_TOKEN'],['viewer','MERLIN_VIEWER_TOKEN']] as const){
@@ -51,12 +56,13 @@ function start(): void {
       if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Error();
       roleMap=raw as Record<string,Role>;
     }catch{throw new Error('MERLIN_WORKOS_ROLE_MAP must be a JSON object of role slugs and project privilege ceilings');}
+    const clientId=required('MERLIN_WORKOS_CLIENT_ID'),expectedIssuer=required('MERLIN_WORKOS_EXPECTED_ISSUER');
+    const organizationIds=required('MERLIN_WORKOS_ORGANIZATION_IDS').split(',').map(x=>x.trim());
     auth=createWorkOSStagingAuthenticator({
-      clientId:required('MERLIN_WORKOS_CLIENT_ID'),apiKey:required('MERLIN_WORKOS_API_KEY'),
-      expectedIssuer:required('MERLIN_WORKOS_EXPECTED_ISSUER'),appOrigin:required('MERLIN_WORKOS_APP_ORIGIN'),
-      organizationIds:required('MERLIN_WORKOS_ORGANIZATION_IDS').split(',').map(x=>x.trim()),
+      clientId,apiKey:required('MERLIN_WORKOS_API_KEY'),expectedIssuer,appOrigin:required('MERLIN_WORKOS_APP_ORIGIN'),organizationIds,
       roleMap,successPath:process.env.MERLIN_WORKOS_SUCCESS_PATH,
     });
+    stagingScopes=organizationIds.map(org=>workOSStagingScope(clientId,expectedIssuer,org));
   }
   const store=new CoreStore(dbPath);
   const allowedOrigins=process.env.MERLIN_ALLOWED_ORIGINS?.split(',').map(o=>o.trim()).filter(Boolean);
@@ -78,11 +84,23 @@ function start(): void {
   }else if(managedMode!=='disabled'){
     throw new Error('Standalone CLI permits only disabled or explicit local synthetic fixture agents. Live mode needs injected external auth and operator policy.');
   }
-  const core=createCoreServer({store,auth,allowedOrigins,managedAgents});
+  let core:ReturnType<typeof createCoreServer>;
+  try{
+    const sponsor=await resolveSponsorOperator(process.env,{store,auth,stagingScopes});
+    if(sponsor.summary.validateOnly){
+      // Constructor validation only: no listening server, auth handshake,
+      // managed process, provider operation, token or connector URL output.
+      if(sponsor.host)new SponsorHost(store,auth,sponsor.host);
+      console.log('Merlin sponsor configuration validated '+JSON.stringify(sponsor.summary));
+      store.close();return;
+    }
+    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host});
+    if(sponsor.host)console.log('Merlin sponsor operator configured '+JSON.stringify(sponsor.summary));
+  }catch(error){store.close();throw error;}
   core.server.listen(port,host,()=>{const address=core.server.address();console.log('Merlin Core '+authMode+' listening on '+host+':'+(typeof address==='object'&&address?address.port:port));});
   let closing=false;
   const shutdown=()=>{if(closing)return;closing=true;void core.stop().finally(()=>store.close());};
   process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) start();
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)void start().catch(error=>{console.error(error instanceof Error?error.message:'Merlin Core startup rejected');process.exitCode=1;});
