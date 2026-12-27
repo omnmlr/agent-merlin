@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, symlinkSync, linkSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, symlinkSync, linkSync, cpSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { qualifySeparatePublicBuilds, qualifyPublicSite, assertReviewedDigest } from '../scripts/qualify-public-site.mjs';
@@ -76,5 +76,15 @@ test('reviewed paths cannot be links to any other file; output entry is rejected
   assert.throws(() => qualifySeparatePublicBuilds(f.landing,f.workspace),/public fixture output/);
   unlinkSync(candidate);
   linkSync(other,candidate);
+  assert.throws(() => qualifySeparatePublicBuilds(f.landing,f.workspace),/public fixture output/);
+});
+
+
+test('explicit per-file and aggregate release size bounds fail closed', t => {
+  const f = fixture(t);
+  truncateSync(join(f.landing,'assets/index-abcd1234.js'), 4*1024*1024+1);
+  assert.throws(() => qualifySeparatePublicBuilds(f.landing,f.workspace),/public fixture output/);
+  for (const path of ['assets/index-abcd1234.js','assets/index-WXyz1234.css','assets/merlin-approved-blue-9XyZ1234.webp'])
+    truncateSync(join(f.landing,path), 3*1024*1024);
   assert.throws(() => qualifySeparatePublicBuilds(f.landing,f.workspace),/public fixture output/);
 });
