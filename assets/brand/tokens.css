@@ -1,0 +1,16 @@
+/* Shared Aurora identity. Presence colors are separate from static controls. */
+:root {
+  --merlin-brand-ink: #16141c;
+  --merlin-brand-field: #0b0a10;
+  --merlin-brand-ice: #eef0f8;
+  --merlin-brand-silver: #c4c5d4;
+  --merlin-brand-muted: #9c9bad;
+  --merlin-brand-accent: #c3b8fa;
+  --merlin-brand-focus: #d3cbff;
+  --merlin-brand-display: "Instrument Serif", Georgia, serif;
+  --merlin-brand-ui: "Instrument Sans", system-ui, sans-serif;
+  --merlin-brand-icon-size: 20px;
+}
+.merlin-brand-icon { width: var(--merlin-brand-icon-size); height: var(--merlin-brand-icon-size); flex: none; color: inherit; }
+.merlin-brand-icon-button { min-inline-size: 44px; min-block-size: 44px; }
+.merlin-brand-icon-button:focus-visible { outline: 2px solid var(--merlin-brand-focus); outline-offset: 3px; }

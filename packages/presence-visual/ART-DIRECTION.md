@@ -1,0 +1,12 @@
+# The Familiar / magical Merlin presence
+
+The latest art direction supersedes the original Lumen silk study (retained in branch history): an unobtrusive magical familiar, a tiny wizard toy rather than a persistent large abstract ribbon. Original actual 3D geometry: curved asymmetric pointed hat and broad tilted brim, metallic gem band, dark velvet cape and a luminous translucent crystal torso with two understated eyes. Raymarched crystal interior uses refraction and directional volume samples for moving chromatic caustics; state changes shift its hue, not fake work. Tiny magical sparks remain local to the figure. No image assets, stock emoji, or sphere-only gradient blob.
+
+Compact is the default (40–88 CSS px). The optional explicit hero preview enlarges the same character only when wanted. It does not design or require a permanent composer, background or conversation bar. Host supplies actual state, actual listening level when available, and accessible labels/interaction. Idle lavender, listening cyan, working chromatic aurora, approval quiet amber. No simulated agent activity or microphone access.
+
+Implementation: original analytic signed-distance field and one full-screen WebGL2 draw, actual raymarched 3D material normals, a crystal chord sampled along the refracted ray, low fixed compact budget and CPU Canvas2D fallback with original shape. Transparent canvas, static reduced-motion, bounded allocation and offscreen pause. No production dependency or copied code/assets.
+
+Conceptual research only, not dependencies or copied implementations:
+- [Three.js MIT license](https://github.com/mrdoob/three.js/blob/66e8c9b1d96946332886b8d14f13aff911b8efc1/LICENSE), [particle attribute examples](https://threejs.org/examples/#webgl_buffergeometry_custom_attributes_particles).
+- [Codrops Animated 3D Ribbons](https://tympanus.net/codrops/2021/11/29/animated-3d-ribbons-with-three-js/), [interactive particles](https://tympanus.net/codrops/2019/01/17/interactive-particles-with-three-js/) informed the earlier silk study, and [Codrops shader/flow collections](https://tympanus.net/codrops/hub/tag/particles/) reinforced the importance of coherent directed motion.
+- [OGL](https://github.com/oframe/ogl/tree/385ce65c352c70734a36dc98c787fdd1d30ddb3b) and [React Three Fiber MIT](https://github.com/pmndrs/react-three-fiber/blob/d23a8b4b6415ba8df3516a37d379c076c5343e28/LICENSE) considered as alternatives. Raw native GL was chosen to avoid broad rendering dependencies. No third-party source or assets incorporated.

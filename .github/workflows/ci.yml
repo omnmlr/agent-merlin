@@ -211,3 +211,12 @@ jobs:
           export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:intelligence
+
+      - name: Original shared brand and animated Merlin presence
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          node assets/brand/verify.mjs
+          npm run test:browser --workspace @merlin/presence-visual

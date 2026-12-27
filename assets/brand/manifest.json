@@ -1,0 +1,76 @@
+{
+  "name": "Merlin Conjuring Loop",
+  "assetLicense": "MIT (repository licensing; font outline provenance in NOTICES.md)",
+  "symbolFile": "symbols.svg",
+  "symbols": {
+    "merlin-sigil": {
+      "viewBox": "0 0 64 64",
+      "use": "24px+",
+      "default": "monochrome",
+      "optionalSeed": "--merlin-mark-seed"
+    },
+    "merlin-sigil-micro": {
+      "viewBox": "0 0 64 64",
+      "use": "16–23px",
+      "default": "monochrome"
+    },
+    "merlin-wordmark": {
+      "viewBox": "0 0 2580 810",
+      "use": "text-free brand wordmark"
+    },
+    "merlin-lockup": {
+      "viewBox": "0 0 234 76",
+      "use": "combined horizontal mark"
+    },
+    "voice": {
+      "viewBox": "0 0 24 24",
+      "label": "Voice input",
+      "description": "Microphone capsule with a listening arc and stem."
+    },
+    "selection": {
+      "viewBox": "0 0 24 24",
+      "label": "Select surface",
+      "description": "Open selection frame with a precise cursor inside."
+    },
+    "activity": {
+      "viewBox": "0 0 24 24",
+      "label": "Activity",
+      "description": "An observable pulse through a steady baseline."
+    },
+    "approvals": {
+      "viewBox": "0 0 24 24",
+      "label": "Approvals",
+      "description": "Review check held within an open approval seal."
+    },
+    "expand": {
+      "viewBox": "0 0 24 24",
+      "label": "Expand",
+      "description": "Two outward-moving corners expand a surface."
+    },
+    "collapse": {
+      "viewBox": "0 0 24 24",
+      "label": "Collapse",
+      "description": "Two inward-moving arrows contract a surface."
+    },
+    "project": {
+      "viewBox": "0 0 24 24",
+      "label": "Project",
+      "description": "Two layered working surfaces, one active header."
+    },
+    "history": {
+      "viewBox": "0 0 24 24",
+      "label": "History",
+      "description": "Clock hand inside an open return loop."
+    },
+    "send": {
+      "viewBox": "0 0 24 24",
+      "label": "Send direction",
+      "description": "A lifted directional arrow tracing a gentle upward sweep."
+    }
+  },
+  "fonts": {
+    "display": "Instrument Serif",
+    "interface": "Instrument Sans",
+    "license": "OFL-1.1"
+  }
+}
