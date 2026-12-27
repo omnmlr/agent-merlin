@@ -20,7 +20,8 @@
   "dependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "@merlin/protocol": "0.0.1"
+    "@merlin/protocol": "0.0.1",
+    "@merlin/voice-runtime": "0.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

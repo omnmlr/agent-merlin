@@ -1,5 +1,6 @@
 import { parseAgent, parseAgentList, parseApproval, promptReceipt } from './managed.ts';
 import type { Agent, Operation, Decision } from './managed.ts';
+import { HttpVoiceHost } from '@merlin/voice-runtime';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
@@ -79,6 +80,9 @@ export class HttpWorkspace implements WorkspaceClient {
     }
     if (value === undefined) throw new ApiError('Core did not return JSON.', 502);
     return value;
+  }
+  voiceHost(projectId:string):HttpVoiceHost {
+    return new HttpVoiceHost(projectId,{token:this.token,request:this.request});
   }
   async listProjects() { return projectList(await this.call('/projects')); }
   async createProject(title: string) { return checked(parseProject,unpack(await this.call('/projects', { method: 'POST', body: JSON.stringify({ title }) }), 'project')); }

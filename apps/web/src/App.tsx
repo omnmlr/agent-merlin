@@ -3,6 +3,9 @@ import { HttpWorkspace, ApiError } from './api';
 import { MerlinBackground } from './Background';
 import { Presence } from './Presence';
 import { presenceState } from './presence';
+import type { VoicePresentation } from './presence';
+import { Modal } from './Modal';
+import { VoicePanel } from './VoicePanel';
 import type { Agent } from './managed';
 import { ManagedPanel } from './ManagedPanel';
 import { storedCursor, rememberCursor } from './managed';
@@ -40,50 +43,6 @@ function usePositions(projectId:string|undefined){
   });
   const reset=()=>{setPositions({});if(projectId)try{localStorage.removeItem('merlin-layout-'+projectId);}catch{/* optional */}};
   return {positions,move,reset};
-}
-function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}){
-  const dialog=useRef<HTMLDivElement>(null);
-  useEffect(()=>{
-    const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;
-    const first=dialog.current?.querySelector<HTMLElement>('input,button,textarea,select,[tabindex="0"]');
-    first?.focus();
-    const handler=(e:KeyboardEvent)=>{
-      if(e.key==='Escape'){e.preventDefault();onClose();}
-      if(e.key==='Tab'){
-        const focusables=[...(dialog.current?.querySelectorAll<HTMLElement>('input:not([disabled]),button:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex="0"]')??[])];
-        if(!focusables.length)return;
-        const first=focusables[0],last=focusables.at(-1);
-        if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
-        else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
-      }
-    };
-    document.addEventListener('keydown',handler);
-    return()=>{document.removeEventListener('keydown',handler);previous?.focus();};
-  },[]);
-  return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={dialog}><header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={onClose}><Icon name="close"/></button></header>{children}</div></div>;
-}
-function VoiceNote({onClose,onRecording}:{onClose:()=>void;onRecording:(active:boolean)=>void}){
-  const [recording,setRecording]=useState(false),[url,setUrl]=useState(''),[error,setError]=useState('');
-  const media=useRef<MediaStream|null>(null),recorder=useRef<MediaRecorder|null>(null),recordingUrl=useRef(''),active=useRef(true);
-  useEffect(()=>()=>{active.current=false;onRecording(false); if(recorder.current?.state==='recording')recorder.current.stop();media.current?.getTracks().forEach(t=>t.stop());if(recordingUrl.current)URL.revokeObjectURL(recordingUrl.current);},[]);
-  const start=async()=>{
-    setError('');
-    if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){setError('Microphone recording is unavailable here.');return;}
-    try{
-      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-      if(!active.current){stream.getTracks().forEach(t=>t.stop());return;}
-      media.current=stream;const r=new MediaRecorder(stream),chunks:Blob[]=[];recorder.current=r;
-      if(recordingUrl.current){URL.revokeObjectURL(recordingUrl.current);recordingUrl.current='';setUrl('');}
-      r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
-      r.onstop=()=>{stream.getTracks().forEach(t=>t.stop());if(!active.current)return;const next=URL.createObjectURL(new Blob(chunks,{type:r.mimeType||'audio/webm'}));recordingUrl.current=next;setUrl(next);setRecording(false);onRecording(false);};
-      r.start();setRecording(true);onRecording(true);
-    }catch(e){setError(formatError(e));}
-  };
-  return <Modal title="Voice input" onClose={onClose}><p className="muted">Voice transcription isn't connected in this build. You can record and review a note locally; audio never leaves this page and is discarded when you close it.</p>
-    <div className="voice-note"><div className={'voice-ring'+(recording?' recording':'')}><Icon name={recording?'stop':'mic'} size={28}/></div><strong>{recording?'Recording locally':'Microphone is off'}</strong>
-    <button className="button primary" onClick={recording?()=>recorder.current?.stop():()=>void start()}>{recording?'Stop recording':'Record a local note'}</button></div>
-    {url&&<audio controls src={url} aria-label="Local recording playback"/>}{error&&<p className="error">{error}</p>}<p className="fine-print">For now, use the direction box to submit feedback.</p>
-  </Modal>;
 }
 function Inspector({selection,surface,busy,onClear,onApply,onPropose,onClose,feedback}:{selection:Selection;surface:Surface;busy:boolean;onClear:()=>void;onApply:(input:Data)=>void;onPropose:()=>void;onClose:()=>void;feedback:WorkspaceEvent|undefined}){
   const [color,setColor]=useState(()=>toHex(selection.properties.color));
@@ -136,7 +95,7 @@ export function App(){
   const [connectOpen,setConnectOpen]=useState(false);
   const [createOpen,setCreateOpen]=useState(false);
   const [voiceOpen,setVoiceOpen]=useState(false);
-  const [voiceRecording,setVoiceRecording]=useState(false);
+  const [voicePresence,setVoicePresence]=useState<VoicePresentation|null>(null);
   const [recentReceipt,setRecentReceipt]=useState(false);
   const [observedAgent,setObservedAgent]=useState<Agent|null>(null);
   const [completedTurn,setCompletedTurn]=useState<'fixture'|'live'|null>(null);
@@ -154,14 +113,16 @@ export function App(){
   const selectionEpoch=useRef(0);
   const snapRef=useRef<WorkspaceSnapshot|null>(null);
   const latestClient=useRef<WorkspaceClient|null>(null);
+  const voiceScope=useRef<{client:WorkspaceClient;projectId:string;epoch:number}|null>(null);
   const composer=useRef<HTMLTextAreaElement>(null);
   const projectMenuRef=useRef<HTMLDivElement>(null);
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
-  const clearContext=()=>{clearSelection();setFocused(null);setProjectMenu(false);setReceipt('');setError('');};
+  const closeVoice=()=>{voiceScope.current=null;setVoiceOpen(false);setVoicePresence(null);};
+  const clearContext=()=>{closeVoice();clearSelection();setFocused(null);setProjectMenu(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
-    const run=++epoch.current;
+    const run=++epoch.current;closeVoice();
     const list=await next.listProjects();
     const target=list.find(p=>p.id===prefer)||list[0];
     const data=target?await next.getProject(target.id):null;
@@ -348,7 +309,7 @@ export function App(){
     setCompletedTurn(terminalEvent.payload.mode as 'fixture'|'live');
     const timer=setTimeout(()=>setCompletedTurn(null),1600);return()=>clearTimeout(timer);
   },[terminalEvent?.id,status,snapshot?.project.id]);
-  const presence=presenceState({events:snapshot?.events||[],status,recording:voiceRecording,busy:busy||connectionBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const presence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
   return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase}>
@@ -381,7 +342,11 @@ export function App(){
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={12}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
           <div className="composer-main"><Presence state={presence}/>
           <textarea rows={1} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
-          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" onClick={()=>setVoiceOpen(true)}><Icon name="mic" size={20}/></button>
+          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client} onClick={()=>{
+              if(!snapshot||!client)return;
+              voiceScope.current={client,projectId:snapshot.project.id,epoch:epoch.current};
+              setVoiceOpen(true);
+            }}><Icon name="mic" size={20}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="arrow" size={22}/></button></div>
         </form>
         <div className="composer-foot"><span>{isFixture?'LOCAL FIXTURE · NO INFERENCE':'CORE WORKSPACE'} </span><span className="context-divider">·</span><span>{isFixture?'Directions stay on this device':'Agent delivery is separately confirmed'}</span></div>
@@ -389,6 +354,19 @@ export function App(){
     </main>
     {connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
-    {voiceOpen&&<VoiceNote onClose={()=>{setVoiceOpen(false);setVoiceRecording(false);}} onRecording={setVoiceRecording}/>}
+    {voiceOpen&&snapshot&&voiceScope.current&&<VoicePanel
+      projectId={voiceScope.current.projectId}
+      client={voiceScope.current.client instanceof HttpWorkspace?voiceScope.current.client:null}
+      owner={snapshot.project.id===voiceScope.current.projectId&&snapshot.role==='owner'}
+      online={status==='live'} existingDraft={direction}
+      scopeValid={()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId;}}
+      onClose={closeVoice} onPresence={setVoicePresence}
+      onUse={text=>{
+        const scope=voiceScope.current;
+        if(!scope||scope.epoch!==epoch.current||latestClient.current!==scope.client||snapRef.current?.project.id!==scope.projectId||!text.trim())return false;
+        const joined=direction?direction+'\n'+text:text;
+        if(joined.length>4000)return false;
+        setDirection(joined);return true;
+      }}/>}
   </div>;
 }
