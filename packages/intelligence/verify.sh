@@ -7,7 +7,7 @@ lane="$PWD"
 repo=$(git rev-parse --show-toplevel)
 case "${1:-base}" in
   base) base=91bbaf8ad6358547bbdf9aff52ae29d5db322593 ;;
-  integrated) base=4dabb8499cb92363748443d9d5d05daf22662a49 ;;
+  integrated) base=ab01d9dba992fb85fadc8137a87e1da2c8164101 ;;
   *) echo 'Use verify.sh [base|integrated]' >&2; exit 2 ;;
 esac
 git -C "$repo" cat-file -e "$base^{commit}"
