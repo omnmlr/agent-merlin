@@ -91,7 +91,7 @@ The default browser transport only calls relative same-origin `/api/projects/:pr
 
 The client validates exact receipt resource, revision, digest, measured duration, project, actor/tenant consistency, consent, request ID, operation, evidence source, result mode, bounded timed words and speaker-label semantics. No raw vendor error detail or provider response IDs are exposed. Inputs are copied to prevent mutation of canonical audio while upload is in progress. Core must independently authorize every actual request and use its larger voice-only ingress (1,048,576 decoded bytes, max 30,000 measured milliseconds, bounded JSON). A 30-second upload is not supported through the earlier 80 KiB generic body parser. Do not expand artifact/generic ingress merely for voice. Server stores canonical records and operation fences; browser confirmation is a UX gate, not a replacement for server authorization. Consent is for one's own voice only; no hidden recording or other-speaker identity claim.
 
-This package deliberately does not wire browser UI, build a live connection, choose provider credentials, send an agent turn, synthesize an audible reply, or use an external STT/TTS fallback. Additional explicit reply approval and input/output consent in Core are separate from local user-controlled playback; future UI may play only a validated private response on user gesture. No synthesized audio is created by this implementation.
+This package deliberately does not wire browser UI, build a live connection, choose provider credentials, send an agent turn, synthesize an audible reply, or use an external STT/TTS fallback. Additional explicit reply approval and input/output consent in Core are separate from local user-controlled playback; future UI may play only a validated private response on user gesture. No synthesized audio is created by the prerecorded implementation.
 
 ## Verify offline
 
@@ -104,3 +104,12 @@ Node 22.13+ (tested 24.24.0). From this package with dependencies installed:
 The Chromium suite builds a production Vite bundle and serves it only on localhost. It uses Chromium's explicit fake media device and an original deterministic sine-wave input WAV, real getUserMedia/AudioContext/AudioWorklet, actual PCM conversion and browser digest. All Core receipts are deliberately synthetic; network requests outside the loopback fixture are aborted and counted. Browser output never claims actual sponsor qualification. Install the ordinary Playwright Chromium distribution locally, or set `MERLIN_CHROMIUM_EXECUTABLE` to an already verified compatible Chromium executable. No real device or live provider is contacted.
 
 **Verified:** strict TypeScript including noUncheckedIndexedAccess; 12/12 unit tests covering canonical PCM, 30s cap, resampling/clipping, permission errors, local preview hash, exact owner consent sequence, cross-scope/receipt rejection, cancellation and mode mismatch, reentrant view callback race, unknown reconciliation and revocation, same-origin Core contract, tighter operator cap. Chromium 158 on the production bundle captured a fake-device WAV with 16kHz/16bit/mono, 4,174 non-zero samples and valid SHA-256 (one run 9,772 bytes); preview remained paused; tracks ended; no host call before confirmation/submit; register/grant/transcribe exact fixture sequence; 500ms cap produced 16,044 bytes and auto-stopped; external requests zero; live provider calls zero. Actual hardware/browser permission behavior across devices and real sponsor gateway remain unqualified.
+
+## Optional real-time voice
+
+The separate [streaming audio contract and local verification](STREAMING.md)
+uses explicit pre-stream owner consent, bounded raw PCM, genuine WebSocket and
+real WebAudio capture/playback with a deliberately synthetic local fixture. It
+keeps final transcripts private for exact review; no automatic prompt/action
+dispatch or live provider request. Barge-in stops local buffered output before
+transport interruption. It does not change the reviewed prerecorded WAV flow.
