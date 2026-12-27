@@ -1,0 +1,124 @@
+name: Integrated candidate sandbox qualification
+on:
+  push:
+    branches: [mira/integrated-festive-qualification]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'omnmlr/agent-merlin' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [root-tests, strict-builds, fixture-ui, evidence, owner-guard, landing-auth]
+    env:
+      CI: 'true'
+      CHROMIUM_PATH: /opt/google/chrome/chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Root workspace tests
+        if: matrix.lane == 'root-tests'
+        run: npm test
+      - name: Root integration tests
+        if: matrix.lane == 'root-tests'
+        run: npm run test:integration
+      - name: Offline Sprite tests
+        if: matrix.lane == 'root-tests'
+        run: npm run test:sprites
+      - name: Strict typecheck
+        if: matrix.lane == 'strict-builds'
+        run: npm run typecheck
+      - name: Normal build
+        if: matrix.lane == 'strict-builds'
+        run: npm run build
+      - name: Staging build
+        if: matrix.lane == 'strict-builds'
+        run: npm run build:staging
+      - name: Public site build
+        if: matrix.lane == 'strict-builds'
+        run: npm run build:site
+      - name: Independently qualify installed browser sandbox
+        if: matrix.lane != 'strict-builds' && matrix.lane != 'root-tests'
+        run: |
+          set -euo pipefail
+          test -x "$CHROMIUM_PATH"
+          "$CHROMIUM_PATH" --version
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,chromiumSandbox:true,args:['--enable-automation','--disable-background-networking'],timeout:15000});
+          try {
+            const session=await browser.newBrowserCDPSession();
+            const {arguments:argv}=await session.send('Browser.getBrowserCommandLine');
+            assert.deepEqual(argv.filter(a=>/^--(?:no-sandbox|disable-setuid-sandbox|disable-namespace-sandbox|disable-seccomp-filter-sandbox)(?:=|$)/.test(a)),[]);
+            const page=await browser.newPage({offline:true});await page.setContent('<button>Sandbox fixture</button>');assert.equal(await page.getByRole('button').textContent(),'Sandbox fixture');
+            console.log('Required sandbox launch succeeded; no sandbox-disabling flags.');
+          } finally {await browser.close();}
+          NODE
+      - name: Build local fixture and web
+        if: matrix.lane != 'strict-builds' && matrix.lane != 'root-tests'
+        run: |
+          npm run build --workspace @merlin/evidence-runtime
+          npm run build --workspace @merlin/web
+      - name: Christmas built fixture smoke
+        if: matrix.lane == 'fixture-ui'
+        run: node apps/web/tests/christmas-browser.mjs
+      - name: Opt-in local call rehearsal smoke
+        if: matrix.lane == 'fixture-ui'
+        run: node apps/web/tests/call-rehearsal-browser.mjs
+      - name: Actual owner-reviewed reply UI
+        if: matrix.lane == 'fixture-ui'
+        run: npm run test:browser:reply-ui
+      - name: Intent layout evidence
+        if: matrix.lane == 'evidence'
+        run: npm run test:browser:intent
+      - name: Pinned local application evidence
+        if: matrix.lane == 'evidence'
+        env:
+          MERLIN_WEB_DIST: ${{ github.workspace }}/apps/web/dist
+        run: npm run test:browser:evidence
+      - name: Intelligence engine offline Chromium evidence
+        if: matrix.lane == 'evidence'
+        run: npm run test:browser:intelligence
+      - name: Original shared brand and animated presence
+        if: matrix.lane == 'evidence'
+        run: |
+          node assets/brand/verify.mjs
+          npm run test:browser --workspace @merlin/presence-visual
+      - name: Owner-reviewed intent evidence
+        if: matrix.lane == 'evidence'
+        run: npm run test:browser:intent-evidence
+      - name: Existing owner structured design guard (unchanged)
+        if: matrix.lane == 'owner-guard'
+        env:
+          MERLIN_OWNER_DESIGN_TEST_CHROMIUM: /opt/google/chrome/chrome
+        run: |
+          set -euo pipefail
+          test -x "$MERLIN_OWNER_DESIGN_TEST_CHROMIUM"
+          node --experimental-strip-types --test --test-name-pattern='Owner structured design' apps/server/test/workos-auth.test.ts
+      - name: Public landing and isolated workspace
+        if: matrix.lane == 'landing-auth'
+        run: |
+          npm run build:site
+          npm run test:browser:landing
+          npm run test:browser:site
+          npm run test:browser:landing-power
+      - name: Private staging synthetic HTTPS auth lifecycle
+        if: matrix.lane == 'landing-auth'
+        run: |
+          if ! command -v certutil >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libnss3-tools
+          fi
+          command -v openssl
+          npm run test:browser:staging
