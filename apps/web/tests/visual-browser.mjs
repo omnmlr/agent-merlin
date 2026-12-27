@@ -238,12 +238,23 @@ try{
     try{
       for(let attempt=0;attempt<5;attempt++){
         const box=await cta.boundingBox();assert(box);
+        // Register receipt before sending the physical input. Locator.evaluate
+        // receives the DOM element first and our event name second.
+        await frame.locator('body').evaluate((_,eventName)=>{
+          window.__actualRouteReceipt=new Promise(resolve=>{
+            let timer;
+            const finish=value=>{clearTimeout(timer);window.removeEventListener(eventName,receive,true);resolve(value);};
+            const receive=event=>{if(event.isTrusted&&event.target?.closest?.('[data-object]')?.dataset.object==='hero.cta')finish(true);};
+            window.addEventListener(eventName,receive,true);
+            timer=setTimeout(()=>finish(false),1000);
+          });
+        },kind==='touch'?'touchstart':'pointermove');
         if(cdp){
           const p={x:box.x+box.width/2+(attempt%2?5:-5),y:box.y+box.height/2};
           await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});
           await cdp.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
         }else await cta.hover({position:{x:Math.round(box.width/2)+(attempt%2?5:-5),y:Math.round(box.height/2)}});
-        const seen=await frame.locator('body').evaluate(eventName=>window.__selectionTrace.some(e=>e.type===eventName&&e.objectId==='hero.cta'),kind==='touch'?'touchstart':'pointermove');
+        const seen=await frame.locator('body').evaluate(()=>window.__actualRouteReceipt);
         if(seen)return;
       }
       console.error('Input route diagnostic',JSON.stringify(await selectionDiagnostic(page,frame)));
