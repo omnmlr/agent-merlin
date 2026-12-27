@@ -271,7 +271,7 @@ The synthetic HTTP tests use the actual fixture subprocess and exercise a canoni
 
 ## Sponsor host authority (Box, Pinecone, Deepgram)
 
-Core now optionally composes the actual `@merlin/integrations` SponsorWorkflows adapters. It is **disabled by default** (including the standalone CLI); no browser request can configure a gateway, connector account, folder, index, model, policy or provider secret. The host is explicitly supplied by the trusted application through `createCoreServer({store,auth,sponsorHost})`, using `SponsorHostConfig` exported by this package.
+Core now optionally composes the actual `@merlin/integrations` SponsorWorkflows adapters. It is **disabled by default**; the standalone CLI now supports the explicit server-owned operator configuration below. No browser request can configure a gateway, connector account, folder, index, model, policy or provider secret. The host is explicitly supplied by the trusted application through `createCoreServer({store,auth,sponsorHost})`, using `SponsorHostConfig` exported by this package.
 
 An operator configuration contains a fixed mode, exact project/owner bindings, qualified gateways, scalar connector configuration, hard input caps, per-provider operation/bytes/records/audio/speech limits, and an explicit authorization callback. Fixture mode requires local fixture authentication, an unscoped synthetic project and injected fixture gateways. Live mode requires external authentication, an already verified tenant-scoped project and native (not injected) gateway objects. No automatic discovery, fixture fallback, credential extraction, billing or health probe occurs. An ambiguous binding, missing provider connector, unavailable or false policy, expired role/session, or unverified tenant fails closed. A configured `mode:"live"` or a provider flag is not evidence of a successful provider request. Actual live provider connectivity, dashboard configuration, expenditure policy and end-to-end qualification remain separate operator work.
 
@@ -358,3 +358,63 @@ All control paths below are relative to `/api/projects/:projectId/previews` and 
 The protected `GET`/`HEAD /preview/:projectId/:revision/:sha256/preview.html` route checks the exact retained pin and current owner on every read. In fixture mode use the configured bearer directly or the short-lived cookie issued by `/session`; the browser should request the latter using its authenticated control client and then navigate the sandboxed iframe to `uri` with no query string. Tickets are ephemeral, do not survive restart, and do not replace the original fixture identity/role check (a downgrade prevents delivery). HTTPS adds `Secure`; local fixture HTTP is loopback-only. WorkOS external mode uses the existing secure session cookie, not fixture tickets. Responses use the preview package's restrictive static-document CSP, content type, integrity and cache controls. Do not expose preview bytes via an unauthenticated CORS endpoint or forward the owner bearer into the document.
 
 The canonical surface event contains the actual immutable artifact manifest SHA-256, with separate `state.lineage.htmlSha256` for exact raw HTML and `state.lineage` carrying provider/mode/worker/session/thread/turn and accepted/file/completed event IDs. These hashes represent different objects and must not be conflated. Source bytes and fixture auth tickets are not serialized into ordinary event streams. This path is tested through a real synthetic app-server subprocess, the actual Core HTTP entry point, exact bytes/GET/HEAD, two changing completed turns, old-pin preservation, restart, role revocation, wrong project/unknown/stale/cancelled/unsafe output and corrupt-storage failure. It does not prove live agent inference or browser rendering of a production artifact.
+
+## Standalone sponsor operator configuration
+
+The standalone Core CLI can enable the existing host through **operator-only startup environment**. Disabled is the default; no browser/API route can create a connector, select its gateway URL/credentials, authorize provider operations, change budgets or escalate the effective project role. Do not expose or commit the config, account connectors or environment credentials.
+
+| Variable | Contract |
+|---|---|
+| `MERLIN_SPONSOR_MODE` | Omit or `disabled`, `fixture`, `workos-staging`. Mode must match Core's explicit existing `MERLIN_AUTH_MODE` (`local-fixture` or `workos-staging`). |
+| `MERLIN_SPONSOR_CONFIG_JSON` | Required if enabled, absent if disabled. One bounded JSON object (64 KiB, version 1, 1–8 exact pre-existing project bindings). Unknown, duplicate or ambiguous fields are rejected. |
+| `MERLIN_SPONSOR_VALIDATE_ONLY` | `1` validates configuration and instantiates the actual host/qualified transport descriptors, prints a redacted capability summary, and exits without listening, launching a worker, authentication handshake, connector discovery, health probe or provider call; default `0` serves the CLI normally. The command opens the configured SQLite using normal schema initialization: use an appropriate staging/fixture database. No project content, account or provider mutation occurs during validation. |
+
+Example **synthetic only**, with placeholder project ID from an existing local fixture project in `MERLIN_DB_PATH` (create the project using ordinary authenticated Core first, then restart with this config). The fixture's immutable Core owner subject is `fixture-owner`, and the exact tenant is `sponsorTenant(null, 'fixture-owner')` (`fixture:` plus the first 32 hexadecimal characters of SHA-256 of that owner ID). Use the actual persisted project ID rather than this placeholder.
+
+```json
+{
+  "version": 1,
+  "projects": [{
+    "projectId": "PRE_EXISTING_FIXTURE_PROJECT_ID",
+    "ownerId": "fixture-owner",
+    "tenantId": "fixture:ACTUAL_OWNER_HASH",
+    "caps": {"artifactBytes": 81920, "audioBytes": 1048576, "audioMs": 30000, "speechChars": 600},
+    "connectors": {
+      "box": {
+        "folderId": "42",
+        "operations": ["archive-artifact", "retrieve-artifact"],
+        "limits": {"maxOperations": 4, "maxBytes": 400000, "maxRecords": 0, "maxAudioMs": 0, "maxSpeechChars": 0}
+      },
+      "pinecone": {
+        "indexName": "merlin-fixture",
+        "operations": ["index-approved-memory", "search-approved-memory"],
+        "limits": {"maxOperations": 5, "maxBytes": 100000, "maxRecords": 20, "maxAudioMs": 0, "maxSpeechChars": 0}
+      },
+      "deepgram": {
+        "operations": ["transcribe-utterance", "speak-reply"],
+        "limits": {"maxOperations": 4, "maxBytes": 2200000, "maxRecords": 0, "maxAudioMs": 60000, "maxSpeechChars": 1200}
+      }
+    }
+  }]
+}
+```
+
+Omit a connector to disable its provider dispatch entirely; omit an operation from that connector's allowlist to deny it at all stages. There is no wildcard allowlist or default-enabled connector. Local-only canonical approval registration can still happen, but **no unlisted provider operation is admitted or dispatched**. Each enabled connector needs all five explicit nonnegative limits and a nonzero corresponding operation/byte and records/audio/speech limit. Per-project logical hard ceilings (configure lower ones as appropriate):
+
+| Provider | Operations | Bytes | Records | Audio ms | Speech chars |
+|---|---:|---:|---:|---:|---:|
+| Box | 50 | 4 MiB | 0 | 0 | 0 |
+| Pinecone | 50 | 2 MiB | 250 | 0 | 0 |
+| Deepgram | 20 | 8 MiB | 0 | 180,000 | 6,000 |
+
+The separate optional `caps` can only tighten the per-workflow limits from the example. Logical limits are bounded durable admission counters, not monetary budgets, and they do not reset at process restart. Lower provider spending/usage quotas must be configured independently; metadata reads/readbacks are not separate logical operations and may have bounded retries. Core's existing role/session/consent checks, immutable canonical sources, revision fences and durable operation budget continue to apply. Denial or uncertainty never automatically triggers a retry or simulated response.
+
+Fixture transport is strictly in-process and injected; setting a gateway endpoint in fixture JSON is rejected. Synthetic Box retains exact bytes within a small bounded in-memory provider store, Pinecone returns deterministic **lexical** matches (not embeddings or semantic search), Deepgram returns the visibly labeled fixed `Synthetic fixture` transcript with valid timing and a short **silent** WAV (not speech recognition or synthesized voice). Every result remains `synthetic-fixture`. Synthetic Box/Pinecone provider data is process-local: a restart discards the mock provider data and cannot silently regenerate or overwrite a durable historical pin. Core's private admissions, fences, consent and counters do survive restart. Use an isolated disposable fixture database for a fresh simulation, do not clear a persistent operation fence to retry.
+
+### WorkOS staging operator (not yet live-qualified)
+
+Use `MERLIN_AUTH_MODE=workos-staging` and `MERLIN_SPONSOR_MODE=workos-staging` only with the existing explicit WorkOS staging authenticator settings and a distinct staging database. WorkOS project and owner must already exist through verified authentication. `tenantId` must be the exact verified `workOSStagingScope(clientId, expectedIssuer, organizationId)` (the pinned issuer/client/org namespace); `ownerId` must be the exact stored immutable subject `tenantId + ':user_…'`. The tenant must be in the authenticator's exact configured organization allowlist. Email addresses, raw organization names and arbitrarily created membership IDs are not accepted as identities. Neither operator authorization nor this configuration changes any project role or grants membership.
+
+In staging JSON add top-level `"allowLiveDispatch": false` for validate-only; actual serving requires the explicit `true` value. Add `"gatewayBaseUrl": "http://sprite.internal/v1/gateway/…"` to each configured connector, using the exact endpoint separately reviewed from the authorized Sprite's connector discovery. The CLI uses the existing official `discoverGateway` resolver's **configured endpoint** path, never an automatic `sprite-env` find, never a public host, arbitrary localhost, credentials, query or URL from the browser. It needs a dedicated non-root canonical numeric Box folder, Pinecone index name, and bounded Deepgram model/voice/language (defaults `nova-3`, `aura-2-thalia-en`, unspecified language). Live Box projects cannot share the same endpoint/folder, and endpoints cannot be reused across two providers. Native transport is constructed only after static configuration and all existing scope assertions pass, without fetching any data. No synthetic fallback is possible in staging.
+
+Start with `MERLIN_SPONSOR_VALIDATE_ONLY=1`. A redacted summary reports connector counts, `providerQualification:"not-verified"`, and no live dispatch; it is not a provider connection or data-quality health assertion. After independently verifying authorized service access, quota/billing ceilings, routing and consent policy, an operator may configure a serving instance with explicit allowLiveDispatch true. Its owner-authenticated workflow requests alone can trigger bounded operations. Core still checks the current WorkOS session/privilege ceiling and exact project owner before each admission/provider/delivery; `SponsorWorkflows` separately rechecks current canonical content and consent. All actual provider responses remain unqualified until the intended operation passes the adapter's checks. No automatic inference, health spending, provider login, credential extraction or account setup occurs on start. Production hosting and real provider qualification are separate from this CLI integration. No live providers were called in the operator tests.

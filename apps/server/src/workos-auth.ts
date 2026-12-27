@@ -73,6 +73,12 @@ function exactHttps(value:string,originOnly=false):URL {
   return url;
 }
 
+/** Exact same immutable scoped identity namespace used by AuthKit and operator configuration. */
+export function workOSStagingScope(clientId:string,expectedIssuer:string,organizationId:string):string {
+  const namespace=createHash('sha256').update(clientId+'\0'+expectedIssuer).digest('hex').slice(0,32);
+  return 'wos:'+namespace+':'+organizationId;
+}
+
 /**
  * AuthKit BFF for one staging process. The provider API key is never sent to a
  * browser. No refresh token storage, provider SDK session-unsealing or custom
@@ -95,8 +101,7 @@ export function createWorkOSStagingAuthenticator(config:WorkOSStagingConfig,deps
   const seconds=()=>Math.floor(now().getTime()/1000);
   // Namespace includes pinned issuer and application; organizations have distinct
   // principal IDs even for one WorkOS user with memberships in both.
-  const namespace=createHash('sha256').update(clientId+'\0'+expectedIssuer).digest('hex').slice(0,32);
-  const scope=(org:string)=>'wos:'+namespace+':'+org;
+  const scope=(org:string)=>workOSStagingScope(clientId,expectedIssuer,org);
   const subject=(org:string,user:string)=>scope(org)+':'+user;
   const loginStates=new Map<string,LoginState>();
   const keysURL=new URL('/sso/jwks/'+clientId,API);
