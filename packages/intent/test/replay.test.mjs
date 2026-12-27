@@ -159,3 +159,12 @@ test('ambient changes to callers’ objects do not alter in-flight verification'
   assert.equal(result.candidate.artifact.revision, 8);
   assert.equal(result.checks[0].expected, 409);
 });
+
+test('a review must follow the latest evidence in the same event order', async () => {
+  const req = approved(chartInput('Make it warmer'));
+  const driver = driverFor('preview', 'fixed');
+  const pending = await verifyRequirement(req, nextBuild(), driver);
+  const review = event('intent.reviewed', { reviewId: pending.reviewId, decision: 'approve' }, 12);
+  const result = await verifyRequirement(req, nextBuild(), driver, { review });
+  assert.equal(result.code, 'invalid_review');
+});

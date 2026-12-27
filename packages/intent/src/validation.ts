@@ -30,7 +30,7 @@ export function parse<T extends z.ZodType>(
   return result.data;
 }
 
-// Reject lossy wire values before cloning, comparing, or signing any decision.
+// Reject lossy wire values before cloning, comparing, or fingerprinting a decision.
 export function canonical(value: unknown): string {
   let budget = 30000;
   function normalize(v: unknown, depth: number): unknown {

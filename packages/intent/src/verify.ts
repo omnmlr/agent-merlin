@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { checkRevision, registered } from './evidence.js';
-import { approvedPlan, satisfies } from './plan.js';
+import { checkRevision, follows, registered } from './evidence.js';
+import { approvedPlan, checkRevisionLineage, satisfies } from './plan.js';
 import {
   candidate, event, id, objects, requirement, review, surface,
   type ActionRequest, type Candidate, type Check, type Event, type Plan, type Requirement,
@@ -46,14 +46,10 @@ export interface VerificationOptions {
 
 function checkPin(req: Requirement, plan: Plan, pin: Candidate) {
   const { scope, replay } = plan;
-  const original = scope.artifact;
-  ensure(req.projectId === pin.projectId && scope.surfaceId === pin.surfaceId &&
-    original.id === pin.artifact.id && original.kind === pin.artifact.kind,
-    'scope_mismatch', 'Candidate belongs to another project, surface or artifact.');
-  ensure(pin.projectRevision >= scope.projectRevision && pin.initialRevision >= replay.initialRevision &&
-    pin.artifact.revision >= original.revision &&
-    (pin.artifact.revision !== original.revision || equal(pin.artifact, original)) &&
-    (!original.sha256 || pin.artifact.sha256), 'stale_evidence', 'Stale or inconsistent candidate pin.');
+  ensure(req.projectId === pin.projectId && scope.surfaceId === pin.surfaceId,
+    'scope_mismatch', 'Candidate belongs to another project or surface.');
+  checkRevisionLineage(scope, pin);
+  ensure(pin.initialRevision >= replay.initialRevision, 'stale_evidence', 'Stale initial surface revision.');
 }
 
 function checkLive(signal?: AbortSignal) {
@@ -126,7 +122,7 @@ function evaluate(
   if (!judgment) return { ...report, status: 'needs_review', reviewId, preferences: plan.preferences };
   const payload = parse(review, judgment.payload, 'review', 'invalid_review');
   ensure(judgment.projectId === pin.projectId && judgment.source === 'user' && judgment.type === 'intent.reviewed' &&
-    !req.evidenceIds.includes(judgment.id) && payload.reviewId === reviewId,
+    follows(plan.captured, judgment) && !req.evidenceIds.includes(judgment.id) && payload.reviewId === reviewId,
     'invalid_review', 'A distinct user review of this exact result is required.');
   return payload.decision === 'approve'
     ? { ...report, status: 'passed', human: 'approved', reviewEventId: judgment.id }

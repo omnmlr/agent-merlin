@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  answer, capture, correction, fields, objects, observation, scalar,
+  answer, capture, correction, fields, objects, observation, plainText, scalar,
   type ActionDescriptor, type CompileInput, type Event, type Step, type Surface,
 } from './schema.js';
 import { canonical, ensure, equal, parse, read } from './validation.js';
@@ -12,12 +12,12 @@ const fieldSchema = z.strictObject({
   enum: z.array(scalar).min(1).optional(),
   minimum: z.number().optional(), maximum: z.number().optional(),
   minLength: z.int().nonnegative().optional(), maxLength: z.int().nonnegative().optional(),
-  description: z.string().optional(), title: z.string().optional(),
+  description: plainText.optional(), title: plainText.optional(),
 });
 const actionSchema = z.strictObject({
   type: z.literal('object').optional(), properties: z.record(z.string(), fieldSchema).optional(),
   required: z.array(z.string()).optional(), additionalProperties: z.literal(false).optional(),
-  description: z.string().optional(), title: z.string().optional(),
+  description: plainText.optional(), title: plainText.optional(),
 });
 
 export function validateStep(step: Step): void {
@@ -60,17 +60,22 @@ export function requireTrace(kind: Surface['kind'], count: number): void {
     'A simulator or tool needs an observed action.');
 }
 
+type Stamp = Pick<Event, 'timestamp' | 'seq'>;
+
+export function follows(previous: Stamp, event: Stamp): boolean {
+  const a = Date.parse(previous.timestamp);
+  const b = Date.parse(event.timestamp);
+  return previous.seq === undefined && event.seq === undefined
+    ? b > a : previous.seq !== undefined && event.seq !== undefined && event.seq > previous.seq && b >= a;
+}
+
 function checkEvents(projectId: string, events: Event[]): void {
   ensure(new Set(events.map(e => e.id)).size === events.length, 'invalid_input', 'Duplicate evidence IDs.');
   for (const [i, event] of events.entries()) {
     ensure(event.projectId === projectId, 'scope_mismatch', 'Event belongs to another project.');
     const previous = events[i - 1];
     if (previous) {
-      const a = Date.parse(previous.timestamp);
-      const b = Date.parse(event.timestamp);
-      const ordered = previous.seq === undefined && event.seq === undefined
-        ? b > a : previous.seq !== undefined && event.seq !== undefined && event.seq > previous.seq && b >= a;
-      ensure(ordered, 'stale_evidence', 'Evidence is unordered or has inconsistent sequence numbers.');
+      ensure(follows(previous, event), 'stale_evidence', 'Evidence is unordered or has inconsistent sequence numbers.');
     }
   }
 }

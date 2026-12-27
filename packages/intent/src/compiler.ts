@@ -1,6 +1,6 @@
 import { validateCapture } from './evidence.js';
 import { interpret, type Reading } from './language.js';
-import { approvedPlan, checkConstraints, propose } from './plan.js';
+import { approvedPlan, checkConstraints, checkRevisionLineage, propose } from './plan.js';
 import type { Check, CompileInput, IntentRequirement, Plan, Target } from './schema.js';
 import { canonical, ensure, equal, hash, IntentError, read, type ErrorCode } from './validation.js';
 
@@ -25,7 +25,10 @@ function context({ data, snapshot, scope, replay }: Capture) {
     const prior = approvedPlan(req);
     if (scope.surfaceId !== prior.scope.surfaceId || replay.setupId !== prior.replay.setupId ||
         !equal(actions(replay), actions(prior.replay))) continue;
-    ensure(scope.artifact.id === prior.scope.artifact.id && scope.kind === prior.scope.kind &&
+    checkRevisionLineage(prior.scope, scope);
+    ensure(scope.surfaceRevision >= prior.scope.surfaceRevision, 'stale_evidence',
+      'The approved scenario has a newer surface revision.');
+    ensure(scope.kind === prior.scope.kind &&
       equal(replay.steps, prior.replay.steps), 'conflict', 'The approved scenario has a different action or artifact contract.');
     ensure(!dependsOn.includes(req.id), 'conflict', 'Duplicate approved requirement ID.');
     dependsOn.push(req.id);
@@ -49,7 +52,7 @@ function compile(capture: Capture): CompileResult {
   const { data, feedback, replay, scope, snapshot, choiceId } = capture;
   const { answer, ...evidence } = data;
   const { checks, dependsOn } = context(capture);
-  const readings = interpret(feedback.text, scope.objectId, snapshot);
+  const { readings, ambiguous } = interpret(feedback.text, scope.objectId, snapshot);
   const choices = new Map<string, Choice>();
   let problem: IntentError | undefined;
   const captureId = hash(evidence);
@@ -68,18 +71,20 @@ function compile(capture: Capture): CompileResult {
     choices.set(id, { ...option, id, label: describe(option) });
   }
   if (!choices.size && problem) throw problem;
-  if (readings.length > 1 && !choiceId) {
+  if (ambiguous && !choiceId) {
     return { status: 'clarification', question: 'Which outcome should be required for ' + scope.objectId + '?',
       choices: [...choices.values()] };
   }
   const selected = choiceId ? choices.get(choiceId) : [...choices.values()][0];
-  ensure(selected && (!answer || readings.length > 1), 'invalid_choice', 'Choose a current alternative for this observation.');
+  ensure(selected && (!answer || ambiguous), 'invalid_choice', 'Choose a current alternative for this observation.');
   const evidenceIds = [data.observation.id, data.correction.id];
   if (answer) evidenceIds.push(answer.id);
+  const { timestamp, seq } = answer ?? data.correction;
+  const captured = seq === undefined ? { timestamp } : { timestamp, seq };
   return {
     status: 'proposed',
     requirement: propose(data.project.id, evidenceIds, {
-      format: 'merlin.intent/v0', scope, replay, correction: feedback,
+      format: 'merlin.intent/v0', captured, scope, replay, correction: feedback,
       checks: selected.checks, preferences: selected.preferences, dependsOn,
     }),
   };

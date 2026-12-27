@@ -5,7 +5,9 @@ const record = z.record(z.string(), z.unknown());
 const reserved = new Set(['__proto__', 'prototype', 'constructor']);
 export const id = z.string().regex(/^[\p{L}\p{N}_:.@/-]{1,160}$/u).refine(s => !reserved.has(s));
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,79}$/).refine(s => !reserved.has(s));
-const text = z.string().max(2048).refine(s => s.trim().length > 0 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(s));
+export const plainText = z.string().max(2048).refine(s =>
+  !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]|<\/?[a-z][^>]*>|^\s*(?:javascript|vbscript|data):/i.test(s));
+const text = plainText.refine(s => s.trim().length > 0);
 const revision = z.int().nonnegative();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const surfaceKind = z.enum(['preview', 'simulator', 'document', 'tool', 'media', 'activity']);
@@ -23,10 +25,10 @@ const selection = z.object({
 const request = z.object({
   id, projectId: id, surfaceId: id, actionId: id, expectedRevision: revision, input: record,
 });
+const stamp = z.strictObject({ timestamp: z.iso.datetime({ offset: true }), seq: revision.optional() });
 export const event = z.object({
-  id, projectId: id, timestamp: z.iso.datetime({ offset: true }),
+  id, projectId: id, ...stamp.shape,
   source: z.enum(['user', 'merlin', 'agent', 'system']), type: text, payload: record,
-  seq: revision.optional(),
 });
 export const requirement = z.object({
   id, projectId: id, title: text, status: z.enum(['proposed', 'approved', 'superseded']),
@@ -43,7 +45,7 @@ export type Event = z.infer<typeof event>;
 export type Requirement = z.infer<typeof requirement>;
 
 // v0 extensions. Only the instrumented, flat scalar projection of a surface is evidence.
-export const scalar = z.union([z.string().max(2048), z.number().min(-Number.MAX_SAFE_INTEGER)
+export const scalar = z.union([plainText, z.number().min(-Number.MAX_SAFE_INTEGER)
   .max(Number.MAX_SAFE_INTEGER), z.boolean(), z.null()]);
 export const fields = z.record(key, scalar);
 export const objects = z.record(id, fields);
@@ -79,6 +81,7 @@ const check = target.extend({
 });
 export const plan = z.strictObject({
   format: z.literal('merlin.intent/v0'),
+  captured: stamp,
   scope: z.strictObject({
     surfaceId: id, kind: surfaceKind, objectId: id, projectRevision: revision,
     surfaceRevision: revision, artifact,

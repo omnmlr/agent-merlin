@@ -139,3 +139,42 @@ test('underdetermined, partial, nonsensical and no-op instructions fail closed',
   reject(chartInput('Keep opacity and set width to 165'), 'missing_evidence');
   reject(chartInput('  '), 'invalid_input');
 });
+
+test('small dimensions produce only feasible choices and never imply consent', () => {
+  const input = captureFor({ objectId: 'chip', objects: { chip: { width: 3 } }, text: 'Make it smaller' });
+  const question = compileIntent(input);
+  assert.equal(question.status, 'clarification');
+  assert.deepEqual(question.choices.map(c => c.checks[0].expected), [2, 1]);
+  input.correction.payload.text = 'Make it 1px smaller';
+  const single = compileIntent(input);
+  assert.equal(single.status, 'clarification');
+  assert.equal(single.choices.length, 1);
+  assert.equal(single.choices[0].checks[0].expected, 2);
+  reject(chartInput('Set width to -8px'), 'unsupported_correction');
+});
+
+test('keeps both numeric bounds even if only one currently fails', () => {
+  const req = propose(chartInput('Set width to at least 180 and set width to at most 200'));
+  assert.deepEqual(req.spec.checks.map(c => [c.op, c.expected]), [['gte', 180], ['lte', 200]]);
+});
+
+test('common spoken word orders and shared protections stay grounded', () => {
+  const req = propose(chartInput('Move this 5 pixels to the right and keep width and height unchanged'));
+  assert.deepEqual(req.spec.checks.map(c => c.expected), [27, 138, 28]);
+  assert.equal(propose(chartInput('Make it 63px wide')).spec.checks[0].expected, 63);
+});
+
+test('untrusted markup and executable URIs never enter the plan', () => {
+  reject(chartInput('Preference: use <script>alert(1)</script>'), 'invalid_input');
+  const input = chartInput();
+  input.surface.artifact.uri = input.observation.payload.artifact.uri = 'javascript:alert(1)';
+  reject(input, 'invalid_input');
+});
+
+test('a matching approved requirement can expose an otherwise coherent stale capture', () => {
+  const newer = chartInput('Set width to 170');
+  newer.surface.artifact.revision = newer.observation.payload.artifact.revision = 9;
+  const old = chartInput();
+  old.requirements = [{ ...propose(newer), status: 'approved' }];
+  reject(old, 'stale_evidence');
+});

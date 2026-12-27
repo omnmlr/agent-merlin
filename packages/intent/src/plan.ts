@@ -1,6 +1,18 @@
 import { requireTrace, validateStep } from './evidence.js';
 import { spec, type Check, type IntentRequirement, type Plan, type Requirement, type Scalar } from './schema.js';
-import { ensure, hash, parse } from './validation.js';
+import { ensure, equal, hash, parse } from './validation.js';
+
+/** Shared monotonicity rules for compiling on top of, or replaying, an approved plan. */
+export function checkRevisionLineage(
+  scope: Plan['scope'], next: Pick<Plan['scope'], 'projectRevision' | 'artifact'>,
+): void {
+  const original = scope.artifact;
+  ensure(original.id === next.artifact.id && original.kind === next.artifact.kind,
+    'scope_mismatch', 'The artifact identity or kind changed.');
+  ensure(next.projectRevision >= scope.projectRevision && next.artifact.revision >= original.revision &&
+    (next.artifact.revision !== original.revision || equal(next.artifact, original)) &&
+    (!original.sha256 || next.artifact.sha256), 'stale_evidence', 'Stale or inconsistent artifact or project revision.');
+}
 
 export function satisfies(check: Check, value: Scalar): boolean {
   if (check.op === 'eq') return value === check.expected;
@@ -16,6 +28,7 @@ function compatible(a: Check, b: Check): boolean {
 }
 
 export function checkConstraints(checks: Check[], preferences: string[]): void {
+  ensure(checks.length <= 256, 'invalid_plan', 'The combined plan exceeds 256 checks.');
   ensure(preferences.length > 0 || checks.some(c => c.role === 'change'), 'unsupported_correction',
     'Describe a desired change or an explicit preference.');
   for (const [i, check] of checks.entries()) {
@@ -28,7 +41,7 @@ export function checkConstraints(checks: Check[], preferences: string[]): void {
       ensure(compatible(check, checks[j]!), 'conflict', 'Conflicting requirements for ' + objectId + '.' + property + '.');
     }
   }
-  ensure(!checks.some(c => c.role === 'change' && satisfies(c, c.baseline)),
+  ensure(preferences.length > 0 || checks.some(c => c.role === 'change' && !satisfies(c, c.baseline)),
     'unsupported_correction', 'The proposed change already holds. Use an explicit protection instead.');
 }
 
