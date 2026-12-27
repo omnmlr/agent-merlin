@@ -102,3 +102,36 @@ verification, cryptographic request binding, private Fly ingress, distributed
 freshness, durable operation admission/receipts, browser/HTTPS and account
 eligibility remain independent unresolved gates. Do not enable or deploy any
 authentication mode on the basis of this experiment.
+
+### Loopback HTTPS follow-up (test-only, not Phase 1)
+
+The additional test in `apps/server/test/workos-auth.test.ts` uses local
+OpenSSL (also required by the existing staging-browser test). It is a deliberately
+small serialized-transport lower bound on the preceding in-process experiment.
+It uses two temporary loopback HTTPS fixture servers, separately generated and
+explicitly trusted local test certificates, the existing real AuthKit staging
+authenticator and its **signed synthetic** WorkOS PKCE/JWKS/session/membership
+fixture, ordinary JOSE signatures with ephemeral test keys, and the existing
+isolated CoreStore owner/tenant/revision check. No external endpoint is called,
+no production source, dependency, route, secret or configuration is changed.
+
+A fixed read of only project ID/title/revision prepares without returning private
+data; the trusted test BFF rechecks its synthetic session and membership,
+finalizes the exact one-use signed request, and rechecks again before any browser-
+side response. The local Core fixture verifies the pinned synthetic workload and
+bound read proof, and independently checks current owner/tenant/revision. The
+actual browser cookie stays in the BFF. Tests verify scoped success, wrong
+certificate rejection, direct/anonymous/foreign requests, stale or replayed
+binding, and revocation/outage while waiting. No real browser is used: the caller
+is a TLS-verifying Node HTTP client. The existing authenticator supplies the
+verified scoped principal, not a separately exposed verified provider session
+ID, and checks session/membership but does not separately read current provider
+user status. The test binds only a fingerprint of the exact authenticated
+synthetic cookie, **not** a verified provider session ID.
+
+This is not a production request-authentication protocol, Vercel OIDC or
+Fly ingress qualification, provider user-status coverage, a distributed atomic
+authorization claim, durable replay/receipt, browser login or restart
+qualification. Its in-memory one-use bookkeeping and ephemeral test proofs
+cannot authorize operations outside the test. All the remaining Phase 1/hosted
+gates and current refusal behavior remain intact.

@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
-import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { mkdtemp,rm,mkdir,writeFile,symlink } from 'node:fs/promises';
+import type { IncomingMessage,ServerResponse } from 'node:http';
+import { createServer as httpsServer,request as httpsRequest } from 'node:https';
+import { createHash,randomUUID } from 'node:crypto';
+import { spawn,execFileSync } from 'node:child_process';
+import { mkdtemp,rm,mkdir,readFile,writeFile,symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { generateKeyPair,exportJWK,SignJWT } from 'jose';
+import { generateKeyPair,exportJWK,SignJWT,jwtVerify,decodeJwt } from 'jose';
 import type { JWTPayload } from 'jose';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { createWorkOSStagingAuthenticator } from '../src/workos-auth.ts';
+import { fingerprint,jsonObject } from '../src/validation.ts';
 import { createCoreServer } from '../src/server.ts';
 import { CoreStore } from '../src/store.ts';
 
@@ -116,8 +119,8 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
     const response=await raw(path,{method,headers:{...(cookie?{cookie}:{}),...(body===undefined?{}:{origin:appOrigin,'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
     return {status:response.status,data:await response.json()};
   }
-  async function startLogin(org=orgA){
-    const r=await raw('/auth/login?organizationId='+org);
+  async function startLogin(org=orgA,transport=raw){
+    const r=await transport('/auth/login?organizationId='+org);
     assert.equal(r.status,303);const url=new URL(r.headers.get('location')!);assert.equal(url.origin,'https://api.workos.com');
     assert.equal(url.pathname,'/user_management/authorize');assert.equal(url.searchParams.get('provider'),'authkit');
     assert.equal(url.searchParams.get('redirect_uri'),appOrigin+'/auth/callback');assert.equal(url.searchParams.get('organization_id'),org);
@@ -127,10 +130,10 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
     assert.match(r.headers.getSetCookie()[0]!,/; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300$/);
     return {r,flow,state:url.searchParams.get('state')!};
   }
-  const callback=(flow:string,state:string)=>raw('/auth/callback?code=synthetic_code&state='+encodeURIComponent(state),{headers:{cookie:flow}});
-  async function login(identity:Identity=alpha){
-    exchangeIdentity=identity;const f=await startLogin(identity.org);
-    const r=await callback(f.flow,f.state);assert.equal(r.status,303);assert.equal(r.headers.get('location'),appOrigin+'/');
+  const callback=(flow:string,state:string,transport=raw)=>transport('/auth/callback?code=synthetic_code&state='+encodeURIComponent(state),{headers:{cookie:flow}});
+  async function login(identity:Identity=alpha,transport=raw){
+    exchangeIdentity=identity;const f=await startLogin(identity.org,transport);
+    const r=await callback(f.flow,f.state,transport);assert.equal(r.status,303);assert.equal(r.headers.get('location'),appOrigin+'/');
     const c=getCookie(r,sessionName);assert(c);
     return c;
   }
@@ -138,7 +141,7 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
   const project=async(c:string,title='Synthetic tenant project')=>{const r=await req('/api/projects',c,{title});assert.equal(r.status,201);return r.data.project.id as string;};
   const close=async()=>{await core.stop();store.close();};
   return {auth,store,core,base,alpha,beta,editor,mint,raw,req,startLogin,callback,login,principal,project,close,
-    setClock:(delta:number)=>{time+=delta;},setOutage:(v:boolean)=>{outage=v;},setBrokenList:(v:boolean)=>{brokenList=v;},
+    now:()=>new Date(time),setClock:(delta:number)=>{time+=delta;},setOutage:(v:boolean)=>{outage=v;},setBrokenList:(v:boolean)=>{brokenList=v;},
     setExchangeToken:(v:string|undefined)=>{exchangeToken=v;},setExchangeIdentity:(v:Identity)=>{exchangeIdentity=v;},
     counts:()=>({exchanges,providerChecks,jwksRequests,revokes})};
 }
@@ -440,4 +443,211 @@ test('staging static startup denies fixture auth, nonstage build, unpinned/tampe
       assert.throws(()=>createCoreServer({store,auth,stagingWebDirectory:good}),/Unexpected staging output/);
     }finally{store.close();}
   }finally{await Promise.all(roots.map(root=>rm(root,{recursive:true,force:true})));}
+});
+
+// Test-only HTTPS lower bound: NOT a production endpoint, proxy, authenticator,
+// transport credential or transferable authorization protocol. Nothing in this
+// harness is exported. The only operation is a synthetic owner's metadata read.
+test('protected Preview mock HTTPS uses verified owner session, pinned workload and one-use exact read, with rechecks',async()=>{
+  const x=await openFixture();
+  const dir=await mkdtemp(join(tmpdir(),'merlin-local-preview-'));
+  const closes:(()=>Promise<void>)[]=[];
+  const deny=()=>{throw new Error('TEST_READ_DENIED');};
+  function need(value:unknown):asserts value {if(!value)deny();}
+  const shape=(value:unknown,keys:string[])=>{
+    need(value!==null&&typeof value==='object'&&!Array.isArray(value));
+    const row=value as Record<string,unknown>;
+    need(Object.keys(row).sort().join('|')===keys.slice().sort().join('|'));
+    return row;
+  };
+  type Input={projectId:string;expectedRevision:number};
+  function input(raw:unknown):Input {
+    const v=shape(raw,['projectId','expectedRevision']);
+    need(typeof v.projectId==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v.projectId));
+    need(typeof v.expectedRevision==='number'&&Number.isSafeInteger(v.expectedRevision)&&v.expectedRevision>=0);
+    return {projectId:v.projectId,expectedRevision:v.expectedRevision};
+  }
+  async function body(req:IncomingMessage):Promise<unknown>{
+    need(req.headers['content-type']==='application/json');
+    const chunks:Buffer[]=[];let size=0;
+    for await(const part of req){const buf=Buffer.from(part as Uint8Array);size+=buf.length;need(size<=8192);chunks.push(buf);}
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  }
+  function send(res:ServerResponse,status:number,data:unknown){
+    res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});
+    res.end(JSON.stringify(data));
+  }
+  async function listen(host:string,handler:(req:IncomingMessage,res:ServerResponse)=>Promise<void>){
+    // Two independently generated self-signed test-only certificates, each
+    // explicitly trusted only by its matching local HTTPS client. No TLS bypass.
+    const key=join(dir,host+'.key'),cert=join(dir,host+'.pem');
+    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-sha256','-days','1',
+      '-subj','/CN='+host,'-addext','subjectAltName=DNS:'+host,'-keyout',key,'-out',cert],{stdio:'ignore'});
+    const pem=await readFile(cert);
+    const server=httpsServer({key:await readFile(key),cert:pem,minVersion:'TLSv1.2'},(req,res)=>{
+      void (async()=>{try{need(req.headers.host===host);await handler(req,res);}catch{if(!res.headersSent)send(res,403,{error:'TEST_READ_DENIED'});else res.destroy();}})();
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    closes.push(()=>new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve())));
+    const address=server.address();need(address&&typeof address==='object');
+    const port=address.port;
+    const raw=async(path:string,options:RequestInit={},ca:Buffer=pem):Promise<Response>=>{
+      const headers=new Headers(options.headers);headers.set('host',host);
+      need(options.body===undefined||options.body===null||typeof options.body==='string');
+      if(typeof options.body==='string')headers.set('content-length',String(Buffer.byteLength(options.body)));
+      return new Promise<Response>((resolve,reject)=>{
+        const req=httpsRequest({hostname:'127.0.0.1',port,servername:host,ca,method:options.method??'GET',path,
+          headers:Object.fromEntries(headers),agent:false,signal:AbortSignal.timeout(5000)},res=>{
+          const chunks:Buffer[]=[];res.on('data',part=>chunks.push(part));res.once('error',reject);
+          res.once('end',()=>{
+            const h=new Headers();for(let i=0;i<res.rawHeaders.length;i+=2)h.append(res.rawHeaders[i]!,res.rawHeaders[i+1]!);
+            resolve(new Response(new Uint8Array(Buffer.concat(chunks)),{status:res.statusCode!,headers:h}));
+          });
+        });req.once('error',reject);req.end(options.body??undefined);
+      });
+    };
+    return {raw,pem};
+  }
+  try{
+    const hostKey=await generateKeyPair('RS256'),readKey=await generateKeyPair('RS256');
+    const pin={owner:'mock-owner',project:'mock-merlin',deployment:'mock-pinned-revision',environment:'preview'};
+    const hostIssuer='https://test-workload.mock.invalid',opIssuer='https://test-bff.mock.invalid';
+    const op='test-only-project-metadata-read';
+    const sec=()=>Math.floor(x.now().getTime()/1000);
+    const digest=(v:unknown)=>fingerprint(jsonObject(v));
+    const inputDigest=(v:Input)=>digest({operation:op,...v});
+    const pending=new Map<string,string>(),used=new Set<string>();
+    type Facts={actor:string;tenant:string;cookieFingerprint:string};
+    type Wire={workload:string;proof:string;input:Input};
+    let finalizations=0;
+    const freshTime=(v:JWTPayload)=>{
+      need(typeof v.iat==='number'&&Number.isSafeInteger(v.iat)&&v.iat<=sec());
+      need(typeof v.exp==='number'&&Number.isSafeInteger(v.exp)&&v.exp>sec()&&v.exp>v.iat&&v.exp-v.iat<=20);
+    };
+    async function workload(overrides:JWTPayload={}){
+      return new SignJWT({...pin,...overrides}).setProtectedHeader({alg:'RS256',typ:'JWT'})
+        .setIssuer(hostIssuer).setAudience('test-local-core-workload').setSubject('test-review-host')
+        .setIssuedAt(sec()).setExpirationTime(sec()+20).sign(hostKey.privateKey);
+    }
+    async function proof(phase:'prepare'|'finalize',id:string,host:string,v:Input,facts:Facts){
+      return new SignJWT({phase,operation:op,hostHash:hashed(host),inputHash:inputDigest(v),...facts})
+        .setProtectedHeader({alg:'RS256',typ:'JWT'}).setIssuer(opIssuer).setAudience('test-local-core-read')
+        .setSubject(facts.actor).setJti(id).setIssuedAt(sec()).setExpirationTime(sec()+10).sign(readKey.privateKey);
+    }
+    const core=await listen('core-preview.mock.invalid',async(req,res)=>{
+      need(req.method==='POST'&&(req.url==='/prepare'||req.url==='/finalize')&&!req.headers.cookie&&!req.headers.authorization);
+      const w=shape(await body(req),['workload','proof','input']);
+      need(typeof w.workload==='string'&&typeof w.proof==='string');
+      const v=input(w.input),phase=req.url==='/prepare'?'prepare':'finalize';
+      const host=(await jwtVerify(w.workload,hostKey.publicKey,{issuer:hostIssuer,audience:'test-local-core-workload',subject:'test-review-host',
+        algorithms:['RS256'],typ:'JWT',currentDate:x.now(),requiredClaims:['exp','iat']})).payload;
+      freshTime(host);need(Object.entries(pin).every(([k,value])=>host[k]===value));
+      const p=(await jwtVerify(w.proof,readKey.publicKey,{issuer:opIssuer,audience:'test-local-core-read',algorithms:['RS256'],typ:'JWT',
+        currentDate:x.now(),requiredClaims:['exp','iat','sub','jti']})).payload;
+      freshTime(p);
+      need(p.phase===phase&&p.operation===op&&p.hostHash===hashed(w.workload)&&p.inputHash===inputDigest(v));
+      need(typeof p.jti==='string'&&typeof p.actor==='string'&&p.sub===p.actor&&typeof p.tenant==='string'&&
+        typeof p.cookieFingerprint==='string'&&p.cookieFingerprint.length===43);
+      const binding=digest({id:p.jti,operation:op,hostHash:p.hostHash,inputHash:p.inputHash,actor:p.actor,tenant:p.tenant,cookieFingerprint:p.cookieFingerprint});
+      // Actual independent owner ACL + tenant + revision. No extra data returned
+      // by preparation, and no await between final local checks and metadata.
+      need(x.store.projectScope(v.projectId)===p.tenant&&x.store.role(v.projectId,p.actor)==='owner');
+      const project=x.store.getProject(v.projectId);need(project.revision===v.expectedRevision);
+      if(phase==='prepare'){
+        need(!used.has(p.jti)&&used.size<64);used.add(p.jti);pending.set(p.jti,binding);
+        send(res,200,{ready:true});return;
+      }
+      need(pending.get(p.jti)===binding);pending.delete(p.jti);finalizations++;
+      send(res,200,{id:project.id,title:project.title,revision:project.revision});
+    });
+    const post=(raw:typeof core.raw,path:string,value:unknown,cookie?:string,extra:Record<string,string>={})=>
+      raw(path,{method:'POST',headers:{'content-type':'application/json',...(cookie?{cookie,origin:appOrigin}:{}),...extra},body:JSON.stringify(value)});
+    let holdPrepare:()=>void=()=>{},holdRelease:()=>void=()=>{};
+    let changeWire:((phase:string,w:Wire)=>Wire|Promise<Wire>)=(_phase,w)=>w;
+    let captured:Wire|undefined;
+    async function authority(req:IncomingMessage):Promise<Facts>{
+      const a=await x.auth.authenticate(req.headers);
+      need(a?.roleCeiling==='owner'&&typeof a.authScope==='string'&&typeof req.headers.cookie==='string');
+      // Existing production authenticator does not return a verified sid. Only
+      // a fingerprint of the exact successfully authenticated synthetic cookie
+      // is bound in this lower-bound experiment; the cookie never leaves BFF.
+      return {actor:a.id,tenant:a.authScope,cookieFingerprint:hashed(req.headers.cookie)};
+    }
+    const bff=await listen(new URL(appOrigin).hostname,async(req,res)=>{
+      const url=new URL(req.url!,appOrigin);
+      if(await x.auth.handleAuth!(req,res,url))return;
+      need(req.method==='POST'&&req.url==='/test/read');
+      x.auth.assertRequest!(req,false);
+      const v=input(await body(req)),a=await authority(req),id=randomUUID(),host=await workload();
+      const call=async(phase:'prepare'|'finalize')=>{
+        const w=await changeWire(phase,{workload:host,proof:await proof(phase,id,host,v,a),input:v});
+        if(phase==='finalize')captured=w;
+        const r=await post(core.raw,'/'+phase,w);need(r.status===200);
+        return await r.json() as unknown;
+      };
+      const ready=shape(await call('prepare'),['ready']);need(ready.ready===true);
+      holdPrepare();
+      need(digest(await authority(req))===digest(a)); // freshly verified before finalize
+      const result=shape(await call('finalize'),['id','title','revision']);
+      need(result.id===v.projectId&&result.revision===v.expectedRevision&&typeof result.title==='string');
+      holdRelease();
+      need(digest(await authority(req))===digest(a)); // no browser release after revoke
+      send(res,200,result);
+    });
+    // Real local HTTPS PKCE callback uses same existing signed synthetic
+    // provider fixture; no redirect is followed to an actual external endpoint.
+    const cookie=await x.login(x.alpha,bff.raw),a=await x.principal(cookie);
+    const before=x.store.createProject('Synthetic Preview title',a.id,a.authScope);
+    const v={projectId:before.id,expectedRevision:before.revision},seq=x.store.latestSeq(before.id);
+    const check=()=>post(bff.raw,'/test/read',v,cookie);
+    async function denied(r:Response){assert.equal(r.status,403);assert.deepEqual(await r.json(),{error:'TEST_READ_DENIED'});}
+    // TLS trust is real, including rejection of the other self-signed cert.
+    await assert.rejects(bff.raw('/test/read',{},core.pem));
+    await denied(await post(bff.raw,'/test/read',v));
+    await denied(await post(bff.raw,'/test/read',v,cookie,{origin:'https://foreign.mock.invalid'}));
+    await denied(await post(core.raw,'/prepare',{input:v}));
+    const calls=x.counts().providerChecks;
+    const good=await check();assert.equal(good.status,200);assert.deepEqual(await good.json(),before);
+    assert.equal(x.counts().providerChecks-calls,6); // session+membership at each of 3 gates
+    assert.equal(finalizations,1);assert.deepEqual(x.store.getProject(before.id),before);assert.equal(x.store.latestSeq(before.id),seq);need(captured);
+    await denied(await post(core.raw,'/finalize',captured));assert.equal(finalizations,1);
+    // Correctly signed but foreign workload pin, changed input and invalid proof.
+    changeWire=async(phase,w)=>phase==='prepare'?{...w,workload:await workload({deployment:'wrong'})}:w;
+    await denied(await check());
+    changeWire=(phase,w)=>phase==='finalize'?{...w,input:{...v,expectedRevision:v.expectedRevision+1}}:w;
+    await denied(await check());
+    changeWire=async(phase,w)=>phase==='prepare'?{...w,proof:await new SignJWT(decodeJwt(w.proof))
+      .setProtectedHeader({alg:'RS256',typ:'JWT'}).sign(wrongKey.privateKey)}:w;
+    await denied(await check());changeWire=(_phase,w)=>w;
+    // Provider owner in another org, or local collaborator, cannot read.
+    const betaCookie=await x.login(x.beta,bff.raw);
+    await denied(await post(bff.raw,'/test/read',v,betaCookie));
+    x.editor.role='merlin-owner';const editorCookie=await x.login(x.editor,bff.raw),editor=await x.principal(editorCookie);
+    x.store.setMember(before.id,a.id,editor.id,'collaborator');
+    // setMember is fixture setup; refresh the expected revision if it changed.
+    v.expectedRevision=x.store.getProject(before.id).revision;
+    await denied(await post(bff.raw,'/test/read',v,editorCookie));
+    await denied(await post(bff.raw,'/test/read',{...v,expectedRevision:v.expectedRevision+1},cookie));
+    assert.equal(finalizations,1);
+    // Role/session/outage changes after preparation block Core data release.
+    holdPrepare=()=>{x.alpha.role='merlin-reader';};await denied(await check());x.alpha.role='merlin-owner';
+    holdPrepare=()=>{x.alpha.status='revoked';};await denied(await check());x.alpha.status='active';
+    holdPrepare=()=>{x.setOutage(true);};await denied(await check());x.setOutage(false);
+    holdPrepare=()=>{x.setClock(21000);};await denied(await check());x.setClock(-21000);
+    // Controlled fixture evolution during the hold, not an effect of the read.
+    holdPrepare=()=>{x.store.setMember(before.id,a.id,editor.id,'viewer');};await denied(await check());
+    holdPrepare=()=>{};v.expectedRevision=x.store.getProject(before.id).revision;
+    const initial=x.store.getProject(before.id),initialSeq=x.store.latestSeq(before.id);
+    assert.equal(finalizations,1);
+    // A completed synthetic read is still not permission to release it to a
+    // browser whose membership has been lost before the final recheck.
+    holdRelease=()=>{x.alpha.role='merlin-reader';};await denied(await check());x.alpha.role='merlin-owner';
+    assert.equal(finalizations,2);holdRelease=()=>{};
+    const final=await check();assert.equal(final.status,200);assert.deepEqual(await final.json(),initial);
+    assert.deepEqual(x.store.getProject(before.id),initial);
+    assert.equal(x.store.latestSeq(before.id),initialSeq);assert(initialSeq>=seq);
+  }finally{
+    for(const close of closes.reverse())await close();
+    await x.close();await rm(dir,{recursive:true,force:true});
+  }
 });
