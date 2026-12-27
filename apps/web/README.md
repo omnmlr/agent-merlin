@@ -425,3 +425,8 @@ owner review, actual width/height changes with preservation, genuine lost
 response after committed approval and exact read-only reconciliation, current
 role loss, and no external/service/model calls. It is not qualification of a
 live WorkOS identity, public deployment, or arbitrary website/agent editing.
+
+### Deliberate canvas ink (prototype)
+The original local website fixture keeps a passive blue pointer trail within its own sandbox. In **Inspect** mode, use **Circle object**, then draw one closed loop with mouse or touch around the visible CTA, heading, or product card. It uses the existing inspector and clears the old selection when drawing begins. Unclosed, ambiguous, stale, off-screen, or empty selections abort; Escape or the toggle cancels. Ordinary mode keeps clicks and scrolling, reduced-motion disables the passive trail, and keyboard activation/direct inspection remains available. No action, proposal, provider request, or state edit occurs from drawing. This prototype does not inspect arbitrary or cross-origin sites, generated managed preview frames, or the private typed owner document. These need separately scoped observation support.
+
+Browser check: `CHROMIUM_PATH=/path/to/qualified/chromium node apps/web/tests/ink-browser.mjs` from repository root.

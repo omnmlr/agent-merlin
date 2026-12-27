@@ -2329,3 +2329,11 @@ button[hidden],div[hidden],aside[hidden] {
 .structured-design-document button:disabled{opacity:1;cursor:default}
 .structured-design-document button[aria-pressed=true]{outline:2px solid #2684d8;outline-offset:4px}
 .owner-design-panel{display:grid;gap:12px}.owner-design-section{display:grid;gap:11px;padding:12px 0;border-top:1px solid #353d44;font-size:12px}.owner-design-section h3{font-size:16px;line-height:1.4;margin:0;font-weight:600}.owner-design-section p{margin:0;overflow-wrap:anywhere}.owner-design-row,.owner-design-check>div{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.owner-design-dimensions{display:grid;grid-template-columns:1fr 1fr;gap:12px}.owner-design-selection,.owner-design-change{display:flex;align-items:center;gap:6px;padding:9px 11px;background:#10212b;border:1px solid #335367;border-radius:10px;color:#addef6}.owner-design-change{align-items:flex-start;flex-direction:column}.owner-design-checks{display:grid;gap:6px}.owner-design-check{padding:9px 10px;border:1px solid #37414a;border-radius:9px;font-size:11px}.owner-design-check code{display:block;margin-top:4px;white-space:normal;overflow-wrap:anywhere;color:#aeb7bf}.owner-design-panel .voice-detail dd{overflow-wrap:anywhere}
+
+/* Deliberate ink is fixture-scoped; normal preview interaction remains intact. */
+.fixture-ink-wrap{position:relative}
+.fixture-ink-tools{display:flex;align-items:center;gap:.55rem;padding:.35rem .65rem;background:#11151d;color:#ccefff;font-size:11px}
+.fixture-ink-tools button{font:inherit;background:transparent;border:1px solid #36556e;border-radius:6px;padding:.3rem .55rem;color:#ccefff;white-space:nowrap;cursor:pointer}
+.fixture-ink-tools button[aria-pressed=true]{border-color:#74dcff;box-shadow:0 0 6px #2ba9ff66}
+.fixture-ink-tools button:focus-visible{outline:2px solid #74dcff;outline-offset:2px}
+.fixture-ink-status{min-width:0;overflow-wrap:anywhere}

@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import {fileURLToPath} from 'node:url';
+import {build,preview} from 'vite';
+import {chromium} from 'playwright';
+const root=fileURLToPath(new URL('../',import.meta.url)),temp=await mkdtemp(join(tmpdir(),'merlin-ink-'));
+const s=createServer();s.listen(0,'127.0.0.1');await once(s,'listening');const port=s.address().port;await new Promise((y,n)=>s.close(e=>e?n(e):y()));
+const origin='http://127.0.0.1:'+port;
+let web,browser;
+try{
+ process.env.VITE_MERLIN_PUBLIC_FIXTURE='1';
+ await build({root,configFile:false,build:{outDir:temp,emptyOutDir:true},logLevel:'warn'});
+ web=await preview({root,configFile:false,build:{outDir:temp},preview:{host:'127.0.0.1',port,strictPort:true}});
+ browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
+ const page=await browser.newPage({viewport:{width:1440,height:900},hasTouch:true});
+ const external=[],api=[],errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',r=>{const u=new URL(r.request().url());if(['data:','blob:','about:'].includes(u.protocol))return r.continue();if(u.origin!==origin){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')){api.push(u.pathname);return r.abort();}return r.continue();});
+ await page.goto(origin+'/?fixture=1');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
+ const iframe=page.frameLocator('iframe[title="Website preview — isolated preview"]');
+ const cta=iframe.getByRole('button',{name:'Explore collection'});
+ await cta.waitFor();
+ const circle=page.getByRole('button',{name:'Circle object',exact:true});
+ const trace=iframe.locator('.ink-trace');
+ const center=async()=>{const b=await cta.boundingBox();assert(b);return b};
+ const draw=async(box,touch=false,closed=true)=>{
+  const client=touch?await page.context().newCDPSession(page):null;
+  const radiusX=box.width/2+7,radiusY=box.height/2+7,cx=box.x+box.width/2,cy=box.y+box.height/2;
+  const p=Array.from({length:25},(_,i)=>({x:cx+radiusX*Math.cos(i/24*(closed?2:1)*Math.PI),y:cy+radiusY*Math.sin(i/24*(closed?2:1)*Math.PI)}));
+  if(client){await client.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p[0]]});for(const q of p.slice(1))await client.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[q]});await client.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await client.detach();}
+  else{await page.mouse.move(p[0].x,p[0].y);await page.mouse.down();for(const q of p.slice(1))await page.mouse.move(q.x,q.y);await page.mouse.up();}
+ };
+ const b=await center();await page.mouse.move(b.x+10,b.y+10);await page.mouse.move(b.x+30,b.y+15);assert.notEqual(await trace.getAttribute('points'),'');
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center());
+ const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();assert.match(await inspector.innerText(),/hero\.cta/);
+ assert.equal(await iframe.locator('[data-object="hero.cta"]').getAttribute('data-merlin-selected'),'true');
+ assert.equal(await circle.getAttribute('aria-pressed'),'false');
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),false,false);await page.getByText('No single object selected.',{exact:true}).waitFor();assert.equal(await circle.getAttribute('aria-pressed'),'false');
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),true);await page.getByText('Object selected. Review in the inspector.',{exact:true}).waitFor();
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await iframe.locator('body').press('Escape');await page.getByText('No single object selected.',{exact:true}).waitFor();
+ await page.emulateMedia({reducedMotion:'reduce'});await cta.click();assert.match(await inspector.innerText(),/hero\.cta/);
+ assert.deepEqual(api,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+ console.log('PASS actual scoped passive trail, deliberate mouse/touch circle, open loop rejection, Escape, direct inspection fallback; no external/API requests.');
+}finally{await browser?.close();await web?.close();await rm(temp,{recursive:true,force:true});}
