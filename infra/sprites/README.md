@@ -2,6 +2,8 @@
 
 **Status: offline planning and private fixture verified.** No Sprite was provisioned, no Fly API was contacted by the kit, no Fly credit was claimed or spent by this kit, and no live model/sponsor operation was run. This is an operator runbook, not an automatic deployment or a completed hackathon entry.
 
+For the separately scoped, not-yet-authorized single trusted Sprite and one recorded-speech native-connector qualification, see [Single Sprite qualification](./SINGLE_SPRITE_QUALIFICATION.md). That checklist does not bypass or replace this two-role fixture gate.
+
 Agent Merlin's current standalone Core is explicitly local-fixture/loopback only. A private review of that fixture is deployable in principle using the procedure below. Public sign-in, the actual managed Codex worker, remote artifact transport, and real sponsor operations need separate qualification, approval, and application wiring. Do not put the current fixture on a public URL, or call it live Codex work.
 
 ## Zero-risk local plan
