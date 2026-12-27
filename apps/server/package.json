@@ -25,7 +25,8 @@
     "@merlin/integrations": "0.0.1",
     "@merlin/workspace-preview": "0.0.1",
     "@merlin/intent": "0.0.1",
-    "@merlin/evidence-runtime": "0.0.1"
+    "@merlin/evidence-runtime": "0.0.1",
+    "@merlin/intelligence": "0.0.1"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

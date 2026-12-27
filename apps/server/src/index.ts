@@ -9,6 +9,8 @@ import type { Authenticator, Role } from './types.ts';
 import { CoreStore } from './store.ts';
 import { createCoreServer } from './server.ts';
 import type { FixtureIdentity } from './auth.ts';
+import type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
+export type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
 
 export { createCoreServer } from './server.ts';
 export { CoreStore } from './store.ts';
@@ -87,6 +89,13 @@ async function start(): Promise<void> {
   }else if(managedMode!=='disabled'){
     throw new Error('Standalone CLI permits only disabled or explicit local synthetic fixture agents. Live mode needs injected external auth and operator policy.');
   }
+  let intelligenceFixture:FixtureIntelligenceConfig|undefined;
+  const intelligenceMode=process.env.MERLIN_INTELLIGENCE_MODE??'disabled';
+  if(intelligenceMode==='fixture'){
+    const projectId=process.env.MERLIN_INTELLIGENCE_PROJECT_ID,stateDirectory=process.env.MERLIN_INTELLIGENCE_STATE_DIR;
+    if(!fixture||!projectId||!stateDirectory)throw new Error('Explicit local intelligence fixture requires MERLIN_INTELLIGENCE_PROJECT_ID and MERLIN_INTELLIGENCE_STATE_DIR');
+    intelligenceFixture={mode:'fixture',projectId,ownerId:'fixture-owner',stateDirectory};
+  }else if(intelligenceMode!=='disabled')throw new Error('Intelligence mode must be disabled or fixture');
   let core:ReturnType<typeof createCoreServer>;
   try{
     const sponsor=await resolveSponsorOperator(process.env,{store,auth,stagingScopes});
@@ -97,7 +106,7 @@ async function start(): Promise<void> {
       console.log('Merlin sponsor configuration validated '+JSON.stringify(sponsor.summary));
       store.close();return;
     }
-    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host});
+    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host,intelligenceFixture});
     if(sponsor.host)console.log('Merlin sponsor operator configured '+JSON.stringify(sponsor.summary));
   }catch(error){store.close();throw error;}
   core.server.listen(port,host,()=>{const address=core.server.address();console.log('Merlin Core '+authMode+' listening on '+host+':'+(typeof address==='object'&&address?address.port:port));});

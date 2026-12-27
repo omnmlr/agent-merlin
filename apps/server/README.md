@@ -513,3 +513,91 @@ A matching committed and validated response returns `status:"complete"`, `histor
 Missing, pending, uncertain, mismatched, unverifiable or corrupt records uniformly return `{status:"unknown",kind,requestId}` without leaking another subject's record or its content. Invalid query shapes fail closed. Nonowners and other projects are denied, and external authentication cannot use this fixture lookup. Do not treat unknown as failure, definitive pre-effect rejection, or permission to submit again. A stale request rejected before admission may have no receipt; lookup still returns unknown. Only a stored known pre-effect rejection returns `outcome:"rejected"`. This **GET is read-only**: it never starts or reattaches a process, invokes an action, asks a provider, reroutes to an agent, spends credits, updates an old receipt or retries the original mutation. An existing completed exact mutation replay remains the same legacy idempotency behavior, but recovery should use GET only. Existing pending/uncertain fences remain durable, including across restart; a second POST with the same request ID cannot cause duplicate dispatch.
 
 The ordinary fixture tests intentionally destroy the actual client sockets after canonical action/managed acceptance but before HTTP response delivery, then read the matching committed records, restart without a supervisor and verify original receipt equality and subprocess trace counts. They also test wrong actor/project/domain/fingerprint/job/decision, stale project/surface/thread/turn, unknown pending and lost admission, positive queued/steered/resumed receipts, recorded pre-effect rejection, corrupted digest, current role downgrade and disabled external mode. No live provider, arbitrary commands, remote account access, or deployment is involved. No automatic controller pump is added in this lane; later trusted Astra integration must send the exact `fixtureBinding` and implement its `lookup(command)` with this authenticated, fixed-origin read-only receipt contract, not `execute` or an implicitly repeated POST.
+
+### Fixed local Intelligence fixture lifecycle (off by default)
+
+This lane connects the Intelligence package to the existing Core v8 **exact historical
+fixture receipts**, without a model, worker process, live backend, remote agent,
+arbitrary tool dispatch, or browser evidence. It is a deliberately separate
+single-counter synthetic demonstration, not the production intelligence host.
+The standalone Core process must bind to loopback in local fixture auth mode and
+have no managed-agent, sponsor, preview, intent-evidence, or custom action
+configuration. Configure only an existing test project with one exact
+`local-counter` from `POST /api/projects/:id/fixture/bootstrap`, no other surfaces,
+requirements or sessions. The registered owner and fixture shape are rechecked
+at every operation, nested Core request and effect. The original authenticated
+owner's bearer lives only inside the active request; internal HTTP is fixed to
+the actual server's own loopback listener with no redirects or arbitrary URL.
+
+Trusted operator configuration:
+
+```ts
+createCoreServer({
+  store, auth,
+  intelligenceFixture: {
+    mode: 'fixture',
+    projectId: seededCounterProjectId,
+    ownerId: 'fixture-owner',
+    stateDirectory: '/absolute/private/merlin-intelligence',
+  },
+})
+```
+
+For the standalone local fixture CLI, leave all other special integrations off
+and first use the normal fixture API to create/seed a dedicated synthetic
+counter project (with the same persisted Core DB). Stop that instance, create
+the dedicated directory with mode 0700, and restart with:
+
+```bash
+MERLIN_AUTH_MODE=local-fixture
+MERLIN_INTELLIGENCE_MODE=fixture
+MERLIN_INTELLIGENCE_PROJECT_ID=<existing-fixture-project-id>
+MERLIN_INTELLIGENCE_STATE_DIR=<existing-private-absolute-directory>
+```
+
+Use the usual explicitly configured `MERLIN_OWNER_TOKEN` and `MERLIN_DB_PATH`;
+these are never read from Intelligence's data store or supplied in an API
+body. The state directory must be separate from the Core DB, owned by the
+process user, regular and private, with no symlink path. Dedicated
+`intelligence.sqlite` and separate `intelligence-writer.sqlite` files are mode
+0600. The latter holds a SQLite exclusive writer lease until shutdown or OS
+process close. Never share these files with the browser, model, or another
+project. No multi-instance/high-availability support is claimed.
+
+All routes below are exact project/current owner only, authenticated normally.
+JSON bodies are limited to 4 KiB; the private status is not published in
+events, streams or general project views. Disabled `GET` returns
+`{enabled:false,mode:'disabled'}` to a project owner. No endpoint returns raw
+engine snapshots, prompts, credentials, or a generic tool API.
+
+| Route | Body / result |
+| --- | --- |
+| GET `/api/projects/:id/intelligence` | Private refresh+briefing, observed `counter`, durable `nextSeq`, exact `stepRequestId` or null, fixed `choice` or null. Refresh never dispatches anything. `briefing.refreshRequired` marks stale observations. |
+| POST `…/intelligence/input` | `{id,seq,direction}`; exact next positive sequence, stable per-input ID. Directions are only `{kind:'increment',amount,expectedCount}` (integer, nonzero ±10, exact observed count), `{kind:'propose-label'}` (asks which fixed label), `{kind:'choose',questionId,choice}` (exact current choice 0 or 1), `{kind:'stop'}`, `{kind:'resume'}`. No raw owner text, model, worker skill, arbitrary label or tool schema. |
+| POST `…/intelligence/step` | `{requestId:<current stepRequestId>}`; one bounded effect for that exact current ready decision only. Returns refreshed private status; stale/mismatched IDs reject and do not execute another job. |
+| POST `…/intelligence/reconcile` | `{requestId:<unresolved request>}`; exact durable historical read-only receipt lookup; never another POST/action. Unknown remains held. |
+
+An input records direction only, not a dispatch. Explicit stop cancels undispatched
+work and persists pause; resume does not resurrect cancelled work. Choosing a
+fixed alternative still requires the exact next step request. The finite host
+accepts at most 64 owner inputs; duplicate/obsolete sequence returns
+`delivery:'stale-or-replay'` with no new effect (conflicting known payloads
+reject). It preserves the package's active commitments and collision policy.
+It does not silently supersede existing verified facts or rebind stale work.
+
+The fixed catalog has only `fixture.increment` and `fixture.rename`; the host's
+scalar projection comes from actual canonical counter state, and the ordinary
+action and receipt path enforces project/surface revisions and exact durable
+binding. An action acknowledgment alone is not proof: the refreshed independent
+canonical counter observation qualifies the declared postcondition. Lost
+responses are journaled as unknown, including cases with no durable receipt;
+restart does not retry. There is no background poll, automatic pump, agent
+approval, external provider, browser capture or evidence replay in this slice.
+
+Run `npm run test -w @merlin/server` after merging the exact Intelligence fixture
+receipt adapter (8230f265). The unit of execution is actual localhost HTTP,
+including a test that deliberately destroys the real nested response after a
+canonical action event, then restarts both stores and recovers exactly one
+immutable receipt without any duplicate effect. Separate tests cover owner
+revocation before nested admission, stale choices/steps, default disabled,
+private storage and writer lock.

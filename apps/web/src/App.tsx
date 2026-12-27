@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpWorkspace, ApiError } from './api';
 import { MerlinBackground } from './Background';
 import { Presence } from './Presence';
-import { observedWork,presenceState } from './presence';
+import { observedWork,presenceState,compactPresenceLabel } from './presence';
 import type { VoicePresentation } from './presence';
 import { Modal } from './Modal';
 import { VoicePanel } from './VoicePanel';
@@ -12,7 +12,7 @@ import type { Agent } from './managed';
 import { ManagedPanel } from './ManagedPanel';
 import { storedCursor, rememberCursor } from './managed';
 import { FixtureWorkspace } from './fixture';
-import { BrandLockup,Icon } from './icons';
+import { Icon } from './icons';
 import { SurfaceCard } from './Surface';
 import type { Position } from './Surface';
 import type { PreviewMode } from './preview';
@@ -394,17 +394,15 @@ export function App(){
   return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode}>
     <header className="app-header">
       <div className="workspace-identity">
-        <a href={import.meta.env.BASE_URL} className="brand" aria-label="Agent Merlin home"><BrandLockup/></a>
-        <span className="identity-slash" aria-hidden="true"/>
         <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>{setToolsOpen(false);setProjectMenu(v=>!v);}}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={14}/></button>
           {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
         </div>
       </div>
       <div className="header-actions">{PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture"><span className="connection-dot"/><span>Local fixture</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
-        <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="orbit" size={23}/></button>
+        <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="layers" size={19}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
-            <button className="workspace-option" aria-label="Show managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="sigil" size={17}/><span>Agents</span>{approvalWaiting&&<span className="option-alert"/>}</button>
+            <button className="workspace-option" aria-label="Show managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="activity" size={17}/><span>Agents</span>{approvalWaiting&&<span className="option-alert"/>}</button>
             <button className="workspace-option" aria-label="Show activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity"/><span>Activity</span></button>
             <button className="workspace-option" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock"/><span>Requirements</span></button>
             {visible.length>0&&<><span className="tiny-label options-rule">Canvas</span><button className="workspace-option" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>{setMode('inspect');setToolsOpen(false);}}><Icon name="pointer"/><span>Inspect objects</span>{mode==='inspect'&&<Icon name="check" size={13}/>}</button>
@@ -430,8 +428,8 @@ export function App(){
         {approvalWaiting&&panel!=='agents'&&<button className="approval-callout" onClick={()=>{setPanel('agents');closeInspector();}}><span className="approval-pin"/> Review waiting approval <Icon name="arrow" size={13} style={{transform:'rotate(90deg)'}}/></button>}
         <div className="command-dock presence-dock" data-open={composerOpen?'true':'false'}>
           <button type="button" ref={presenceButton} className="presence-trigger" aria-label={composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
-          {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence"><strong>{presence.label}</strong><span>{presence.detail}{direction?' · Draft kept':presence.phase==='idle'?' · Tap to direct':''}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
-          <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence"><strong>{presence.label}</strong><span>{presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
+          {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
+          <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.detail}><strong>Merlin</strong><span className="presence-status-line">{compactPresenceLabel(presence)}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={13}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
           <div className="composer-main">
           <textarea rows={2} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
@@ -441,7 +439,7 @@ export function App(){
               setVoiceOpen(true);
             }}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
-          <div className="composer-foot">{isFixture?'Local draft · no agent connected':'Your draft stays here until you send.'}</div>
+          <div className="composer-foot">{isFixture?'Local fixture · no agent':'Draft only'}</div>
         </form>}
         </div>
       </div>

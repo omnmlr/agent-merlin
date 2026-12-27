@@ -29,7 +29,7 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
     let stroke:BrushPoint[]=[],lastPoint:BrushPoint|undefined;
     // Original lightweight, soft brush masks. Pre-render once, then sample
     // motion with a small bounded history. No texture downloads or large GPU buffers.
-    const colors=[[150,141,236],[105,191,231],[182,117,235],[126,219,201]];
+    const colors=[[36,110,249],[27,191,255],[68,149,250],[106,224,255]];
     const stamps=colors.map(rgb=>{
       const sprite=document.createElement('canvas');sprite.width=128;sprite.height=128;
       const g=sprite.getContext('2d');if(!g)return sprite;
@@ -48,21 +48,29 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
       // the brush and the hue rolls only with actual distance travelled.
       for(const point of stroke){
         const fade=brushOpacity(now-point.time);if(!fade)continue;
-        const radius=(width<600?39:53)*(1-.16*Math.min(point.speed,1.7));
+        const radius=(width<600?33:46)*(1-.12*Math.min(point.speed,1.7));
         context.save();context.globalAlpha=fade*.66;context.translate(point.x,point.y);context.rotate(point.angle);
         context.scale(1+point.speed*.28,1);const mask=stamps[Math.floor(point.hue/23)%stamps.length];
         context.drawImage(mask,-radius,-radius,radius*2,radius*2);context.restore();
       }
-      // A delicate filament within the soft paint gives the swipe a tactile
-      // edge without a broad, permanently bright stripe.
-      context.save();context.lineCap='round';context.lineJoin='round';
-      for(let i=1;i<stroke.length;i++){
-        const a=stroke[i-1],b=stroke[i],fade=brushOpacity(now-b.time);
-        if(!b.linked||b.time-a.time>210||Math.hypot(b.x-a.x,b.y-a.y)>36||!fade)continue;
-        context.beginPath();context.moveTo(a.x,a.y);context.lineTo(b.x,b.y);
-        const age=now-b.time,core=Math.pow(Math.max(0,1-age/760),1.6);
-        context.strokeStyle=`rgba(177,168,244,${fade*.12})`;context.lineWidth=3.6+Math.max(0,1.6-b.speed)*1.1;context.stroke();
-        if(core>0){context.strokeStyle=`rgba(233,229,255,${core*.42})`;context.lineWidth=.72+Math.max(0,1.5-b.speed)*.38;context.stroke();}
+      // The stream resolves into short luminous pixel fragments. A deterministic
+      // cross-stream offset is sampled from the travelled distance, not randomness.
+      context.save();context.lineCap='round';
+      for(let i=0;i<stroke.length;i++){
+        const b=stroke[i],age=now-b.time,fade=brushOpacity(age);
+        if(!fade)continue;
+        const core=Math.pow(Math.max(0,1-age/680),1.25),side=Math.sin(b.hue*.83)*(.8+age*.009);
+        const px=b.x-Math.sin(b.angle)*side,py=b.y+Math.cos(b.angle)*side;
+        context.fillStyle=`rgba(77,190,255,${fade*.63})`;
+        const size=1.8+Math.max(0,1.4-b.speed)*.8;
+        context.fillRect(Math.round(px),Math.round(py),size,size);
+        if(core>.28){
+          context.fillStyle=`rgba(160,231,255,${core*.82})`;
+          context.fillRect(Math.round(b.x),Math.round(b.y),2.2,2.2);
+          const a=stroke[i-1];if(a&&b.linked&&i%3!==0&&b.time-a.time<=210&&Math.hypot(b.x-a.x,b.y-a.y)<36){
+            context.beginPath();context.moveTo(a.x,a.y);context.lineTo(b.x,b.y);context.strokeStyle=`rgba(54,163,255,${core*.27})`;context.lineWidth=1.5;context.stroke();
+          }
+        }
       }
       context.restore();
     };
@@ -95,10 +103,16 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
         pulse:pulse?{x:pulse.x,y:pulse.y,age:now-pulse.started}:undefined};
       context.setTransform(ratio,0,0,ratio,0,0);
       context.clearRect(0,0,width,height);
-      if(!reduced&&resolved==='field')paint(now);
       for(const bin of bins)bin.length=0;
       const anchorX=(width%spacing)*0.5+shift.x;
       const anchorY=(height%spacing)*0.5+shift.y;
+      // A faint straight neutral lattice and brighter intersection dots are
+      // genuinely visible on black, including reduced-motion displays.
+      context.beginPath();context.strokeStyle='rgba(180,180,180,.11)';context.lineWidth=1;
+      for(let x=anchorX-spacing;x<width+spacing;x+=spacing){const q=Math.floor(x)+.5;context.moveTo(q,0);context.lineTo(q,height);}
+      for(let y=anchorY-spacing;y<height+spacing;y+=spacing){const q=Math.floor(y)+.5;context.moveTo(0,q);context.lineTo(width,q);}
+      context.stroke();
+      if(!reduced&&resolved==='field')paint(now);
       for(let y=anchorY-spacing;y<height+spacing;y+=spacing){
         for(let x=anchorX-spacing;x<width+spacing;x+=spacing){
           const a=dotOpacity(x,y,state);
