@@ -82,3 +82,11 @@ No provider login, live model, production site, external compute or spend.
 The fixture's visual shell exercises the component, not a redesign of the
 Nocturne app. The test screenshots are ephemeral; they are not proof that
 the main app is already wired.
+
+Production Nocturne integration is now tested separately via
+`npm run test:browser:preview-canvas -w @merlin/web`. The standalone harness
+remains a focused client/frame contract test. Both use the real local Core and
+synthetic subprocess; the production test uses an optional deterministic
+original site output and an explicitly disabled host variant of the same
+fixture helper. No actual inference, external downloads, provider or deployment
+is involved.

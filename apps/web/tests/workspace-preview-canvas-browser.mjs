@@ -48,9 +48,9 @@ try{
   const publish=p=>panel(p).getByRole('button',{name:'Publish completed preview',exact:true});
   const previewFrame=p=>p.locator('[data-surface="workspace-preview"] iframe');
   async function build(p,fixture,prompt){
-    const box=panel(p);await box.getByLabel('Managed instruction').fill(prompt);
+    const box=panel(p);const previous=(await fixture.api.getAgent(fixture.project.id,fixture.session.sessionId)).lastTurnId;await box.getByLabel('Managed instruction').fill(prompt);
     const start=box.getByRole('button',{name:'Start turn',exact:true});await until(()=>start.isEnabled(),'Start enabled');await start.click();
-    await until(async()=> (await fixture.api.getAgent(fixture.project.id,fixture.session.sessionId)).phase==='completed','real worker completion');
+    await until(async()=>{const current=await fixture.api.getAgent(fixture.project.id,fixture.session.sessionId);return current.phase==='completed'&&current.lastTurnId&&current.lastTurnId!==previous;},'new exact worker completion');
     await until(async()=> (await box.locator('.managed-status strong').innerText()).toLowerCase()==='completed','visible completed turn');
     return (await fixture.api.getAgent(fixture.project.id,fixture.session.sessionId)).lastTurnId;
   }
@@ -70,17 +70,17 @@ try{
   await panel(page).getByRole('button',{name:'Close managed agents'}).click();
   assert.equal(await page.getByRole('button',{name:'Exit surface focus'}).count(),1);
   assert(await page.getByText('Published synthetic output · r0',{exact:true}).isVisible());
-  if(process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS){const d=process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS;await mkdir(d,{recursive:true});await page.screenshot({path:join(d,'published-r0.png')});}
+  if(process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS){const d=process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS;await mkdir(d,{recursive:true});await pause(350);await page.screenshot({path:join(d,'published-r0.png')});}
   await page.getByRole('button',{name:'Exit surface focus'}).click();await page.locator('[data-surface="'+originalSurface+'"]').waitFor();
-  await showAgents(page);const t1=await build(page,f,'Build the second synthetic material study');assert.notEqual(t1,t0);
+  await showAgents(page);const t1=await build(page,f,'Change the synthetic material study to warm clay with a calmer headline');assert.notEqual(t1,t0);
   await until(()=>publish(page).isEnabled(),'r1 candidate enabled');assert.equal(publications.length,1);
-  await publish(page).click();await first.getByRole('button',{name:'Rendered '+t1}).waitFor();
+  await publish(page).click();await first.getByRole('button',{name:'Rendered '+t1}).waitFor();await first.getByRole('heading',{name:'Made for stillness.'}).waitFor();
   const uri1=await previewFrame(page).getAttribute('src');assert(uri1?.startsWith('/preview/'+f.project.id+'/1/'));assert.notEqual(uri1,uri0);
   assert.equal(publications.length,2);assert.equal(publications[1].body.expectedRevision,0);assert.equal(publications[1].body.expectedTurnId,t1);
   const old=await fetch(f.base+uri0,{headers:{Authorization:'Bearer '+f.token}});assert.equal(old.status,200);assert.equal(await old.text(),earlierActual);
   assert.notEqual(await f.actualHtml(),earlierActual);
   await page.getByRole('button',{name:'Close managed agents'}).click();await page.getByText('Published synthetic output · r1',{exact:true}).waitFor();
-  if(process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS)await page.screenshot({path:join(process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS,'published-r1.png')});
+  if(process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS){await pause(350);await page.screenshot({path:join(process.env.MERLIN_PREVIEW_CANVAS_SCREENSHOTS,'published-r1.png')});}
   // Switching away closes the iframe while the project GET is still pending,
   // and delayed exact ticket responses cannot restore a superseded workspace.
   let beginGet,releaseGet,finishGet;const gotGet=new Promise(r=>beginGet=r),getGate=new Promise(r=>releaseGet=r),getDone=new Promise(r=>finishGet=r);

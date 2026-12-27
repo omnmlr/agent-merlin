@@ -221,3 +221,56 @@ Existing standalone and Core browser suites are also available via
 Final styling remains subject to user review. This lane intentionally does
 not claim a live provider deployment, executable feedback compiler, sponsor
 integration, or final film/game workspace.
+
+## Exact completed worker previews
+
+A managed fixture's public accepted/file-change/completed event evidence is
+only a candidate. When the observed selected session has a single completed
+attached turn, empty queue and the owner-approved Core preview host explicitly
+reports publication enabled, the managed drawer offers **Publish completed
+preview**. This is a separate explicit action, never automatic after a turn.
+The client refreshes the exact current project/session/capability before the
+revision-guarded POST. Core independently verifies the durable private
+admission and completed output bytes. A receipt never substitutes for the
+current canonical snapshot. On changed/uncertain state, inspect Core rather
+than retrying blindly.
+
+The canvas recognizes only the reserved `workspace-preview` surface. It
+refreshes from actual authorized Core events or a fresh project snapshot,
+focuses a newly committed valid pin without deleting other surfaces (exit
+focus to return to them), and shows revision/fixture/static mode plus exact
+turn and manifest/HTML hashes in a disclosure. Current owner access must be
+verified on the same origin, including the exact short-lived path-scoped
+fixture cookie and raw HTML HEAD ETag. The iframe has an empty sandbox and
+no referrer, scripts or privileged object selection. No bearer is attached to
+the document/HEAD or to any URL. The generic scripted fixture renderer cannot
+open the protected `/preview/` pins. During client/project/role/connection
+changes the protected frame closes; superseded ticket responses cannot reopen
+it. The current static fixture is not an arbitrary interactive generated app
+or a live model result. A disabled preview host stays unavailable, and no
+preview or provider is fabricated.
+
+Both Vite local modes proxy `/api` and `/preview` to the explicitly selected
+same-origin local Core (`MERLIN_DEV_API_TARGET`); the production ingress must
+route those paths independently to the actual Core host. No public deployment
+is performed by these settings. See `tests/fixtures/workspace-preview-README.md`
+for the standalone contract harness. Run browser integration against the
+built production application with:
+
+```sh
+npm run build -w @merlin/web
+CHROMIUM_PATH=/path/to/chromium npm run test:browser:preview-client -w @merlin/web
+CHROMIUM_PATH=/path/to/chromium npm run test:browser:preview-canvas -w @merlin/web
+# Optional screenshots, actual rendered deterministic worker output:
+MERLIN_PREVIEW_CANVAS_SCREENSHOTS=/tmp/merlin-preview-canvas CHROMIUM_PATH=/path/to/chromium npm run test:browser:preview-canvas -w @merlin/web
+```
+
+The production-canvas test actually starts two managed synthetic subprocess
+turns through the UI, explicitly publishes each, validates two visibly
+distinct HTML revisions with historical immutability, restores the simulator
+from surface focus, changes workspace while a genuine GET is outstanding,
+releases a delayed exact ticket after switching, tests a real viewer and a
+real disabled preview host, and verifies mobile rendering and absence of
+external requests or bearer-bearing preview document requests. The authored
+fixture uses a deterministic first sage and second clay design to illustrate
+real revision replacement, not a claim of AI inference.

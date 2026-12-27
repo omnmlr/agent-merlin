@@ -158,7 +158,7 @@ export function WorkspacePreviewFrame({client,snapshot,status,visible=true}:Prev
     (matching.access.expiresAt===null||matching.access.expiresAt>Date.now());
   return <section className="workspace-preview-frame" aria-label="Protected workspace preview">
     <div className="managed-scope">
-      <div className="preview-provenance-label"><span className="tiny-label"><span className="preview-pin-dot"/> Published synthetic output · r{current.pin.revision}</span><span className="fine-print">Static · isolated</span></div>
+      <div className="preview-provenance-label"><span className="tiny-label"><span className="preview-pin-dot"/> Published synthetic output · r{current.pin.revision}</span><span className="fine-print">Static · no object editing</span></div>
       <details className="preview-provenance"><summary>Exact publication</summary><dl className="managed-identifiers"><dt>Turn</dt><dd>{current.lineage.turnId}</dd><dt>Manifest</dt><dd>{current.pin.sha256}</dd><dt>HTML</dt><dd>{current.lineage.htmlSha256}</dd></dl><p className="fine-print">No live inference or privileged object-selection bridge.</p></details>
     </div>
     {!active?<div className="empty-surface"><h3>Preview access closed</h3><p>Current Core owner authorization and connection are required.</p></div>:matching?.error?<div className="empty-surface" role="alert"><h3>Preview unavailable</h3><p>{matching.error}</p><button className="button secondary" onClick={()=>setRetry(n=>n+1)}>Reopen current preview</button></div>:!ready?<div className="empty-surface" aria-live="polite"><p>Verifying protected preview access…</p></div>:
