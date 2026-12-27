@@ -1,3 +1,4 @@
+import {workspaceAction,expandComposer,sessionCoordinates,reviewCoordinates} from './fixtures/aurora-ui.mjs';
 /** Actual browser rendering and motion verification with local synthetic data.
  * Optional frames are captured from the real UI; no agent activity is mocked. */
 import assert from 'node:assert/strict';
@@ -43,8 +44,8 @@ try{
   web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port,strictPort:true,proxy:{'/api':{target:base,ws:true,changeOrigin:false}}}});
   browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
   const errors=[];
-  const newPage=async viewport=>{
-    const p=await browser.newPage({viewport,deviceScaleFactor:1});
+  const newPage=async (viewport,touch=false)=>{
+    const p=await browser.newPage({viewport,deviceScaleFactor:1,...(touch?{hasTouch:true,isMobile:true}:{})});
     p.setDefaultTimeout(15000);
     p.on('pageerror',e=>errors.push(e.message));
     await p.route('**/*',r=>{const u=new URL(r.request().url());return u.origin===url||['data:','blob:','about:'].includes(u.protocol)?r.continue():r.abort();});
@@ -65,7 +66,7 @@ try{
   // Switch away and back so the honest idle screenshot is not a connection
   // receipt for the preceding test login.
   await project(studio.title);await project(empty.title);
-  await page.getByRole('heading',{name:'Room for an idea.'}).waitFor();
+  await page.getByRole('heading',{name:'Empty canvas'}).waitFor();
   await page.waitForFunction(()=>document.querySelector('.merlin-background')?.dataset.renderer==='canvas');
   await page.waitForFunction(()=>document.querySelector('.presence-caption strong')?.textContent==='Standing by');
   assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.workspace')).backgroundColor),'rgb(0, 0, 0)');
@@ -81,14 +82,36 @@ try{
   const box=await field.boundingBox();assert(box);
   await page.mouse.move(box.x+500,box.y+290,{steps:12});await pause(550);
   assert((await alpha())>baseAlpha*1.07,'actual Field pointer responsiveness');
+  // Pixels from actual departed pointer locations prove a retained trail,
+  // not just a circle around the instantaneous cursor. Neutral dots don't count.
+  const tinted=(p,rect)=>p.evaluate(({x,y,w,h})=>{const c=document.querySelector('.merlin-background canvas'),d=c.getContext('2d').getImageData(x,y,w,h).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i+3]>8&&Math.max(d[i],d[i+1],d[i+2])-Math.min(d[i],d[i+1],d[i+2])>8)n++;return n;},rect);
+  const brushRect={x:270,y:235,w:170,h:170};
+  await page.mouse.move(box.x+280,box.y+295);await page.mouse.move(box.x+415,box.y+310,{steps:14});
+  await page.mouse.move(box.x+700,box.y+330,{steps:20});await pause(100);
+  assert(await tinted(page,brushRect)>100,'actual departed cursor segment stays luminous');
+  await page.screenshot({path:join(out,'merlin-07-aurora-brush.png')});
+  await pause(1450);assert.equal(await tinted(page,brushRect),0,'trail decays completely to neutral grid');
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(()=>document.querySelector('.merlin-background')?.dataset.motion==='reduced');
   const still=await page.evaluate(()=>document.querySelector('.merlin-background canvas').toDataURL());
   await page.mouse.move(box.x+750,box.y+350);await pause(350);
   assert.equal(await page.evaluate(()=>document.querySelector('.merlin-background canvas').toDataURL()),still);
-  assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.orb-filament')).animationName),'none');
+  assert.equal(await page.evaluate(()=>{const el=document.querySelector('.wizard-float');return el?getComputedStyle(el).animationName:document.querySelector('.presence')?.dataset.motion==='reduced'?'none':'animated';}),'none');
   await page.emulateMedia({reducedMotion:'no-preference'});await page.mouse.move(2,12);await pause(600);
-  await page.screenshot({path:join(out,'merlin-01-nocturne-idle.png')});
+  await page.screenshot({path:join(out,'merlin-01-aurora-idle.png')});
+  assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),0);
+  await page.keyboard.press('Control+k');
+  const directionField=page.getByRole('textbox',{name:'Direction for Merlin'});await directionField.waitFor();
+  await page.waitForFunction(()=>document.activeElement===document.querySelector('textarea[aria-label="Direction for Merlin"]'));
+  await directionField.fill('Retain this unsubmitted draft.');await page.keyboard.press('Escape');
+  assert.equal(await directionField.count(),0);assert(await page.getByText(/Draft kept/).isVisible());
+  await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();assert.equal(await directionField.inputValue(),'Retain this unsubmitted draft.');
+  await pause(500);await page.screenshot({path:join(out,'merlin-06-aurora-expanded.png')});
+  await page.getByRole('button',{name:'Collapse Merlin controls'}).click();
+  assert.equal(await directionField.count(),0);await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
+  assert(!(await request('/api/projects/'+empty.id+'/events?after=0')).events.some(e=>e.type==='user.direction'));
+  console.log('PASS no permanent composer or microphone, keyboard open, Escape collapse, draft preserved, no hidden send');
   console.log('PASS true black Field, pointer-responsive dots, reduced-motion static canvas and inert orb');
 
   // Optional genuine actual screenshots timestamped during the same user
@@ -103,24 +126,27 @@ try{
     await page.mouse.move(box.x+520,box.y+240,{steps:15});await pause(400);
     await project(studio.title);
     await page.getByRole('button',{name:'Inspect message CANCEL',exact:true}).click();
-    await page.getByRole('button',{name:'Show managed agents'}).click();
+    await workspaceAction(page,'Show managed agents');
     const panel=page.getByRole('complementary',{name:'Managed agents'});
     await panel.getByRole('button',{name:'Open managed session'}).click();
-    await panel.getByTestId('managed-session').waitFor();
+    await sessionCoordinates(panel);
     await panel.getByLabel('Managed instruction').fill('approve\nReview the selected synthetic cancellation discrepancy.');
     await panel.getByRole('button',{name:'Start turn',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('.presence-caption strong')?.textContent==='Approval pending');
+    await panel.getByRole('button',{name:'Close managed agents'}).click();await page.getByRole('button',{name:'Review waiting approval'}).waitFor();
+    await page.getByRole('button',{name:'Open Merlin controls'}).click();assert(await page.getByRole('button',{name:'Review waiting approval'}).isVisible());
+    await page.keyboard.press('Escape');await page.getByRole('button',{name:'Review waiting approval'}).click();
     await panel.getByRole('button',{name:'Review approval · command'}).waitFor();
     const active=(await request(prefix+'/agents')).agents[0];assert.equal(active.phase,'running');assert.equal(active.mode,'fixture');
     await pause(450);
-    await page.screenshot({path:join(out,'merlin-03-nocturne-managed.png')});
+    await page.screenshot({path:join(out,'merlin-03-aurora-managed.png')});
     await pause(600);
     await panel.getByRole('button',{name:'Review approval · command'}).click();
     const review=panel.getByRole('region',{name:'Managed approval review'});
     await review.getByText('echo synthetic-approval',{exact:false}).waitFor();
     assert(await review.getByText('Review the selected synthetic cancellation discrepancy.',{exact:false}).count());
     await pause(450);
-    await page.screenshot({path:join(out,'merlin-04-nocturne-approval.png')});
+    await page.screenshot({path:join(out,'merlin-04-aurora-approval.png')});
     await pause(1300);
     console.log('PASS actual scoped managed synthetic worker, approval state and contextual review');
   }finally{
@@ -146,21 +172,31 @@ try{
   await pause(500);
   const previewBox=await website.locator('[data-surface="forme-preview"]').boundingBox(),inspectBox=await inspector.boundingBox();
   assert(previewBox&&inspectBox&&previewBox.x+previewBox.width<=inspectBox.x+2,'context drawer does not cover focal desktop website');
-  await website.screenshot({path:join(out,'merlin-02-nocturne-selection.png')});
+  await website.screenshot({path:join(out,'merlin-02-aurora-selection.png')});
   await website.close();
 
-  const phone=await newPage({width:390,height:844});
+  const phone=await newPage({width:390,height:844},true);
   await phone.goto(url+'?fixture=1');
   await phone.getByRole('button',{name:'Connection settings: Local fixture'}).waitFor();
+  await phone.locator('.project-button').click();await phone.getByRole('menuitem',{name:'Untitled workspace'}).click();
+  await phone.getByRole('heading',{name:'Empty canvas'}).waitFor();
+  const mobileField=await phone.locator('.merlin-background').boundingBox();assert(mobileField);
+  const cdp=await phone.context().newCDPSession(phone),y=mobileField.y+190;
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:63,y}]});
+  for(let x=70;x<=252;x+=14){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y+Math.sin(x/30)*18}]});await pause(15);}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await pause(80);
+  const mobileRect={x:43,y:130,w:210,h:120};assert(await tinted(phone,mobileRect)>30,'actual touch swipe leaves luminous path');
+  await phone.screenshot({path:join(out,'merlin-08-aurora-touch.png')});await pause(1400);assert.equal(await tinted(phone,mobileRect),0);
+  await phone.getByRole('button',{name:'Open interactive example'}).click();
   await phone.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'}).click();
   const sheet=phone.getByRole('complementary',{name:'Selected object inspector'});
   await sheet.waitFor();await pause(450);
   assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  const mobileBox=await sheet.boundingBox(),composeBox=await phone.locator('.composer').boundingBox();
+  const mobileBox=await sheet.boundingBox(),composeBox=await phone.locator('.presence-dock').boundingBox();
   assert(mobileBox&&composeBox&&mobileBox.x>=0&&mobileBox.x+mobileBox.width<=390&&mobileBox.y+mobileBox.height<=composeBox.y+3);
-  await phone.screenshot({path:join(out,'merlin-05-nocturne-mobile.png')});
+  await phone.screenshot({path:join(out,'merlin-05-aurora-mobile.png')});
   assert.deepEqual(errors,[]);
-  console.log('PASS actual focal desktop canvas, contextual mobile sheet, no overflow or browser errors');
+  console.log('PASS actual focal desktop canvas, responsive pointer+touch trails fade to black, contextual mobile sheet, no overflow or browser errors');
 }finally{
   await browser?.close();await web?.httpServer?.close();await core.stop();store.close();await rm(tmp,{recursive:true,force:true});
 }

@@ -274,3 +274,41 @@ real disabled preview host, and verifies mobile rendering and absence of
 external requests or bearer-bearing preview document requests. The authored
 fixture uses a deterministic first sage and second clay design to illustrate
 real revision replacement, not a claim of AI inference.
+
+## Aurora workspace design (review candidate)
+
+Aurora replaces the permanently open chat-like composer and left tool rail
+with a compact, state-driven presence. Tap the presence or press Ctrl/⌘+K to
+open typing and explicit voice controls. Escape or Collapse returns to the
+compact state with any unsent draft kept in tab memory. Drafts are scoped to
+the current connection and workspace; connecting a different authority
+clears them. The microphone remains off until Record is explicitly pressed in
+the existing private voice review. Directions are never automatically sent to
+an agent. Required approval review is independently discoverable when an
+observed approval is pending, including while the composer is collapsed.
+Workspace options expose tools, activity, requirements and managed sessions
+only on demand. Exact operation coordinates and canonical selection data
+remain available via accessible disclosures without changing authorization.
+
+Typeface binaries are original self-hosted OFL-1.1 webfonts, verified from
+publisher repositories; full accompanying licenses are in `public/fonts/`:
+
+- Instrument Serif regular and italic: [Instrument/instrument-serif](https://github.com/Instrument/instrument-serif/tree/65c0ef225f386a3c7e87570a4aa9cc0262c2fd81), copyright 2022 Instrument Serif Project Authors.
+- Instrument Sans variable width/weight: [Instrument/instrument-sans](https://github.com/Instrument/instrument-sans/tree/7fa22308a3d0c94ee2b3cd537a1196b65db34a3e), copyright 2022 Instrument Sans Project Authors.
+
+Fonts are served solely by the local app; no runtime font/CDN/provider access.
+The original CSS-native presence fallback is inert and reduced-motion safe.
+The visual check uses actual desktop/mobile Chromium, explicit compact
+expand/collapse/keyboard/draft retention, exact managed review with pending
+approval visible independently, and selected-surface/drawer non-overlap. This
+is a review candidate, not a public deployment or live-model result.
+
+The newest user-directed refinement is a sparse true-black dot field that
+responds to actual mouse or touch swipes with a softly spectral paint trail.
+A bounded 72-point motion history resamples real input, fades entirely within
+1.2 seconds, and never paints when reduced motion is enabled. No content input
+or workspace scrolling on actual surfaces is intercepted. The living compact
+familiar and the liquid-glass command bloom are original code-native visuals;
+the same presence stays mounted through reversible open/close, with no
+text field at rest. Touch brush, departed-cursor trail pixels, complete decay,
+reduced-motion stability, and the compact workflow are actual browser checks.

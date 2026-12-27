@@ -1,3 +1,4 @@
+import {workspaceAction,expandComposer,sessionCoordinates,reviewCoordinates} from './fixtures/aurora-ui.mjs';
 /** Production Nocturne app -> actual Core -> deterministic Codex fixture.
  * No external model/provider or credentials. Real iframe HTML, not a mock. */
 import assert from 'node:assert/strict';
@@ -44,7 +45,7 @@ try{
     await p.getByRole('button',{name:'Connection settings: Core connected'}).waitFor();
   }
   const panel=p=>p.getByRole('complementary',{name:'Managed agents'});
-  const showAgents=p=>p.getByRole('button',{name:'Show managed agents'}).click();
+  const showAgents=p=>workspaceAction(p,'Show managed agents');
   const publish=p=>panel(p).getByRole('button',{name:'Publish completed preview',exact:true});
   const previewFrame=p=>p.locator('[data-surface="workspace-preview"] iframe');
   async function build(p,fixture,prompt){
@@ -56,7 +57,7 @@ try{
   }
   const page=await newPage(origin);await connect(page,origin,f.token);await choose(page,f.project.title);
   await page.locator('[data-surface="'+originalSurface+'"]').waitFor();await showAgents(page);
-  await panel(page).getByTestId('managed-session').waitFor();assert.equal(await publish(page).count(),0);
+  await sessionCoordinates(panel(page));assert.equal(await publish(page).count(),0);
   const t0=await build(page,f,'Build the synthetic material study');
   await until(()=>publish(page).isEnabled(),'r0 candidate enabled');assert.equal(publications.length,0);assert.equal(await previewFrame(page).count(),0);
   await publish(page).click();const first=page.frameLocator('[data-surface="workspace-preview"] iframe');

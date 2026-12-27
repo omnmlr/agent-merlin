@@ -1,3 +1,4 @@
+import {workspaceAction,expandComposer,sessionCoordinates,reviewCoordinates} from './fixtures/aurora-ui.mjs';
 /** Actual browser -> same-origin Core -> synthetic subprocess. No provider
  * credentials, network model calls, public deployment or real commands. */
 import assert from 'node:assert/strict';
@@ -55,7 +56,7 @@ async function browserPage(token){
   await p.getByLabel('Local bearer token').fill(token);
   await p.getByRole('button',{name:'Connect to Core'}).click();
   await p.getByRole('button',{name:'Connection settings: Core connected'}).waitFor();
-  await p.getByRole('button',{name:'Show managed agents'}).click();
+  await workspaceAction(p,'Show managed agents');
   return p;
 }
 const panel=()=>page.getByRole('complementary',{name:'Managed agents'});
@@ -78,7 +79,7 @@ try {
   const wire=[];
   page.on('request',r=>{if(/\/agents\/[^/]+\/(submit|steer|queue)$/.test(r.url())&&r.method()==='POST')wire.push({url:r.url(),body:r.postDataJSON()});});
   await operate('Open managed session');
-  await panel().getByTestId('managed-session').waitFor();
+  await sessionCoordinates(panel());
   const sid=await panel().getByTestId('managed-session').innerText(),thread=await panel().getByTestId('managed-thread').innerText();
   agentRoute=prefix+'/agents/'+sid;
   await phase('idle');
@@ -90,7 +91,7 @@ try {
   await page.getByRole('textbox',{name:'Synthetic test message'}).fill('RESERVE CAMERA');
   await page.getByRole('button',{name:'Send',exact:true}).click();
   await page.getByRole('button',{name:'Inspect message RESERVE CAMERA',exact:true}).click();
-  await page.getByRole('button',{name:'Show managed agents'}).click();
+  await workspaceAction(page,'Show managed agents');
   await panel().getByText('r1',{exact:false}).first().waitFor();
   const instruction='Review the selected synthetic reservation';
   await operate('Start turn',instruction);
@@ -179,7 +180,7 @@ try {
   const selectCase=async()=>{
     await panel().getByRole('button',{name:'Close managed agents'}).click();
     await page.getByRole('button',{name:'Inspect message RESERVE CAMERA',exact:true}).click();
-    await page.getByRole('button',{name:'Show managed agents'}).click();
+    await workspaceAction(page,'Show managed agents');
   };
   // Core owner-only private journal, exact canonical selection and fresh-tab
   // approval. The original prompt is sent verbatim, with selection separately.
@@ -191,12 +192,12 @@ try {
   assert.deepEqual(firstApproval.preview.context.selection,admitted.selection);
   assert.equal(firstApproval.preview.context.requestId,wire.find(e=>e.body.prompt===original).body.requestId);
   assert.equal(firstApproval.preview.context.turnId,(await state()).activeTurnId);
-  const shown=await showReview();
+  const shown=await showReview();await reviewCoordinates(shown);
   assert.match(await shown.innerText(),/PRIVATE_FIXTURE_INSTRUCTION/);
   assert.match(await shown.innerText(),new RegExp(firstApproval.preview.digest));
   assert(await shown.getByText(firstApproval.preview.context.sourceEventId,{exact:true}).count());
   assert(await shown.getByText(firstApproval.preview.context.submissionId,{exact:true}).count());
-  const fresh=await browserPage(owner);let freshReview=await showReview(fresh);
+  const fresh=await browserPage(owner);let freshReview=await showReview(fresh);await reviewCoordinates(freshReview);
   assert.match(await freshReview.innerText(),/PRIVATE_FIXTURE_INSTRUCTION/);
   assert(await freshReview.getByText(firstApproval.preview.context.sourceEventId,{exact:true}).count());
   await until(()=>freshReview.getByRole('button',{name:'Accept exact operation'}).isEnabled(),'fresh owner authorized from Core');
@@ -213,8 +214,8 @@ try {
   await fresh.getByLabel('Local bearer token').fill(owner);
   await fresh.getByRole('button',{name:'Connect to Core'}).click();
   await fresh.getByRole('button',{name:'Connection settings: Core connected'}).waitFor();
-  await fresh.getByRole('button',{name:'Show managed agents'}).click();
-  freshReview=await showReview(fresh);
+  await workspaceAction(fresh,'Show managed agents');
+  freshReview=await showReview(fresh);await reviewCoordinates(freshReview);
   assert(await freshReview.getByText(firstApproval.preview.digest,{exact:true}).count());
   assert(await freshReview.getByText(firstApproval.preview.context.sourceEventId,{exact:true}).count());
   await until(()=>freshReview.getByRole('button',{name:'Accept exact operation'}).isEnabled(),'reload owner authorized from Core');
@@ -303,14 +304,14 @@ try {
   await page.setViewportSize({width:390,height:844});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const box=await panel().boundingBox();assert(box&&box.x>=0&&box.x+box.width<=390);
-  await page.getByRole('button',{name:'Show managed agents'}).click();
+  await workspaceAction(page,'Show managed agents');
   await page.reload();
   await page.getByRole('button',{name:'Connection settings: Local fixture'}).click();
   await page.getByLabel('Local bearer token').fill(owner);
   await page.getByRole('button',{name:'Connect to Core'}).click();
   await page.getByRole('button',{name:'Connection settings: Core connected'}).waitFor();
-  await page.getByRole('button',{name:'Show managed agents'}).click();
-  await panel().getByTestId('managed-session').waitFor();
+  await workspaceAction(page,'Show managed agents');
+  await sessionCoordinates(panel());
   assert.equal(await panel().getByTestId('managed-session').innerText(),sid);
   assert.equal(await panel().getByTestId('managed-thread').innerText(),thread);
   assert(await page.evaluate(({cursorKey,seq})=>Number(sessionStorage.getItem(cursorKey))>=seq,{cursorKey,seq:memo.seq}));

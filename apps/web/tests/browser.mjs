@@ -1,3 +1,4 @@
+import {workspaceAction,expandComposer,sessionCoordinates,reviewCoordinates} from './fixtures/aurora-ui.mjs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { mkdir } from 'node:fs/promises';
@@ -26,7 +27,7 @@ try{
   await page.mouse.move(handle.x+22,handle.y+18);await page.mouse.down();await page.mouse.move(handle.x+42,handle.y+31,{steps:5});await page.mouse.up();
   const moved=await surface.boundingBox();
   assert.ok(moved&&initial&&Math.abs(moved.x-initial.x)>3,'surface actually moved');
-  await page.getByRole('button',{name:'Reset surface arrangement'}).click();
+  await workspaceAction(page,'Reset surface arrangement');
   await cta.click();
   await page.getByRole('complementary',{name:'Selected object inspector'}).waitFor();
   assert.match(await page.getByRole('complementary',{name:'Selected object inspector'}).innerText(),/hero\.cta/);
@@ -40,7 +41,7 @@ try{
   await page.waitForFunction(()=>document.querySelector('[data-surface="forme-preview"] .surface-revision')?.textContent==='r1');
   assert.equal(await cta.evaluate(el=>getComputedStyle(el).borderRadius),'58px');
   await page.screenshot({path:output+'/merlin-selected.png'});
-  await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('Keep this button rounded.');
+  await expandComposer(page);await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('Keep this button rounded.');
   await page.getByRole('button',{name:'Submit direction'}).click();
   await page.getByText('Direction recorded locally. No agent is connected.').waitFor();
   await page.getByRole('button',{name:'Preserve feedback as requirement'}).click();
@@ -52,7 +53,7 @@ try{
   await page.getByRole('button',{name:'Focus Website preview'}).click();
   assert.equal(await page.locator('.surface-card').count(),1);
   await page.getByRole('button',{name:'Exit surface focus'}).click();
-  await page.getByRole('button',{name:'Interact with preview'}).click();
+  await workspaceAction(page,'Interact with preview');
   await cta.click();
   await preview.getByText('Considered essentials.').waitFor();
   await preview.getByRole('button',{name:'Add to bag'}).first().click();
@@ -62,19 +63,19 @@ try{
   await preview.getByRole('button',{name:'Empty bag'}).click();
   await page.waitForFunction(()=>document.querySelector('[data-surface="forme-preview"] .surface-revision')?.textContent==='r4');
   assert.equal(await preview.locator('#count').innerText(),'0');
-  await page.getByRole('button',{name:'Show activity'}).click();
+  await workspaceAction(page,'Show activity');
   await page.getByRole('complementary',{name:'Activity'}).waitFor();
   assert.match(await page.getByRole('complementary',{name:'Activity'}).innerText(),/Keep this button rounded/);
   await page.getByRole('button',{name:'Close panel'}).click();
   await page.locator('.project-button').click();
   await page.getByRole('menuitem',{name:'Untitled workspace'}).click();
-  await page.getByRole('heading',{name:'Room for an idea.'}).waitFor();
+  await page.getByRole('heading',{name:'Empty canvas'}).waitFor();
   await page.getByRole('button',{name:'Open interactive example'}).click();
   await preview.getByText('Considered essentials.').waitFor();
   await page.reload();
   await preview.getByText('Considered essentials.').waitFor();
   assert.equal(await page.locator('[data-surface="forme-preview"] .surface-revision').innerText(),'r4');
-  await page.getByRole('button',{name:'Voice input'}).click();
+  await expandComposer(page);await page.getByRole('button',{name:'Voice input',exact:true}).click();
   await page.getByRole('dialog',{name:'Voice input'}).waitFor();
   await page.getByText('Microphone is off').waitFor();
   await page.getByRole('button',{name:'Close dialog'}).click();
@@ -82,7 +83,7 @@ try{
   await page.getByRole('menuitem',{name:'New workspace'}).click();
   await page.getByRole('textbox',{name:'Workspace name'}).fill('Browser test workspace');
   await page.getByRole('button',{name:'Create workspace'}).click();
-  await page.getByRole('heading',{name:'Room for an idea.'}).waitFor();
+  await page.getByRole('heading',{name:'Empty canvas'}).waitFor();
   await page.getByRole('button',{name:'Open interactive example'}).click();
   await preview.getByText('Considered essentials.').waitFor();
   assert.equal(await page.locator('iframe').getAttribute('sandbox'),'allow-scripts');

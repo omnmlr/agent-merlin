@@ -58,3 +58,18 @@ export function dotOpacity(x:number,y:number,state:DotState):number {
   }
   return Math.min(0.49,Math.max(DOT_BASE_ALPHA,a));
 }
+
+/** A bounded, time-decaying record of actual input, never a simulated task. */
+export type BrushPoint={x:number;y:number;time:number;speed:number;angle:number;hue:number;linked:boolean};
+export const BRUSH_LIFE_MS=1200;
+export const BRUSH_MAX_POINTS=72;
+export function brushOpacity(age:number){if(!Number.isFinite(age)||age<0||age>=BRUSH_LIFE_MS)return 0;return Math.pow(1-age/BRUSH_LIFE_MS,1.75);}
+/** Resample motion by travelled distance; don't bridge disconnected gestures. */
+export function brushMotion(previous:BrushPoint|undefined,x:number,y:number,time:number):BrushPoint[]{
+  if(![x,y,time].every(Number.isFinite))return [];
+  if(!previous||time-previous.time>210||time<previous.time||Math.hypot(x-previous.x,y-previous.y)>260)return [{x,y,time,speed:0,angle:0,hue:0,linked:false}];
+  const dx=x-previous.x,dy=y-previous.y,distance=Math.hypot(dx,dy);
+  if(distance<5)return [];
+  const count=Math.min(28,Math.ceil(distance/8)),angle=Math.atan2(dy,dx),speed=Math.min(2.3,distance/Math.max(1,time-previous.time));
+  return Array.from({length:count},(_,index)=>{const fraction=(index+1)/count;return {x:previous.x+dx*fraction,y:previous.y+dy*fraction,time:previous.time+(time-previous.time)*fraction,speed,angle,hue:previous.hue+distance*fraction*.23,linked:true};});
+}
