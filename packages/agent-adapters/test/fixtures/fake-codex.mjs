@@ -109,6 +109,8 @@ createInterface({input:process.stdin}).on("line",line => {
   } else if (method === "turn/interrupt") {
     const turn=active();
     if (!turn || params.threadId!==state.threadId || params.turnId!==turn.id) {error(id,-32602);return;}
+    if (flags.includes("lost-interrupt")) return; // deliberately no response or terminal event
+    if (flags.includes("ack-only-interrupt")) {setTimeout(()=>result(id),10); return;}
     finish(turn,"interrupted");
     setTimeout(()=>result(id),10);
   } else if (id !== undefined) {
