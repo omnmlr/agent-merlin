@@ -4,3 +4,4 @@ export type {
   Project, Requirement, ReviewPayload, Scalar, Selection, Step, Surface, Target,
 } from './schema.js';
 export type { ErrorCode } from './validation.js';
+export { compileIntent, type Choice, type CompileResult } from './compiler.js';
