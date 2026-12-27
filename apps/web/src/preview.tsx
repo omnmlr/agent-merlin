@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Surface, Selection } from './types';
 import { asData, stringOf } from './types';
+import { acceptsInkReceipt, isFixtureInkObject, pinInk, sameInkScope, type InkPin } from './inkContext';
 
 export type PreviewMode = 'inspect' | 'interact';
 
@@ -43,10 +44,10 @@ function fixtureDocument(channel: string) {
       // an arbitrary iframe or promotes drawing into a mutation.
       const ink=document.querySelector('.ink-layer'),lines=Array.from(ink.querySelectorAll('polyline'));
       const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-      let armed=false,revision=-1,stroke=null,trail=[],fade=0;
+      let armed=false,revision=-1,inkToken='',consumedToken='',stroke=null,trail=[],fade=0;
       const path=points=>{const p=points.map(v=>v.x+','+v.y).join(' ');lines.forEach(l=>l.setAttribute('points',p));};
       const clear=()=>{clearTimeout(fade);stroke=null;trail=[];path([]);};
-      const finish=(status,object)=>{clear();armed=false;ink.classList.remove('armed');ink.setAttribute('aria-hidden','true');if(object){const key=object.getAttribute('data-object');const css=getComputedStyle(object);post('ink-select',{revision,objectId:key,properties:{label:object.getAttribute('aria-label')||object.innerText.trim().slice(0,120),color:key==='hero.heading'?css.color:css.backgroundColor,radius:parseFloat(css.borderRadius)||0,role:object.tagName.toLowerCase()}});}else post('ink-cancel',{revision,status});};
+      const finish=(status,object)=>{consumedToken=inkToken;clear();armed=false;ink.classList.remove('armed');ink.setAttribute('aria-hidden','true');if(object){const key=object.getAttribute('data-object');const css=getComputedStyle(object);post('ink-select',{revision,inkToken,objectId:key,properties:{label:object.getAttribute('aria-label')||object.innerText.trim().slice(0,120),color:key==='hero.heading'?css.color:css.backgroundColor,radius:parseFloat(css.borderRadius)||0,role:object.tagName.toLowerCase()}});}else post('ink-cancel',{revision,inkToken,status});};
       const visible=()=>Array.from(document.querySelectorAll('[data-object]')).filter(el=>known.has(el.dataset.object)).map(el=>({el,rect:el.getBoundingClientRect()})).filter(({rect:r})=>r.width>0&&r.height>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight);
       const inside=(p,points)=>{let hit=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const a=points[i],b=points[j];if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)hit=!hit;}return hit;};
       const point=e=>({x:e.clientX,y:e.clientY});
@@ -59,7 +60,7 @@ function fixtureDocument(channel: string) {
       ink.addEventListener('pointerdown',e=>{
         if(!armed||stroke||!e.isPrimary||e.button!==0)return;
         e.preventDefault();ink.focus({preventScroll:true});ink.setPointerCapture(e.pointerId);
-        stroke={id:e.pointerId,revision,points:[point(e)],targets:visible()};path(stroke.points);
+        stroke={id:e.pointerId,revision,inkToken,points:[point(e)],targets:visible()};path(stroke.points);
       });
       ink.addEventListener('pointermove',e=>{
         if(!stroke||e.pointerId!==stroke.id)return;
@@ -71,7 +72,7 @@ function fixtureDocument(channel: string) {
       ink.addEventListener('pointerup',e=>{
         if(!stroke||e.pointerId!==stroke.id)return;
         const start=stroke,points=[...stroke.points,point(e)];
-        if(start.revision!==revision||points.length<9||Math.hypot(points[0].x-points.at(-1).x,points[0].y-points.at(-1).y)>24){finish('incomplete');return;}
+        if(start.revision!==revision||start.inkToken!==inkToken||points.length<9||Math.hypot(points[0].x-points.at(-1).x,points[0].y-points.at(-1).y)>24){finish('incomplete');return;}
         const current=visible();
         if(start.targets.length!==current.length||start.targets.some((t,i)=>t.el!==current[i].el||['left','top','width','height'].some(k=>Math.abs(t.rect[k]-current[i].rect[k])>1))){finish('stale');return;}
         const hits=current.filter(({rect:r})=>inside({x:r.left+r.width/2,y:r.top+r.height/2},points));
@@ -99,10 +100,11 @@ function fixtureDocument(channel: string) {
         if(event.source!==parent||event.data?.merlin!==channel||event.data?.type!=='render')return;
         const data=event.data.payload||{};
         const nextRevision=Number.isSafeInteger(data.revision)?data.revision:-1;
-        const nextArmed=data.ink===true&&data.mode==='inspect'&&nextRevision>=0;
-        const entering=nextArmed&&!armed;
-        if(nextRevision!==revision||nextArmed!==armed)clear();
-        revision=nextRevision;armed=nextArmed;ink.classList.toggle('armed',armed);ink.setAttribute('aria-hidden',String(!armed));
+        const nextToken=typeof data.inkToken==='string'?data.inkToken:'';
+        const nextArmed=data.ink===true&&data.mode==='inspect'&&nextRevision>=0&&!!nextToken&&nextToken!==consumedToken;
+        const entering=nextArmed&&(!armed||inkToken!==nextToken);
+        if(nextRevision!==revision||nextArmed!==armed||inkToken!==nextToken)clear();
+        revision=nextRevision;inkToken=nextToken;armed=nextArmed;ink.classList.toggle('armed',armed);ink.setAttribute('aria-hidden',String(!armed));
         if(entering)ink.focus({preventScroll:true});
         mode=data.mode==='interact'?'interact':'inspect';selected=known.has(data.selected)?data.selected:'';
         document.body.classList.toggle('inspect',mode==='inspect');
@@ -148,10 +150,13 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const inkButton = useRef<HTMLButtonElement>(null);
-  const [inkPin,setInkPin]=useState<number|null>(null);
+  const [inkPin,setInkPinState]=useState<InkPin|null>(null);
+  const activeInk=useRef<InkPin|null>(null);
+  const setInkPin=(pin:InkPin|null)=>{activeInk.current=pin;setInkPinState(pin);};
+  const scope={projectId:surface.projectId,surfaceId:surface.id,revision:surface.revision};
   const [inkStatus,setInkStatus]=useState('');
-  const ink=localFixture&&mode==='inspect'&&inkPin===surface.revision;
-  useEffect(()=>{setInkPin(null);setInkStatus('');},[surface.projectId,surface.id,surface.revision,mode,localFixture]);
+  const ink=localFixture&&mode==='inspect'&&sameInkScope(inkPin,scope);
+  useLayoutEffect(()=>{setInkPin(null);setInkStatus('');},[surface.projectId,surface.id,surface.revision,mode,localFixture]);
   useEffect(()=>{
     if(!ink)return;
     // Escape also works when keyboard focus is still on the host toolbar.
@@ -162,7 +167,7 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     window.addEventListener('keydown',cancel);
     return()=>window.removeEventListener('keydown',cancel);
   },[ink]);
-  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.id]);
+  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.projectId,surface.id]);
   const document = useMemo(()=>localFixture ? fixtureDocument(channel) : undefined,[channel,localFixture]);
   const path = surface.artifact ? trustedPreviewPath(surface.artifact.uri) : undefined;
   const sync = () => {
@@ -170,7 +175,7 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     if (!frame) return;
     if (localFixture) {
       frame.postMessage({merlin:channel,type:'render',payload:{
-        mode,revision:surface.revision,ink,selected:selection?.surfaceId===surface.id?selection.objectId:'',
+        mode,revision:surface.revision,ink,inkToken:ink?inkPin?.token:'',selected:selection?.projectId===surface.projectId&&selection.surfaceId===surface.id&&selection.surfaceRevision===surface.revision?selection.objectId:'',
         screen:surface.state.screen,count:surface.state.count,styles:surface.state.styles,
       }},'*');
     } else {
@@ -186,15 +191,15 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
       if(data.merlin!==channel || typeof data.type!=='string')return;
       if(data.type==='ready'){sync();return;}
       const payload=asData(data.payload);
-      if(localFixture&&data.type==='ink-cancel'&&ink&&payload.revision===surface.revision){
+      if(localFixture&&data.type==='ink-cancel'&&ink&&acceptsInkReceipt(activeInk.current,scope,payload)){
         setInkPin(null);inkButton.current?.focus({preventScroll:true});setInkStatus(payload.status==='ambiguous'?'Circle one visible object at a time.':payload.status==='stale'?'View changed; please draw again.':'No single object selected.');return;
       }
       if(localFixture&&data.type==='ink-select'){
-        if(!ink||payload.revision!==surface.revision||!['hero.cta','hero.heading','hero.card'].includes(stringOf(payload.objectId)))return;
+        if(!ink||!acceptsInkReceipt(activeInk.current,scope,payload)||!isFixtureInkObject(payload.objectId))return;
         setInkPin(null);inkButton.current?.focus({preventScroll:true});setInkStatus('Object selected. Review in the inspector.');
         onSelect({projectId:surface.projectId,surfaceId:surface.id,objectId:stringOf(payload.objectId),surfaceRevision:surface.revision,properties:safeProperties(payload.properties)});return;
       }
-      if(data.type==='select'&&mode==='inspect'){
+      if(data.type==='select'&&mode==='inspect'&&!activeInk.current){
         const objectId=stringOf(payload.objectId);
         if(!/^[A-Za-z0-9._:-]{1,128}$/.test(objectId))return;
         onSelect({projectId:surface.projectId,surfaceId:surface.id,objectId,surfaceRevision:surface.revision,properties:safeProperties(payload.properties)});
@@ -211,9 +216,9 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     };
     window.addEventListener('message',listen); sync();
     return()=>window.removeEventListener('message',listen);
-  },[surface,mode,selection,channel,localFixture,onSelect,onAction,ink]);
+  },[surface,mode,selection,channel,localFixture,onSelect,onAction,ink,inkPin?.token]);
   if(!document&&!path) return <div className="empty-surface"><span className="tiny-label">Preview unavailable</span><h3>Waiting for a trusted artifact.</h3><p>This surface needs an isolated, same-origin preview endpoint. No external URL is automatically opened.</p></div>;
   const frame=<iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
   if(!localFixture)return frame;
-  return <div className="fixture-ink-wrap" data-ink-active={ink}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" aria-pressed={ink} onClick={()=>{if(!ink)onClearSelection?.();setInkPin(ink?null:surface.revision);setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button><span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{frame}</div>;
+  return <div className="fixture-ink-wrap" data-ink-active={ink}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" aria-pressed={ink} onClick={()=>{if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button><span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{frame}</div>;
 }
