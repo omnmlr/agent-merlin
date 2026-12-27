@@ -1,6 +1,7 @@
 import type { ActionRequest, ArtifactRef, Event, JsonRecord, Requirement, Selection } from '@merlin/protocol';
 import type { ReplayDriver } from '@merlin/intent';
 import type { Agent, Catalog, Fact, Proposal, Suggestion, Workspace } from './boundary.ts';
+import type { DispatchFence, Schedule, SchedulingPolicy } from './scheduler.ts';
 
 export type Anchor = { surfaceId: string; revision: number; objectId?: string };
 export type Phase = 'queued' | 'running' | 'stopping' | 'waiting' | 'verified' | 'review'
@@ -14,6 +15,7 @@ export interface Job {
   sourceArtifact?: ArtifactRef;
   toolBinding?: string;
   blockedBy?: string[];
+  assignment?: { workerId: string; resource: string };
   controlIssue?: 'reconcile_session' | 'unmatched_turn';
   after: string[];
   replaces?: string;
@@ -68,6 +70,7 @@ type Managed =
 
 export type Command = {
   requestId: string; projectId: string; projectRevision: number; jobId: string; basis: string;
+  fence?: DispatchFence;
 } & (Managed | { kind: 'action'; request: ActionRequest });
 
 export type Receipt =
@@ -86,6 +89,7 @@ export type Next =
 
 export interface State {
   version: 1;
+  schedule?: Schedule;
   projectId: string;
   actorId: string;
   workspace: Workspace | null;
@@ -146,6 +150,8 @@ export interface Options {
   catalog: Catalog;
   host: Host;
   database: string;
+  /** Opt in to an exclusive durable managed-work grant on a private local journal. */
+  scheduling?: SchedulingPolicy;
   authorize?: (request: { actorId: string; command: Command; revision: number }, signal: AbortSignal) => Maybe<boolean>;
   model?: Model;
   now?: () => number;

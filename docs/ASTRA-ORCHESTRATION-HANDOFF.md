@@ -14,3 +14,9 @@ Fetch this branch and inspect `git log --oneline 9a7bc53..HEAD`. Use a clean che
 Next work at this checkpoint includes scheduler fencing and limits, scoped admission and recovery, a disabled-by-default operator host, artifact and evidence joins, process/browser scenario and qualification. Preserve the Core database, private Intelligence journal and adapter session store together. Never replay an ambiguous mutation or clear a managed worker lock on a timer.
 
 **NOT RUN** — actual provider, connector, microphone, sponsor, hosted auth, Sprite, deployment and paid inference. No credentials required for the local synthetic tests.
+
+### Scheduler grant checkpoint
+
+Architecture and baseline commit `6d1998d753d3b220869c05b3e1d9c0b63c7c3351`. Root typecheck passed on the baseline. The initial command sandbox blocked the Chromium run. Repeating `CHROMIUM_PATH=/usr/lib/chromium/chromium npm run test:browser:intent` on the Cloud host passed 1/1 using Chromium 156.0.8078.79 with its sandbox enabled.
+
+The opt-in Intelligence scheduling policy now uses a private local SQLite lease, generation-fenced commands, atomic reservations, nonrenewing deadlines, bounded task/turn/input/usage/readback budgets, shared resource exclusion and bounded parallel turns. Existing users without this option keep their original journal contract. `npm run build --workspace @merlin/intelligence` and `npm test --workspace @merlin/intelligence` passed, 74 tests including 8 new scheduler cases, no skips. Host-side fence validation, active event driving and evidence integration are still outstanding at this checkpoint.

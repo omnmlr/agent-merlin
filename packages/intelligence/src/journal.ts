@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parseId } from '@merlin/protocol';
 import { check } from './boundary.ts';
 import type { State } from './types.ts';
+import { acquireWriter, takeGeneration, type schedulingPolicy } from './scheduler.ts';
 
 export interface Trace {
   revision: number;
@@ -32,11 +33,15 @@ export class Journal {
   #revision = 0;
   #state: State;
   #clock: () => number;
+  #lease?: DatabaseSync;
 
-  constructor(path: string, projectId: string, actorId: string, clock: () => number) {
+  constructor(path: string, projectId: string, actorId: string, clock: () => number,
+    config?: ReturnType<typeof schedulingPolicy>) {
     this.#clock = clock;
     this.#state = empty(parseId(projectId), parseId(actorId));
-    this.#db = new DatabaseSync(path);
+    if (config) this.#lease = acquireWriter(path);
+    try { this.#db = new DatabaseSync(path); }
+    catch (error) { this.#lease?.close(); throw error; }
     try {
       this.#db.exec(`
         PRAGMA busy_timeout=2000;
@@ -60,6 +65,8 @@ export class Journal {
       if (!Array.isArray(unresolved)) this.#state.uncertain = unresolved ? [unresolved] : [];
       check(this.#state.version === 1 && this.#state.projectId === projectId && this.#state.actorId === actorId,
         'incompatible_journal');
+      check(config ? this.#state.schedule || !this.#revision : !this.#state.schedule, 'incompatible_scheduler');
+      if (config) this.write('scheduler.acquired', s => takeGeneration(s, config));
       if (this.#state.pending || this.#state.planning || this.#state.speech?.closed === false) {
         this.write('recovered', s => {
           if (s.pending) {
@@ -84,13 +91,16 @@ export class Journal {
       }
     } catch (error) {
       this.#db.close();
+      this.#lease?.close();
       throw error;
     }
   }
 
   get current(): Readonly<State> { return this.#state; }
   get revision(): number { return this.#revision; }
-  close() { this.#db.close(); }
+  close() {
+    try { this.#db.close(); } finally { this.#lease?.close(); }
+  }
 
   seen(channel: string, key: string, fingerprint: string): boolean {
     const row = this.#db.prepare('SELECT fingerprint FROM seen WHERE channel=? AND key=?').get(channel, key);
@@ -108,13 +118,19 @@ export class Journal {
     seen: [string, string, string][] = []) {
     const next = structuredClone(this.#state);
     next.changedAt = this.#clock();
+    if (next.schedule) {
+      check(this.#lease && Number.isSafeInteger(next.changedAt) && next.changedAt >= this.#state.changedAt,
+        'scheduler_clock_regressed');
+    }
     mutate(next);
+    if (next.schedule) check(next.jobs.length <= next.schedule.policy.maxTasks, 'task_budget');
     const revision = this.#revision + 1;
     const encoded = JSON.stringify(next);
     this.#db.exec('BEGIN IMMEDIATE');
     try {
-      const result = this.#db.prepare('UPDATE intelligence SET revision=?,body=? WHERE singleton=1 AND revision=?')
-        .run(revision, encoded, this.#revision);
+      const result = this.#db.prepare(`UPDATE intelligence SET revision=?,body=? WHERE singleton=1
+        AND revision=? AND coalesce(json_extract(body,'$.schedule.generation'),0)=?`)
+        .run(revision, encoded, this.#revision, this.#state.schedule?.generation ?? 0);
       check(result.changes === 1, 'stale_writer');
       for (const item of seen) this.#db.prepare('INSERT INTO seen VALUES(?,?,?)').run(...item);
       this.#db.prepare('INSERT INTO transitions VALUES(?,?,?,?)').run(revision, next.changedAt, event, correlation);

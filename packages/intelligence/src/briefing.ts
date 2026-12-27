@@ -20,6 +20,14 @@ export function briefing(s: State, fresh: boolean, next: Next) {
   return structuredClone({
     projectId: s.projectId, projectRevision: w?.project.revision, cursor: w?.cursor, frontier: s.frontier,
     observedAt: s.observedAt, refreshRequired: !observed, paused: s.paused,
+    ...(s.schedule ? { budget: {
+      expiresAt: s.schedule.expiresAt, remainingTasks: s.schedule.policy.maxTasks - s.jobs.length,
+      remainingTurns: s.schedule.policy.maxTurns - s.schedule.turns,
+      remainingInstructions: s.schedule.policy.maxInstructions - s.schedule.instructions,
+      remainingInputBytes: s.schedule.policy.maxInputBytes - s.schedule.inputBytes,
+      reservedProviderUnits: s.schedule.reservedUnits, maxProviderUnits: s.schedule.policy.maxProviderUnits,
+      maxConcurrent: s.schedule.policy.maxConcurrent,
+    } } : {}),
     goalId: s.goalId, focus: s.focus, selection: s.selection && {
       surfaceId: s.selection.surfaceId, objectId: s.selection.objectId, revision: s.selection.surfaceRevision,
     },

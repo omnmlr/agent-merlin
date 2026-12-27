@@ -6,6 +6,7 @@ import {
 } from './boundary.ts';
 import { bounded, Inbox } from './inbox.ts';
 import { Journal, flag } from './journal.ts';
+import { reserve, schedulingPolicy } from './scheduler.ts';
 import { approvalBasis, compileObserved, replay, type Capture, type Compilation } from './proof.ts';
 import { applyReceipt, validateReceipt } from './receipts.ts';
 import type { Command, Host, Next, Options, Receipt, State } from './types.ts';
@@ -33,7 +34,8 @@ export class Intelligence {
     this.#authorize = options.authorize;
     this.#timeout = options.timeoutMs ?? 10000;
     check(Number.isSafeInteger(this.#timeout) && this.#timeout > 0 && this.#timeout <= 120000, 'invalid_timeout');
-    this.#db = new Journal(options.database, options.projectId, options.actorId, options.now ?? Date.now);
+    const config = options.scheduling && schedulingPolicy(options.scheduling, this.#registry);
+    this.#db = new Journal(options.database, options.projectId, options.actorId, options.now ?? Date.now, config);
     this.#inbox = new Inbox(this.#db, this.#registry, this.#timeout, options.model);
   }
 
@@ -73,6 +75,9 @@ export class Intelligence {
       const raw = await bounded(this.#timeout, new AbortController(), signal => this.#host.read(signal));
       if (generation !== this.#generation) return { kind: 'blocked', reason: 'refresh_superseded' };
       const w = parseWorkspace(raw, this.#state.projectId);
+      const grant = this.#state.schedule;
+      if (grant) check(w.agents.every(a => a.mode === grant.policy.mode &&
+        this.#registry.workers.some(worker => worker.workerId === a.workerId)), 'foreign_directory');
       this.#db.write('observed', s => reconcile(s, w));
       this.#fresh = true;
     } catch {
@@ -160,6 +165,12 @@ export class Intelligence {
     check(requestId !== undefined || unresolved.length <= 1, 'specify_request');
     const c = requestId === undefined ? unresolved[0] : unresolved.find(item => item.requestId === requestId);
     check(!this.#busy && c && this.#host.lookup, 'no_authoritative_lookup');
+    if (this.#state.schedule) this.#db.write('lookup.reserved', s => {
+      const g = s.schedule!;
+      const attempts = g.readbacks[c.requestId] ?? 0;
+      check(attempts < g.policy.maxReadbacks, 'readback_budget');
+      g.readbacks[c.requestId] = attempts + 1;
+    }, c.requestId);
     this.#busy = true;
     try {
       const result = await this.#receipt(c, true);
@@ -198,6 +209,7 @@ export class Intelligence {
         return { kind: 'blocked', reason: 'already_dispatched', jobId: c.jobId };
       }
       this.#db.write('reserved.' + c.kind, s => {
+        reserve(s, c, this.#registry, job(s, c.jobId));
         s.pending = c;
         if (c.kind === 'submit') for (const e of job(s, c.jobId)!.edits) e.delivered = true;
       }, c.requestId, [['dispatch', c.requestId, digest(c)]]);

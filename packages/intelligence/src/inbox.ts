@@ -101,6 +101,7 @@ export class Inbox {
     check(projectId === db.current.projectId && actorId === db.current.actorId, 'unauthorized_input');
     const hash = digest(input);
     if (db.seen('owner', id, hash) || db.seen('owner_seq', String(seq), hash)) return;
+    if (db.current.schedule) check(seq === db.current.lastUserSeq + 1, 'owner_sequence_gap');
     if (seq <= db.current.lastUserSeq) return;
     const old = db.current.speech;
     if (body.kind === 'voice' && old && (body.utterance < old.utterance ||
