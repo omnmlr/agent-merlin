@@ -124,9 +124,11 @@ jobs:
             await sandbox.goto('chrome://sandbox/');
             const report=await sandbox.locator('body').innerText();
             console.log('Actual Chrome sandbox diagnostics:\n'+report);
-            assert.match(report,/Namespace Sandbox\s+Yes/i);
-            assert.match(report,/PID namespaces\s+Yes/i);
-            assert.match(report,/Seccomp-BPF sandbox\s+Yes/i);
+            assert.match(report,/^Layer 1 Sandbox\s+(?:SUID|Namespace)$/im);
+            assert.match(report,/^PID namespaces\s+Yes$/im);
+            assert.match(report,/^Network namespaces\s+Yes$/im);
+            assert.match(report,/^Seccomp-BPF sandbox\s+Yes$/im);
+            assert.match(report,/^Seccomp-BPF sandbox supports TSYNC\s+Yes$/im);
             assert.match(report,/adequately sandboxed/i);
             console.log('Official executable launched with required namespace and seccomp sandbox, no weakening flags.');
           } finally {await browser.close();}
