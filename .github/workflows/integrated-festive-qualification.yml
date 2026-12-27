@@ -1,7 +1,7 @@
-name: Integrated candidate sandbox qualification
+name: Release candidate sandbox qualification
 on:
   push:
-    branches: [mira/integrated-festive-qualification]
+    branches: [mira/release-candidate-qualification]
 permissions:
   contents: read
 jobs:
@@ -35,6 +35,9 @@ jobs:
       - name: Offline Sprite tests
         if: matrix.lane == 'root-tests'
         run: npm run test:sprites
+      - name: Offline private voice-state compatibility
+        if: matrix.lane == 'root-tests'
+        run: npm run test:voice:intelligence
       - name: Strict typecheck
         if: matrix.lane == 'strict-builds'
         run: npm run typecheck
@@ -48,7 +51,7 @@ jobs:
         if: matrix.lane == 'strict-builds'
         run: npm run build:site
       - name: Independently qualify installed browser sandbox
-        if: matrix.lane != 'strict-builds' && matrix.lane != 'root-tests'
+        if: matrix.lane != 'strict-builds' && matrix.lane != 'root-tests' && matrix.lane != 'owner-guard'
         run: |
           set -euo pipefail
           test -x "$CHROMIUM_PATH"
@@ -98,10 +101,11 @@ jobs:
       - name: Owner-reviewed intent evidence
         if: matrix.lane == 'evidence'
         run: npm run test:browser:intent-evidence
+      - name: Official protected Chrome and actual sandbox diagnostics
+        if: matrix.lane == 'owner-guard'
+        run: bash .github/scripts/qualify-owner-chrome.sh
       - name: Existing owner structured design guard (unchanged)
         if: matrix.lane == 'owner-guard'
-        env:
-          MERLIN_OWNER_DESIGN_TEST_CHROMIUM: /opt/google/chrome/chrome
         run: |
           set -euo pipefail
           test -x "$MERLIN_OWNER_DESIGN_TEST_CHROMIUM"

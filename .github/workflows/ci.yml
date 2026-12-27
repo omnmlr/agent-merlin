@@ -322,10 +322,13 @@ jobs:
           command -v openssl
           npm run test:browser:staging
 
+      - name: Qualify official protected Chrome for the owner browser guard
+        timeout-minutes: 5
+        run: bash .github/scripts/qualify-owner-chrome.sh
+
       - name: Owner structured design and independent sandboxed browser receipt
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          export MERLIN_OWNER_DESIGN_TEST_CHROMIUM="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$MERLIN_OWNER_DESIGN_TEST_CHROMIUM"
           node --experimental-strip-types --test --test-name-pattern='Owner structured design' apps/server/test/workos-auth.test.ts
