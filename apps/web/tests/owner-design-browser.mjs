@@ -32,7 +32,7 @@ try{
   // One private test ingress preserving the actual browser Host, Origin,
   // Cookie, Location and Set-Cookie; no rewriting or broad service routing.
   proxy=httpsServer({key:await readFile(keyPath),cert:await readFile(crt)},(req,res)=>{
-    const upstream=request({host:'127.0.0.1',port:corePort,path:req.url,method:req.method,headers:req.headers},response=>{if(loseApproval&&req.method==='POST'&&/\/design\/proposals\/[a-f0-9]{64}\/approve$/.test(req.url)){loseApproval=false;lostStatus=response.statusCode;response.resume();response.once('end',()=>res.destroy());return;}if(req.url==='/auth/login'&&response.statusCode===303)loginLocation=response.headers.location;res.writeHead(response.statusCode,response.rawHeaders);response.pipe(res);});
+    const upstream=request({host:'127.0.0.1',port:corePort,path:req.url,method:req.method,headers:req.headers},response=>{if(loseApproval&&req.method==='POST'&&/\/design\/proposals\/[a-f0-9]{64}\/approve$/.test(req.url)){loseApproval=false;lostStatus=response.statusCode;res.writeHead(response.statusCode,response.rawHeaders);res.flushHeaders();response.resume();response.once('end',()=>{res.write(' ');res.destroy();});return;}if(req.url==='/auth/login'&&response.statusCode===303)loginLocation=response.headers.location;res.writeHead(response.statusCode,response.rawHeaders);response.pipe(res);});
     upstream.on('error',()=>res.destroy());req.pipe(upstream);
   });
   proxy.on('connection',socket=>{sockets.add(socket);socket.once('close',()=>sockets.delete(socket));});

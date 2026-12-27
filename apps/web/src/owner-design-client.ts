@@ -21,7 +21,7 @@ export type ProposalAttempt={requestId:string;state:DesignState;instruction:stri
 export type ApprovalAttempt={requestId:string;review:ProposalResponse&{plan:{status:'proposed';proposal:DesignProposal}}};
 export type DesignReceipt={schema:'merlin.owner-design-receipt/v1';status:'applied';scope:DesignScope;requestId:string;proposalDigest:string;reviewDigest:string;approvalId:string;change:DesignChange;before:DesignPin;after:DesignPin;committedAt:string};
 export type VerificationOutcome={status:'verified'|'failed';receipt:DesignReceipt;checks:DesignResultCheck[]}|{status:'blocked'|'uncertain';reason:string};
-export class OwnerDesignError extends Error { constructor(readonly status:number,readonly code:string,message='Exact owner design operation unavailable.'){super(message);} }
+export class OwnerDesignError extends Error { readonly status:number;readonly code:string;constructor(status:number,code:string,message='Exact owner design operation unavailable.'){super(message);this.status=status;this.code=code;} }
 const invalid=():never=>{throw new OwnerDesignError(502,'invalid_design_response','Core returned inconsistent structured design evidence.');};
 const obj=(x:unknown):Record<string,unknown>=>x!==null&&typeof x==='object'&&!Array.isArray(x)?x as Record<string,unknown>:invalid();
 const exact=(x:Record<string,unknown>,keys:string[])=>Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
@@ -107,7 +107,8 @@ export function parseDesignOutcome(raw:unknown,expected:DesignScope,a:ApprovalAt
  return {status:x.status,receipt,checks:observed};
 }
 export class OwnerDesignClient {
- constructor(readonly scope:DesignScope,readonly request:typeof fetch=(a,b)=>globalThis.fetch(a,b)){id(scope.projectId);id(scope.tenantId);id(scope.actorId);}
+ readonly scope:DesignScope;readonly request:typeof fetch;
+ constructor(scope:DesignScope,request:typeof fetch=(a,b)=>globalThis.fetch(a,b)){id(scope.projectId);id(scope.tenantId);id(scope.actorId);this.scope=scope;this.request=request;}
  private async call(path='',body?:Record<string,unknown>,signal?:AbortSignal){
   signal?.throwIfAborted();const response=await this.request('/api/projects/'+encodeURIComponent(this.scope.projectId)+'/design'+path,{credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{accept:'application/json',...(body?{'content-type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
   const data=response.headers.get('content-type')?.includes('json')?await response.json():undefined;signal?.throwIfAborted();
