@@ -15,13 +15,15 @@
     "test": "npm run test --workspaces --if-present",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present && tsc -p tsconfig.integration.json",
-    "test:integration": "node --experimental-strip-types --test tests/integration.test.ts",
+    "test:integration": "node --experimental-strip-types --test tests/integration.test.ts && npm run test:intent:compat",
     "test:all": "npm test && npm run test:integration",
     "replay": "node --experimental-strip-types scripts/replay-demo.ts",
     "demo:core": "npm run start -w @merlin/server",
     "demo:web": "npm run dev -w @merlin/web -- --port 4711",
     "demo:seed": "node scripts/seed-demo.mjs",
-    "test:browser:core": "npm run test:browser:core --workspace @merlin/web"
+    "test:browser:core": "npm run test:browser:core --workspace @merlin/web",
+    "test:intent:compat": "npm run build --workspace @merlin/intent && node --experimental-strip-types --test tests/intent-compatibility.test.mjs",
+    "test:browser:intent": "npm run test:browser --workspace @merlin/intent"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",
