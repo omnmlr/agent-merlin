@@ -59,6 +59,7 @@ export class FixtureIntelligenceHost {
   readonly projectId:string;
   readonly ownerId:string;
   #store:CoreStore;
+  #address:Address;
   #engine:Intelligence;
   #lease:DatabaseSync;
   #context:Context|null=null;
@@ -71,6 +72,7 @@ export class FixtureIntelligenceHost {
     this.projectId=id(config.projectId,'intelligence project');
     this.ownerId=id(config.ownerId,'intelligence owner');
     this.#store=store;
+    this.#address=address;
     this.#scope();
     const directory=privateDirectory(config.stateDirectory);
     const database=privateFile(directory,'intelligence.sqlite'),lease=privateFile(directory,'intelligence-writer.sqlite');
@@ -83,8 +85,7 @@ export class FixtureIntelligenceHost {
       const transport:CoreTransport=async(path,options)=>{
         const current=await this.#current();
         options.signal.throwIfAborted();
-        const context=this.#context!,endpoint=address();
-        if(!endpoint||typeof endpoint==='string'||!['127.0.0.1','::1'].includes(endpoint.address))throw Error('Intelligence fixture requires a loopback listener');
+        const context=this.#context!,endpoint=this.#loopback();
         if(options.method==='GET'){
           if(path!=='/api/whoami'&&path!==base&&path!==base+'/agents'&&!path.startsWith(base+'/operations/'))throw Error('Intelligence fixture read not registered');
           if(path.startsWith(base+'/operations/')&&!/^\/operations\/[a-f0-9]{64}\?kind=action&fingerprint=[a-f0-9]{64}&jobId=[A-Za-z0-9][A-Za-z0-9._%:-]{0,383}&decisionFingerprint=[a-f0-9]{64}$/.test(path.slice(base.length)))throw Error('Invalid fixed fixture receipt lookup');
@@ -127,8 +128,15 @@ export class FixtureIntelligenceHost {
     scalarProjection(this.projectId,surface);
     return surface;
   }
+  #loopback():AddressInfo {
+    const endpoint=this.#address();
+    if(!endpoint||typeof endpoint==='string'||!['127.0.0.1','::1'].includes(endpoint.address)||!Number.isInteger(endpoint.port)||endpoint.port<1||endpoint.port>65535)
+      fail(403,'fixture_loopback_required','Intelligence fixture requires an active exact loopback listener');
+    return endpoint;
+  }
   async #current():Promise<Principal> {
     if(this.#closing||!this.#context)throw Error('No active owner fixture request');
+    this.#loopback();
     const who=await this.#context.reauthorize();
     if(who.id!==this.ownerId||who.authScope!==undefined||(who.roleCeiling!==undefined&&who.roleCeiling!=='owner'))fail(403,'forbidden','Exact fixture owner required');
     this.#scope();return who;

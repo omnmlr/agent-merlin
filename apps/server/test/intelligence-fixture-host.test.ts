@@ -10,6 +10,8 @@ import { CoreStore } from '../src/store.ts';
 import { createCoreServer } from '../src/server.ts';
 import { createFixtureAuthenticator } from '../src/auth.ts';
 import { makeCounterFixture } from '../src/fixtures.ts';
+import { FixtureIntelligenceHost } from '../src/intelligence-fixture-host.ts';
+import { CoreError } from '../src/errors.ts';
 import type { Authenticator } from '../src/types.ts';
 
 const owner={id:'director',token:randomUUID(),canCreateProject:true},viewer={id:'viewer',token:randomUUID()},collaborator={id:'collaborator',token:randomUUID()},other={id:'other-owner',token:randomUUID(),canCreateProject:true};
@@ -134,4 +136,19 @@ test('dedicated private filesystem, single-writer lease and mismatched workspace
   l.store().putSurface(l.projectId,makeCounterFixture(l.projectId,'unregistered'));
   assert.equal((await l.req('/step',{requestId:queued.stepRequestId})).status,409);
   assert.equal(l.counter().state.count,0);
+});
+
+test('nonloopback or inactive library listener cannot expose stale private status or input',async t=>{
+  const l=await lab(t,{enabled:false});let address:{address:string;port:number;family:string}|null={address:'192.0.2.1',port:8787,family:'IPv4'};
+  // A numeric inert documentation address, never bound or contacted.
+  const host=new FixtureIntelligenceHost(l.store(),fixtureAuth,l.config,()=>address);
+  try{
+    const who={id:owner.id,canCreateProject:true},reauth=async()=>who,token='Bearer '+owner.token;
+    for(const value of [address,null]){
+      address=value;
+      await assert.rejects(host.handle(l.projectId,who,'GET',[],null,token,reauth),e=>e instanceof CoreError&&e.code==='fixture_loopback_required');
+      await assert.rejects(host.handle(l.projectId,who,'POST',['input'],input(1,{kind:'stop'}),token,reauth),e=>e instanceof CoreError&&e.code==='fixture_loopback_required');
+    }
+    assert.equal(l.counter().revision,0);
+  }finally{await host.close();}
 });
