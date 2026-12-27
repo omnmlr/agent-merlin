@@ -27,3 +27,13 @@ The browser test serves the built files on loopback and uses actual Chromium to 
 ## Delivery boundaries
 
 The built `dist/` directory consists of static assets. Host it at the intended domain root only after the owner approves the actual design and hosting setup. There is no signup, public demo endpoint, provider availability assertion, paid font, remote CDN, tracking, audio, or fabricated activity widget. The real workspace and provider integrations have their own qualification process. Motion is decorative, pausable, and suppressed for reduced-motion users.
+
+## Optional static hosting preparation (not deployed)
+
+For the personal noncommercial open-source demonstration only, a Vercel Hobby project can use the checked-in `vercel.json` after the repository's merged npm workspace lockfile is updated. Confirm current plan/eligibility and free limits first: [Hobby plan](https://vercel.com/docs/plans/hobby), [pricing](https://vercel.com/pricing). No billing add-ons, paid trial or commercial use under Hobby terms.
+
+Set the Vercel project's **Root Directory** to `apps/landing` and **Include source files outside the Root Directory in the Build Step** on, so npm can use the repository workspace lock. Select Node 24.x. The checked-in config specifies Vite, root `npm ci --ignore-scripts`, build `npm run build -w @merlin/landing`, app-relative output `dist`. No provider environment variables or backend functions. The Vite default origin-root base is intentional for `merlin.omnmlr.me/`; nested path hosting is not supported by this configuration.
+
+For manual release gating, verify the exact tested commit and intended Hobby project before any authorized CLI action. `vercel pull --environment=production`, `vercel build --prod`, and `vercel deploy --prebuilt --prod --skip-domain` can stage a production deployment without assigning the custom domain; inspect the preview before promotion. Do not add DNS or assign a production domain until the actual hosted static files and project ownership are verified. Follow the project's exact domain-specific CNAME instruction; preserve unrelated DNS records. See the official [monorepo setup](https://vercel.com/docs/monorepos), [deployment procedures](https://vercel.com/docs/deployments), and [custom domain guide](https://vercel.com/docs/domains/set-up-custom-domain).
+
+The current static build is locally verified; no hosted Vercel build, preview URL, account-plan selection, production deployment, or domain change has been made.

@@ -34,6 +34,10 @@ try{
     assert.equal(await page.evaluate(()=>document.fonts.check('400 90px "Instrument Serif"')&&document.fonts.check('italic 400 90px "Instrument Serif"')&&document.fonts.check('400 16px "Instrument Sans"')),true);
     await page.waitForFunction(()=>Number(document.querySelector('#light-form').dataset.frames)>0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,name+' horizontal overflow');
+    assert.equal(await page.locator('.skip-link').evaluate(el=>getComputedStyle(el).opacity),'0');
+    await page.locator('.skip-link').focus();
+    await page.waitForFunction(()=>{const el=document.querySelector('.skip-link');return document.activeElement===el&&getComputedStyle(el).opacity==='1';});
+    await page.locator('.skip-link').evaluate(el=>el.blur());
     const readFrames=()=>page.locator('#light-form').getAttribute('data-frames').then(Number);
     const first=await readFrames();
     await sleep(500);
