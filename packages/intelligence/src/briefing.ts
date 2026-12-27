@@ -1,0 +1,45 @@
+import { name, valueAt } from './workspace.ts';
+import type { Next, State } from './types.ts';
+
+// Owner-facing, point-in-time facts. No action body, transcript, prompt, DOM
+// values, artifact URL, raw tool result or approval token belongs in this view.
+export function briefing(s: State, fresh: boolean, next: Next) {
+  const w = s.workspace;
+  const observed = fresh && !!w && s.frontier === w.cursor;
+  const commitments = s.jobs.map(j => ({
+    id: j.id, phase: j.phase, target: j.target, after: j.after, blockedBy: j.blockedBy ?? [],
+    eligibleAsDependency: observed && j.phase === 'verified' && !j.blockedBy?.length,
+    worker: j.sessionId, turn: j.turnId, reason: j.controlIssue ?? j.reason,
+    skill: j.request.kind === 'work' ? j.request.skill : j.request.capability,
+    undeliveredCorrections: j.edits.filter(e => !e.delivered).length,
+    intentId: j.intentId,
+    evidence: j.evidence && {
+      revision: j.evidence.revision, verdict: j.evidence.verdict, human: j.evidence.human, issues: j.evidence.details,
+    },
+  }));
+  return structuredClone({
+    projectId: s.projectId, projectRevision: w?.project.revision, cursor: w?.cursor, frontier: s.frontier,
+    observedAt: s.observedAt, refreshRequired: !observed, paused: s.paused,
+    goalId: s.goalId, focus: s.focus, selection: s.selection && {
+      surfaceId: s.selection.surfaceId, objectId: s.selection.objectId, revision: s.selection.surfaceRevision,
+    },
+    surfaces: w?.surfaces.map(v => ({ id: v.id, kind: v.kind, revision: v.revision,
+      artifact: v.artifact && { id: v.artifact.id, revision: v.artifact.revision, sha256: v.artifact.sha256 } })) ?? [],
+    agents: w?.agents.map(a => ({
+      workerId: a.workerId, sessionId: a.sessionId, threadId: a.threadId, mode: a.mode,
+      phase: a.phase, connection: a.connection, turn: a.activeTurnId, queued: a.queue.length,
+      lastItem: a.activity, observedReviewRequests: a.reviewIds ?? [],
+    })) ?? [],
+    commitments,
+    constraints: s.protections.map(f => ({ field: name(f), observedEqual: observed ? valueAt(s, f) === f.value : null })),
+    requirements: s.intents.map(i => ({ id: i.id, status: i.status,
+      humanCriteria: Array.isArray(i.spec.preferences) ? i.spec.preferences.length : 0 })),
+    conflicts: s.proposals.filter(p => p.conflicts.length).map(p => ({ id: p.id, sessionId: p.sessionId, issues: p.conflicts })),
+    unresolvedRequests: s.uncertain.map(c => c.requestId), pendingRequest: s.pending?.requestId,
+    next: next.kind === 'dispatch' ? { kind: next.kind, operation: next.command.kind, jobId: next.command.jobId }
+      : next.kind === 'ask' ? { kind: next.kind, questionId: next.question.id }
+      : next.kind === 'tool-proposal' ? { kind: next.kind, capability: next.capability }
+      : next.kind === 'verify' ? { kind: next.kind, jobId: next.jobId } : next,
+  });
+}
+export type Briefing = ReturnType<typeof briefing>;

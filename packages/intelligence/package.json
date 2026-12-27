@@ -1,0 +1,32 @@
+{
+  "name": "@merlin/intelligence",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "npm run build --workspace @merlin/intent && tsc -p tsconfig.json",
+    "build": "npm run typecheck",
+    "test": "npm run build --workspace @merlin/intent && node --experimental-strip-types --test test/*.test.mjs",
+    "test:browser": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/browser.mjs",
+    "test:voice": "node --experimental-strip-types --test test/voice-runtime.mjs",
+    "demo": "node --experimental-strip-types demo.mjs"
+  },
+  "dependencies": {
+    "@merlin/protocol": "0.0.1",
+    "@merlin/intent": "0.0.1",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@merlin/server": "0.0.1",
+    "@types/node": "^22.18.0",
+    "typescript": "^5.9.3",
+    "@merlin/evidence-runtime": "0.0.1",
+    "@merlin/voice-runtime": "0.1.0"
+  }
+}

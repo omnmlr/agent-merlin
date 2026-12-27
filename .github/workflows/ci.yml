@@ -199,3 +199,15 @@ jobs:
           export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:preview-canvas
+
+      - name: Intelligence engine and private voice fixture integration
+        timeout-minutes: 5
+        run: npm run test:voice:intelligence
+
+      - name: Intelligence engine offline Chromium evidence
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:intelligence
