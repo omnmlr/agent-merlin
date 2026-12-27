@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import { capRole } from './auth.ts';
 import { CoreError, fail } from './errors.ts';
 import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
@@ -9,7 +10,7 @@ import { ManagedAgentManager } from './managed-agents.ts';
 import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts';
 import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } from './message-fixture.ts';
 import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
-import type { Authenticator, Event, Principal, RegisteredAction, Surface } from './types.ts';
+import type { Authenticator, Event, Principal, RegisteredAction, Role, Surface } from './types.ts';
 
 export interface CoreServerOptions {
   store:CoreStore;
@@ -46,7 +47,7 @@ function secureHeaders(res:ServerResponse):void {
 function singleHeader(value:string|string[]|undefined):string|undefined {return typeof value==='string'?value:undefined;}
 function parseTarget(raw:string|undefined):URL {
   if(!raw?.startsWith('/')||raw.startsWith('//')) fail(400,'invalid_path','Request target is invalid');
-  try { return new URL(raw,'http://merlin.local'); } catch{fail(400,'invalid_path','Request target is invalid');}
+  try {const url=new URL(raw,'http://merlin.local');if(url.origin!=='http://merlin.local'||raw.includes('\\'))fail(400,'invalid_path','Request target is invalid');return url;} catch{fail(400,'invalid_path','Request target is invalid');}
 }
 function decodePath(part:string):string {
   try { return decodeURIComponent(part); } catch { fail(400,'invalid_path','Request path has invalid encoding'); }
@@ -95,7 +96,8 @@ export function createCoreServer(options:CoreServerOptions) {
     if(!fixtureMode&&key.startsWith('fixture.')) throw new Error('Fixture handlers cannot be registered in external authentication mode');
     registry.set(key,handler);
   }
-  const origins=new Set(options.allowedOrigins??(fixtureMode?['http://localhost:5173','http://127.0.0.1:5173']:[]));
+  const origins=new Set(options.allowedOrigins??(auth.browserOrigin?[auth.browserOrigin]:fixtureMode?['http://localhost:5173','http://127.0.0.1:5173']:[]));
+  if(auth.browserOrigin&&(origins.size!==1||!origins.has(auth.browserOrigin)))throw new Error('Cookie authentication requires the exact configured same origin only');
   for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
   const liveClosers=new Set<()=>void>();
   const wss=new WebSocketServer({noServer:true,maxPayload:16*1024,handleProtocols:protocols=>protocols.has('merlin.v0')?'merlin.v0':false});
@@ -124,7 +126,17 @@ export function createCoreServer(options:CoreServerOptions) {
     const result=await auth.authenticate(headers);
     if(!result) fail(401,'unauthenticated','Authentication required');
     id(result.id,'authenticated subject');
+    if(result.authScope!==undefined)id(result.authScope,'authenticated tenant scope');
+    if(result.roleCeiling!==undefined&&!ALL_ROLES.includes(result.roleCeiling))fail(401,'unauthenticated','Provider role is invalid');
+    if(auth.provider==='workos-authkit-staging'&&(!result.authScope||!result.roleCeiling))fail(401,'unauthenticated','Provider scope is invalid');
     return result;
+  }
+  function requireProjectRole(projectId:string,who:Principal,roles:readonly Role[]):Role{
+    if(store.projectScope(projectId)!==(who.authScope??null))fail(404,'project_not_found','Project not found');
+    const acl=store.requireRole(projectId,who.id,ALL_ROLES);
+    const effective=who.roleCeiling?capRole(acl,who.roleCeiling):acl;
+    if(!roles.includes(effective))fail(403,'forbidden','This role cannot perform the action');
+    return effective;
   }
   function assertRegistered(s:Surface):void {
     for(const d of s.actions) {
@@ -137,7 +149,7 @@ export function createCoreServer(options:CoreServerOptions) {
   }
   function requireFixture(projectId:string,who:Principal):void{
     if(!fixtureMode)fail(404,'not_found','Not found');
-    store.requireRole(projectId,who.id,['owner']);
+    requireProjectRole(projectId,who,['owner']);
   }
   function replay(projectId:string,from:number,send:(event:Event)=>boolean): number|null {
     let cursor=from;
@@ -150,8 +162,31 @@ export function createCoreServer(options:CoreServerOptions) {
       if(!page.hasMore)return cursor;
     }
   }
+  /** Cookie-authenticated feeds must not continue emitting events on a revoked
+   * or expired session. Coalesce concurrent commits by durable sequence, not by
+   * holding an unbounded private event queue while provider checks are pending. */
+  function revalidatedFeed(headers:Readonly<Record<string,string|string[]|undefined>>,who:Principal,projectId:string,initialCursor:number,send:(event:Event)=>boolean,close:()=>void){
+    let cursor=initialCursor,stopped=false,running=false,dirty=false;
+    const tick=()=>{
+      dirty=true;if(stopped||running)return;running=true;
+      void(async()=>{
+        try{
+          while(dirty&&!stopped){
+            dirty=false;
+            const nextWho=await authenticate(headers);
+            if(stopped)return;
+            if(nextWho.id!==who.id||nextWho.authScope!==who.authScope)throw new Error('Authentication identity changed');
+            requireProjectRole(projectId,nextWho,ALL_ROLES);
+            const next=replay(projectId,cursor,send);if(next===null){close();return;}cursor=next;
+          }
+        }catch{close();}finally{running=false;}
+      })();
+    };
+    const unsubscribe=store.subscribe(event=>{if(event.projectId===projectId&&event.seq>cursor)tick();});
+    return {tick,stop:()=>{stopped=true;unsubscribe();}};
+  }
   function startSSE(req:IncomingMessage,res:ServerResponse,projectId:string,who:Principal,after:number):void {
-    store.requireRole(projectId,who.id,ALL_ROLES);
+    requireProjectRole(projectId,who,ALL_ROLES);
     store.getEvents(projectId,after,1); // cursor validation before committing headers
     res.statusCode=200;res.setHeader('Content-Type','text/event-stream; charset=utf-8');res.setHeader('Cache-Control','no-store');
     res.setHeader('Connection','keep-alive');res.setHeader('X-Accel-Buffering','no');res.flushHeaders();
@@ -169,12 +204,13 @@ export function createCoreServer(options:CoreServerOptions) {
     if(start===null){close();return;}
     let cursor=start;
     // No await between replay and registration: this single-process store emits synchronously after commit.
-    unsub=store.subscribe(event=>{
+    const feed=auth.reauthorizeStreams?revalidatedFeed(req.headers,who,projectId,cursor,send,close):null;
+    unsub=feed?feed.stop:store.subscribe(event=>{
       if(event.projectId!==projectId||event.seq<=cursor)return;
       if(!store.role(projectId,who.id)||event.seq!==cursor+1||!send(event)){close();return;}
       cursor=event.seq;
     });
-    heartbeat=setInterval(()=>{if(!closed&&!res.write(': heartbeat\n\n')&&res.writableLength>STREAM_BUFFER_LIMIT)close();},KEEPALIVE_MS);heartbeat.unref();
+    heartbeat=setInterval(()=>{feed?.tick();if(!closed&&!res.write(': heartbeat\n\n')&&res.writableLength>STREAM_BUFFER_LIMIT)close();},feed?5000:KEEPALIVE_MS);heartbeat.unref();
   }
 
   const server:Server=createServer(async(req,res)=>{
@@ -186,22 +222,30 @@ export function createCoreServer(options:CoreServerOptions) {
         res.statusCode=204;res.setHeader('Access-Control-Allow-Methods','GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type, Last-Event-ID');res.end();return;
       }
-      if(req.method==='GET'&&path==='/health'){responseJSON(res,200,{ok:true,authMode:auth.mode,fixture:fixtureMode,managedAgentMode:managed?.mode()??'disabled'});return;}
+      if(req.method==='GET'&&path==='/health'){responseJSON(res,200,{ok:true,authMode:auth.mode,...(auth.provider?{authProvider:auth.provider}:{}),fixture:fixtureMode,managedAgentMode:managed?.mode()??'disabled'});return;}
+      auth.assertRequest?.(req,false);
+      if(await auth.handleAuth?.(req,res,url))return;
+      if(auth.browserOrigin&&(url.searchParams.has('token')||url.searchParams.has('access_token')))fail(400,'unsafe_auth','Credentials must not be in URLs');
+      // For cookie auth, complete bounded body ingestion BEFORE provider
+      // verification so a slow-uploading client cannot keep an expired or
+      // revoked authorization through the eventual write.
+      const prepared=auth.browserOrigin&&req.method==='POST'?await readBody(req):null;
+      const bodyOnce=async()=>prepared??await readBody(req);
       const who=await authenticate(req.headers);
-      if(req.method==='GET'&&path==='/api/whoami'){responseJSON(res,200,{principal:who,authMode:auth.mode});return;}
+      if(req.method==='GET'&&path==='/api/whoami'){responseJSON(res,200,{principal:who,authMode:auth.mode,...(auth.provider?{authProvider:auth.provider}:{})});return;}
       if(path==='/api/projects'){
-        if(req.method==='GET'){responseJSON(res,200,{projects:store.listProjects(who.id)});return;}
+        if(req.method==='GET'){responseJSON(res,200,{projects:store.listProjects(who.id,who.authScope??null).map(p=>({...p,role:who.roleCeiling?capRole(p.role,who.roleCeiling):p.role}))});return;}
         if(req.method==='POST'){
           if(!who.canCreateProject)fail(403,'forbidden','This identity cannot create projects');
-          const body=await readBody(req);onlyKeys(body,['title']);
-          responseJSON(res,201,{project:store.createProject(str(body.title,'title',140),who.id)});return;
+          const body=await bodyOnce();onlyKeys(body,['title']);
+          responseJSON(res,201,{project:store.createProject(str(body.title,'title',140),who.id,who.authScope??null)});return;
         }
       }
       const parts=path.split('/');
       if(parts[1]!=='api'||parts[2]!=='projects'||!parts[3])fail(404,'not_found','Not found');
       const projectId=id(decodePath(parts[3]),'projectId');
-      store.requireRole(projectId,who.id,ALL_ROLES);
-      if(req.method==='GET'&&parts.length===4){responseJSON(res,200,store.getView(projectId,who.id));return;}
+      requireProjectRole(projectId,who,ALL_ROLES);
+      if(req.method==='GET'&&parts.length===4){responseJSON(res,200,{...store.getView(projectId,who.id),role:requireProjectRole(projectId,who,ALL_ROLES)});return;}
       if(parts[4]==='events'&&parts.length===5){
         if(req.method==='GET'){
           const after=unsignedParam(url.searchParams.get('after'),0);
@@ -209,8 +253,8 @@ export function createCoreServer(options:CoreServerOptions) {
           responseJSON(res,200,store.getEvents(projectId,after,limit));return;
         }
         if(req.method==='POST'){
-          store.requireRole(projectId,who.id,['owner','collaborator']);
-          const result=store.appendUserEvent(projectId,who.id,await readBody(req));
+          requireProjectRole(projectId,who,['owner','collaborator']);
+          const result=store.appendUserEvent(projectId,who.id,await bodyOnce());
           responseJSON(res,result.replayed?200:201,result);return;
         }
       }
@@ -219,28 +263,28 @@ export function createCoreServer(options:CoreServerOptions) {
         startSSE(req,res,projectId,who,after);return;
       }
       if(req.method==='POST'&&parts[4]==='actions'&&parts.length===5){
-        store.requireRole(projectId,who.id,['owner','collaborator']);
-        responseJSON(res,200,store.executeAction(projectId,who.id,await readBody(req),registry));return;
+        requireProjectRole(projectId,who,['owner','collaborator']);
+        responseJSON(res,200,store.executeAction(projectId,who.id,await bodyOnce(),registry));return;
       }
       if(req.method==='POST'&&parts[4]==='requirements'&&parts.length===5){
-        store.requireRole(projectId,who.id,['owner','collaborator']);
-        responseJSON(res,201,store.proposeRequirement(projectId,who.id,await readBody(req)));return;
+        requireProjectRole(projectId,who,['owner','collaborator']);
+        responseJSON(res,201,store.proposeRequirement(projectId,who.id,await bodyOnce()));return;
       }
       if(req.method==='POST'&&parts[4]==='requirements'&&parts[5]&&parts[6]==='approve'&&parts.length===7){
-        store.requireRole(projectId,who.id,['owner']);
-        const body=await readBody(req);onlyKeys(body,[]);
+        requireProjectRole(projectId,who,['owner']);
+        const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
       }
       if(parts[4]==='agents'){
         // Project members can see bounded activity events, but the manager's
         // control/state/approval endpoints require the actual project owner.
-        store.requireRole(projectId,who.id,['owner']);
+        requireProjectRole(projectId,who,['owner']);
         if(req.method==='GET'&&parts.length===5){
           responseJSON(res,200,managed?managed.list(projectId,who):{enabled:false,mode:'disabled',workers:[],agents:store.listManagedAgents(projectId).map(r=>({...r.snapshot,providerVerified:false,connection:'detached'}))});return;
         }
         if(req.method==='POST'&&parts.length===5){
           if(!managed)fail(503,'managed_agents_disabled','Managed agents are disabled until explicitly configured');
-          const result=await managed.open(projectId,who,await readBody(req));
+          const result=await managed.open(projectId,who,await bodyOnce());
           responseJSON(res,result.httpStatus,result.body);return;
         }
         if(!parts[5])fail(404,'not_found','Not found');
@@ -250,39 +294,46 @@ export function createCoreServer(options:CoreServerOptions) {
         }
         if(!managed)fail(503,'managed_agents_disabled','Managed agents are disabled until explicitly configured');
         if(req.method==='POST'&&parts.length===7&&parts[6]==='resume'){
-          const result=await managed.resume(projectId,who,sid,await readBody(req));
+          const result=await managed.resume(projectId,who,sid,await bodyOnce());
           responseJSON(res,result.httpStatus,result.body);return;
         }
         if(req.method==='POST'&&parts.length===7&&['submit','steer','queue','interrupt','advance','cancel-queued','detach'].includes(parts[6]??'')){
           const op=parts[6] as Exclude<ManagedOperation,'open'|'resume'|'approval'>;
-          const result=await managed.control(projectId,who,sid,op,await readBody(req));
+          const result=await managed.control(projectId,who,sid,op,await bodyOnce());
           responseJSON(res,result.httpStatus,result.body);return;
         }
         if(parts[6]==='approvals'&&parts[7]){
           const approvalId=id(decodePath(parts[7]),'approvalId');
           if(req.method==='GET'&&parts.length===8){responseJSON(res,200,{approval:managed.approval(projectId,who,sid,approvalId)});return;}
           if(req.method==='POST'&&parts[8]==='decide'&&parts.length===9){
-            const result=await managed.decide(projectId,who,sid,approvalId,await readBody(req));
+            const result=await managed.decide(projectId,who,sid,approvalId,await bodyOnce());
             responseJSON(res,result.httpStatus,result.body);return;
           }
         }
         fail(404,'not_found','Not found');
       }
       if(parts[4]==='members'&&parts.length===5){
-        store.requireRole(projectId,who.id,['owner']);
+        requireProjectRole(projectId,who,['owner']);
         if(req.method==='GET'){responseJSON(res,200,{members:store.listMembers(projectId)});return;}
         if(req.method==='POST'){
-          const body=await readBody(req);onlyKeys(body,['subjectId','role']);
+          const body=await bodyOnce();onlyKeys(body,['subjectId','role']);
           const subjectId=id(body.subjectId,'subjectId');
           if(auth.knownSubject&&!auth.knownSubject(subjectId))fail(400,'unknown_subject','Subject is not configured for this authentication mode');
           if(body.role!=='collaborator'&&body.role!=='viewer')fail(400,'invalid_role','Only collaborator or viewer may be granted');
+          if(auth.canGrantMember){
+            if(!await auth.canGrantMember(who,subjectId,body.role))fail(403,'membership_denied','Target is not an eligible member of the authenticated tenant');
+            // Membership lookup is asynchronous; recheck the grantor before commit.
+            const actor=await authenticate(req.headers);
+            if(actor.id!==who.id||actor.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+            requireProjectRole(projectId,actor,['owner']);
+          }
           responseJSON(res,200,{member:store.setMember(projectId,who.id,subjectId,body.role)});return;
         }
       }
       if(parts[4]==='fixture'){
         requireFixture(projectId,who);
         if(req.method==='POST'&&parts[5]==='bootstrap'&&parts.length===6){
-          const body=await readBody(req);onlyKeys(body,['surfaceId']);
+          const body=await bodyOnce();onlyKeys(body,['surfaceId']);
           const sid=body.surfaceId===undefined?'local-counter':id(body.surfaceId,'surfaceId');
           try{
             const existing=store.getSurface(projectId,sid);
@@ -292,7 +343,7 @@ export function createCoreServer(options:CoreServerOptions) {
           responseJSON(res,201,{...registerSurface(projectId,makeCounterFixture(projectId,sid)),fixture:true});return;
         }
         if(req.method==='POST'&&parts[5]==='bootstrap-message'&&parts.length===6){
-          const body=await readBody(req);onlyKeys(body,['surfaceId']);
+          const body=await bodyOnce();onlyKeys(body,['surfaceId']);
           const sid=body.surfaceId===undefined?'message-service':id(body.surfaceId,'surfaceId');
           try{
             const existing=store.getSurface(projectId,sid);
@@ -302,20 +353,20 @@ export function createCoreServer(options:CoreServerOptions) {
           responseJSON(res,201,{...registerSurface(projectId,makeMessageFixture(projectId,sid)),fixture:true});return;
         }
         if(req.method==='POST'&&parts[5]==='surfaces'&&parts.length===6){
-          const body=await readBody(req);
+          const body=await bodyOnce();
           const s=parseSurface(body,projectId);
           if(s.state.fixture!==true||s.actions.some(a=>!a.id.startsWith('fixture.')))fail(400,'fixture_only','Fixture registration requires explicitly labeled fixture state and fixture action IDs');
           if(s.actions.some(a=>isMessageFixtureAction(a.id)))fail(400,'fixture_only','Use the trusted message-service bootstrap for message fixture actions');
           responseJSON(res,201,{...registerSurface(projectId,s),fixture:true});return;
         }
         if(req.method==='POST'&&parts[5]==='sessions'&&parts.length===6){
-          const body=await readBody(req);
+          const body=await bodyOnce();
           if(typeof body.adapter!=='string'||!body.adapter.startsWith('fixture:'))fail(400,'fixture_only','Fixture session adapter must be identified as fixture:...');
           responseJSON(res,201,{...store.createSession(projectId,body),fixture:true});return;
         }
         if(req.method==='POST'&&parts[5]==='sessions'&&parts[6]&&parts[7]==='status'&&parts.length===8){
           const sid=id(decodePath(parts[6]),'sessionId');
-          const body=await readBody(req);
+          const body=await bodyOnce();
           if(!store.getSession(projectId,sid).adapter.startsWith('fixture:'))fail(403,'fixture_only','Cannot update a real agent session through a fixture endpoint');
           responseJSON(res,200,{...store.updateSession(projectId,sid,body),fixture:true});return;
         }
@@ -336,6 +387,7 @@ export function createCoreServer(options:CoreServerOptions) {
         const url=parseTarget(req.url);
         if(url.pathname!=='/api/live')fail(404,'not_found','Not found');
         if(!allowedOrigin(req))fail(403,'origin_denied','Origin is not allowed');
+        auth.assertRequest?.(req,true);
         if(url.searchParams.has('token')||url.searchParams.has('access_token'))fail(400,'unsafe_auth','Credentials must not be in URLs');
         const projectId=id(url.searchParams.get('projectId'),'projectId');
         const after=unsignedParam(url.searchParams.get('after'),0);
@@ -351,7 +403,7 @@ export function createCoreServer(options:CoreServerOptions) {
           headers.authorization='Bearer '+bytes.toString('utf8');
         }
         const who=await authenticate(headers);
-        store.requireRole(projectId,who.id,ALL_ROLES);
+        requireProjectRole(projectId,who,ALL_ROLES);
         store.getEvents(projectId,after,1);
         wss.handleUpgrade(req,socket,head,(ws)=>{
           let closed=false;let unsub:()=>void=()=>{};let heartbeat:ReturnType<typeof setInterval>|undefined;
@@ -367,12 +419,13 @@ export function createCoreServer(options:CoreServerOptions) {
           const start=replay(projectId,after,send);
           if(start===null){close();return;}
           let cursor=start;
-          unsub=store.subscribe(event=>{
+          const feed=auth.reauthorizeStreams?revalidatedFeed(headers,who,projectId,cursor,send,close):null;
+          unsub=feed?feed.stop:store.subscribe(event=>{
             if(event.projectId!==projectId||event.seq<=cursor)return;
             if(!store.role(projectId,who.id)||event.seq!==cursor+1||!send(event)){close();return;}
             cursor=event.seq;
           });
-          heartbeat=setInterval(()=>{if(!alive){ws.terminate();close();return;}alive=false;ws.ping();},KEEPALIVE_MS);heartbeat.unref();
+          heartbeat=setInterval(()=>{if(!alive){ws.terminate();close();return;}feed?.tick();alive=false;ws.ping();},feed?5000:KEEPALIVE_MS);heartbeat.unref();
         });
       }catch(err){rejectUpgrade(socket,err instanceof CoreError?err.status:400);}
       finally{if(!socket.destroyed)socket.resume();}

@@ -41,11 +41,13 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>2){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>3){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    try{
     this.db.exec(`
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
-        latest_seq INTEGER NOT NULL DEFAULT 0 CHECK(latest_seq >= 0)
+        latest_seq INTEGER NOT NULL DEFAULT 0 CHECK(latest_seq >= 0), auth_scope TEXT
       );
       CREATE TABLE IF NOT EXISTS memberships (
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, subject_id TEXT NOT NULL,
@@ -93,8 +95,13 @@ export class CoreStore {
         fingerprint TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','complete','uncertain')), response TEXT,
         PRIMARY KEY(project_id,id)
       );
-      PRAGMA user_version = 2;
     `);
+    // Old local-fixture databases retain NULL identity scope. Never auto-adopt
+    // those projects under a new external tenant.
+      const columns=this.db.prepare('PRAGMA table_info(projects)').all() as Row[];
+      if(!columns.some(column=>column.name==='auth_scope'))this.db.exec('ALTER TABLE projects ADD COLUMN auth_scope TEXT;');
+      this.db.exec('PRAGMA user_version = 3; COMMIT;');
+    }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
   }
   close(): void { this.listeners.clear(); this.db.close(); }
   subscribe(listener: (event:Event)=>void): ()=>void {
@@ -118,7 +125,7 @@ export class CoreStore {
   }
 
   private projectRow(projectId:string): Row {
-    const row=this.db.prepare('SELECT id,title,revision,latest_seq FROM projects WHERE id=?').get(projectId) as Row|undefined;
+    const row=this.db.prepare('SELECT id,title,revision,latest_seq,auth_scope FROM projects WHERE id=?').get(projectId) as Row|undefined;
     if(!row) fail(404,'project_not_found','Project not found');
     return row;
   }
@@ -126,14 +133,15 @@ export class CoreStore {
     const row=this.projectRow(projectId);
     return {id:String(row.id),title:String(row.title),revision:Number(row.revision)};
   }
+  projectScope(projectId:string):string|null {const row=this.projectRow(projectId);return row.auth_scope===null?null:String(row.auth_scope);}
   latestSeq(projectId:string): number { return Number(this.projectRow(projectId).latest_seq); }
   private bumpProject(projectId:string): void { this.db.prepare('UPDATE projects SET revision=revision+1 WHERE id=?').run(projectId); }
 
-  createProject(title:string, owner:string): Project {
+  createProject(title:string, owner:string, authScope:string|null=null): Project {
     const p:Project={id:randomUUID(),title:str(title,'title',140),revision:0};
-    id(owner,'owner');
+    id(owner,'owner');if(authScope!==null)id(authScope,'project authentication scope');
     return this.write(events=>{
-      this.db.prepare('INSERT INTO projects(id,title) VALUES(?,?)').run(p.id,p.title);
+      this.db.prepare('INSERT INTO projects(id,title,auth_scope) VALUES(?,?,?)').run(p.id,p.title,authScope);
       this.db.prepare('INSERT INTO memberships(project_id,subject_id,role) VALUES(?,?,?)').run(p.id,owner,'owner');
       this.append(p.id,'system','project.created',{project:jsonObject(p),owner},events);
       return p;
@@ -151,8 +159,8 @@ export class CoreStore {
     if(!roles.includes(role)) fail(403,'forbidden','This role cannot perform the action');
     return role;
   }
-  listProjects(subjectId:string): (Project&{role:Role})[] {
-    const rows=this.db.prepare('SELECT p.id,p.title,p.revision,m.role FROM projects p JOIN memberships m ON m.project_id=p.id WHERE m.subject_id=? ORDER BY p.id').all(subjectId) as Row[];
+  listProjects(subjectId:string, authScope:string|null=null): (Project&{role:Role})[] {
+    const rows=this.db.prepare('SELECT p.id,p.title,p.revision,m.role FROM projects p JOIN memberships m ON m.project_id=p.id WHERE m.subject_id=? AND p.auth_scope IS ? ORDER BY p.id').all(subjectId,authScope) as Row[];
     return rows.map(r=>({id:String(r.id),title:String(r.title),revision:Number(r.revision),role:r.role as Role}));
   }
   listMembers(projectId:string): {subjectId:string;role:Role}[] {

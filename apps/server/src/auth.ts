@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Authenticator, Principal } from './types.ts';
+import type { Authenticator, Principal, Role } from './types.ts';
 import { id } from './validation.ts';
 
 export interface FixtureIdentity { id: string; token: string; canCreateProject?: boolean }
@@ -29,3 +29,7 @@ export function createFixtureAuthenticator(identities: readonly FixtureIdentity[
     }
   };
 }
+
+const rank:Record<Role,number>={viewer:0,collaborator:1,owner:2};
+/** Intersect provider role ceiling and durable project ACL. */
+export function capRole(a:Role,b:Role):Role {return rank[a]<=rank[b]?a:b;}
