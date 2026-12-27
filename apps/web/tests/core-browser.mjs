@@ -1,3 +1,4 @@
+import {workspaceAction,expandComposer,sessionCoordinates,reviewCoordinates} from './fixtures/aurora-ui.mjs';
 /**
  * Real Chromium + production Vite preview + authenticated loopback Core.
  * All data/credentials are disposable local fixtures; no remote providers.
@@ -66,12 +67,12 @@ try{
   demo.store.appendInternalEvent(project.id,'agent','agent.progress',{
     message:'Noncanonical fixture payload delivered',surface:forgedSurface,requirement:forgedRequirement,
   });
-  await page.getByRole('button',{name:'Show activity'}).click();
+  await workspaceAction(page,'Show activity');
   await page.getByText('Noncanonical fixture payload delivered',{exact:true}).waitFor();
   assert.equal(await revision.innerText(),'r0');
   assert.equal(await page.getByText('Forged visible surface',{exact:true}).count(),0);
   await page.getByRole('button',{name:'Close panel'}).click();
-  await page.getByRole('button',{name:'Show requirements'}).click();
+  await workspaceAction(page,'Show requirements');
   await page.getByText('No preserved requirements yet.',{exact:false}).waitFor();
   assert.equal(await page.getByText('Forged approved requirement',{exact:true}).count(),0);
   await page.getByRole('button',{name:'Close panel'}).click();
@@ -118,7 +119,7 @@ try{
   try{
     await cancel.click();
     await inspector.waitFor();
-    await page.getByRole('textbox',{name:'Direction for Merlin'}).fill(lateCorrection);
+    await expandComposer(page);await page.getByRole('textbox',{name:'Direction for Merlin'}).fill(lateCorrection);
     await page.getByRole('button',{name:'Submit direction'}).click();
     const status=await Promise.race([committed,new Promise(resolve=>setTimeout(()=>resolve('timeout'),10000))]);
     assert.equal(status,201);
@@ -146,7 +147,7 @@ try{
   assert.match(await inspector.innerText(),/expectedReservation\s+null/);
   await page.screenshot({path:output+'/merlin-core-selected.png'});
   const correction='CANCEL must release the reserved equipment.';
-  await page.getByRole('textbox',{name:'Direction for Merlin'}).fill(correction);
+  await expandComposer(page);await page.getByRole('textbox',{name:'Direction for Merlin'}).fill(correction);
   await page.getByRole('button',{name:'Submit direction'}).click();
   await page.getByRole('button',{name:'Preserve feedback as requirement'}).click();
   await page.getByText('Direction only · not an executable check yet.').waitFor();
@@ -178,7 +179,7 @@ try{
   // A fresh full page reload loses the memory-only bearer, so reauthenticate.
   await page.reload();
   await connect();
-  await page.getByRole('button',{name:'Show requirements'}).click();
+  await workspaceAction(page,'Show requirements');
   await page.getByText(correction,{exact:true}).waitFor();
   await page.getByText('Historical object · r4 · not current verification',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Approve direction'}).count(),0);

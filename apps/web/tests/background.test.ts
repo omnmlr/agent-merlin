@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DOT_BASE_ALPHA,backgroundVariant,dotOpacity,gridSpacing,pixelRatio } from '../src/background.ts';
+import { DOT_BASE_ALPHA,backgroundVariant,dotOpacity,gridSpacing,pixelRatio,brushMotion,brushOpacity,BRUSH_LIFE_MS } from '../src/background.ts';
 
 test('background variants are deliberately allowlisted and responsive',()=>{
   assert.equal(backgroundVariant('?fixture=1'),'field');
@@ -22,4 +22,13 @@ test('field brightens locally around pointer; drift has a different bounded curr
     const alpha=dotOpacity(x,y,{...state,variant:'drift',t,pulse:{x:200,y:200,age:t*100}});
     assert.ok(alpha>=DOT_BASE_ALPHA&&alpha<=0.49);
   }
+});
+
+test('actual brush samples decay smoothly, resample a swipe and never bridge disconnected or invalid motion',()=>{
+  const first=brushMotion(undefined,10,20,100)[0];assert.equal(first.linked,false);
+  const sweep=brushMotion(first,106,20,166);assert.equal(sweep.length,12);assert.equal(sweep.at(-1)?.x,106);assert(sweep.every(p=>p.linked&&p.speed>0));
+  assert(sweep[1].hue>sweep[0].hue);assert.equal(brushMotion(first,12,21,101).length,0);
+  assert.equal(brushMotion(first,400,20,110)[0].linked,false);assert.equal(brushMotion(first,20,20,500)[0].linked,false);
+  assert.deepEqual(brushMotion(first,NaN,2,100),[]);assert(brushOpacity(100)>brushOpacity(500));assert(brushOpacity(500)>brushOpacity(1100));
+  assert.equal(brushOpacity(BRUSH_LIFE_MS),0);assert.equal(brushOpacity(-1),0);
 });

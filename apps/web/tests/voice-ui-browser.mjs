@@ -1,3 +1,4 @@
+import {workspaceAction,expandComposer,sessionCoordinates,reviewCoordinates} from './fixtures/aurora-ui.mjs';
 /** Actual Nocturne browser -> Core -> bounded inert Deepgram fixture.
  * Chromium's explicit fake microphone plays an original test tone. No real
  * microphone, provider, secrets, audible playback or external network. */
@@ -97,7 +98,7 @@ try{
     await p.getByRole('menuitem',{name:title}).click();await p.waitForFunction(t=>document.querySelector('.project-name')?.textContent===t,title);
   }
   const dialog=p=>p.getByRole('dialog',{name:'Voice input'});
-  const open=async p=>{await p.getByRole('button',{name:'Voice input',exact:true}).click();const d=dialog(p);await d.waitFor();return d;};
+  const open=async p=>{await expandComposer(p);await p.getByRole('button',{name:'Voice input',exact:true}).click();const d=dialog(p);await d.waitFor();return d;};
   async function record(p,d){
     await d.getByRole('button',{name:'Record voice note'}).click();
     await d.getByText('Recording your voice note',{exact:true}).waitFor();
@@ -117,7 +118,7 @@ try{
   async function approve(d){await d.getByLabel('I reviewed this exact recording of my own voice. It contains no other speaker.').check();await d.getByRole('button',{name:'Confirm reviewed take'}).click();await d.getByText('Take approved locally',{exact:true}).waitFor();}
   const closeRemote=async d=>{await d.getByRole('button',{name:'Close dialog'}).click();await d.getByText('Local cleanup only',{exact:true}).waitFor();await d.getByLabel('I understand remote work or consent may remain.').check();await d.getByRole('button',{name:'Close and discard locally'}).click();await d.waitFor({state:'hidden'});};
   page=await newPage();await connect(page,owner);await choose(page,project.title);
-  await page.getByLabel('Direction for Merlin').fill('Existing draft');
+  await expandComposer(page);await page.getByLabel('Direction for Merlin').fill('Existing draft');
   let d=await open(page);
   await d.getByText('Synthetic transcription · no live provider',{exact:true}).waitFor();
   await d.getByText('Up to 10 seconds.',{exact:false}).waitFor();

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { DOT_BASE_ALPHA, DOT_GREY, DOT_RADIUS, backgroundVariant, dotOpacity, gridSpacing, pixelRatio } from './background';
-import type { BackgroundVariant } from './background';
+import { DOT_BASE_ALPHA, DOT_GREY, DOT_RADIUS, backgroundVariant, dotOpacity, gridSpacing, pixelRatio, brushMotion, brushOpacity, BRUSH_LIFE_MS, BRUSH_MAX_POINTS } from './background';
+import type { BackgroundVariant,BrushPoint } from './background';
 
 type Point = {x:number;y:number};
 
@@ -25,7 +25,47 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
     let width=0,height=0,ratio=1,spacing=27,frame=0,lastFrame=-Infinity;
     let pointer:Point={x:0,y:0},pointerInside=false,pointerStrength=0,shift:Point={x:0,y:0};
     let pulse:{x:number;y:number;started:number}|undefined;
-    let wasActive=activeRef.current, disposed=false;
+    let wasActive=activeRef.current, disposed=false,lastMovement=-Infinity,touchId:number|null=null;
+    let stroke:BrushPoint[]=[],lastPoint:BrushPoint|undefined;
+    // Original lightweight, soft brush masks. Pre-render once, then sample
+    // motion with a small bounded history. No texture downloads or large GPU buffers.
+    const colors=[[150,141,236],[105,191,231],[182,117,235],[126,219,201]];
+    const stamps=colors.map(rgb=>{
+      const sprite=document.createElement('canvas');sprite.width=128;sprite.height=128;
+      const g=sprite.getContext('2d');if(!g)return sprite;
+      const gradient=g.createRadialGradient(64,64,0,64,64,64),[r,b,c]=rgb;
+      gradient.addColorStop(0,`rgba(${r},${b},${c},.22)`);gradient.addColorStop(.25,`rgba(${r},${b},${c},.13)`);
+      gradient.addColorStop(.55,`rgba(${r},${b},${c},.044)`);gradient.addColorStop(1,`rgba(${r},${b},${c},0)`);
+      g.fillStyle=gradient;g.fillRect(0,0,128,128);return sprite;
+    });
+    const addPoint=(p:Point,now:number)=>{
+      const next=brushMotion(lastPoint,p.x,p.y,now);if(!next.length)return;
+      stroke=[...stroke,...next].slice(-BRUSH_MAX_POINTS);lastPoint=next.at(-1);
+    };
+    const paint=(now:number)=>{
+      stroke=stroke.filter(point=>now-point.time<BRUSH_LIFE_MS);
+      // Glowing soft paint follows the physical swipe. Fast motion elongates
+      // the brush and the hue rolls only with actual distance travelled.
+      for(const point of stroke){
+        const fade=brushOpacity(now-point.time);if(!fade)continue;
+        const radius=(width<600?39:53)*(1-.16*Math.min(point.speed,1.7));
+        context.save();context.globalAlpha=fade*.66;context.translate(point.x,point.y);context.rotate(point.angle);
+        context.scale(1+point.speed*.28,1);const mask=stamps[Math.floor(point.hue/23)%stamps.length];
+        context.drawImage(mask,-radius,-radius,radius*2,radius*2);context.restore();
+      }
+      // A delicate filament within the soft paint gives the swipe a tactile
+      // edge without a broad, permanently bright stripe.
+      context.save();context.lineCap='round';context.lineJoin='round';
+      for(let i=1;i<stroke.length;i++){
+        const a=stroke[i-1],b=stroke[i],fade=brushOpacity(now-b.time);
+        if(!b.linked||b.time-a.time>210||Math.hypot(b.x-a.x,b.y-a.y)>36||!fade)continue;
+        context.beginPath();context.moveTo(a.x,a.y);context.lineTo(b.x,b.y);
+        const age=now-b.time,core=Math.pow(Math.max(0,1-age/760),1.6);
+        context.strokeStyle=`rgba(177,168,244,${fade*.12})`;context.lineWidth=3.6+Math.max(0,1.6-b.speed)*1.1;context.stroke();
+        if(core>0){context.strokeStyle=`rgba(233,229,255,${core*.42})`;context.lineWidth=.72+Math.max(0,1.5-b.speed)*.38;context.stroke();}
+      }
+      context.restore();
+    };
     const origin=performance.now();
     // A single canvas and eight alpha buckets avoid needless layer
     // compositing or thousands of state changes per frame.
@@ -34,15 +74,15 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
     const draw=(now:number)=>{
       if(width<=0||height<=0)return;
       const reduced=motion.matches;
-      const targetStrength=pointerInside?1:0;
+      const targetStrength=pointerInside&&now-lastMovement<210?1:0;
       if(!reduced){
         pointerStrength+=(targetStrength-pointerStrength)*0.12;
         if(Math.abs(targetStrength-pointerStrength)<0.005)pointerStrength=targetStrength;
       }else pointerStrength=0;
-      const tx=!reduced&&resolved==='field'&&pointerInside?(pointer.x/width-0.5)*3.8:0;
-      const ty=!reduced&&resolved==='field'&&pointerInside?(pointer.y/height-0.5)*3.8:0;
+      const tx=!reduced&&resolved==='field'&&pointerInside&&now-lastMovement<210?(pointer.x/width-0.5)*3.8:0;
+      const ty=!reduced&&resolved==='field'&&pointerInside&&now-lastMovement<210?(pointer.y/height-0.5)*3.8:0;
       shift.x+=(tx-shift.x)*0.12;shift.y+=(ty-shift.y)*0.12;
-      if(reduced){shift={x:0,y:0};pulse=undefined;}
+      if(reduced){shift={x:0,y:0};pulse=undefined;stroke=[];lastPoint=undefined;}
       if(activeRef.current&&!wasActive&&!reduced){
         // Actual foreground work, never a fabricated agent status.
         pulse={...(pointerInside?pointer:{x:width/2,y:height*0.62}),started:now};
@@ -55,6 +95,7 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
         pulse:pulse?{x:pulse.x,y:pulse.y,age:now-pulse.started}:undefined};
       context.setTransform(ratio,0,0,ratio,0,0);
       context.clearRect(0,0,width,height);
+      if(!reduced&&resolved==='field')paint(now);
       for(const bin of bins)bin.length=0;
       const anchorX=(width%spacing)*0.5+shift.x;
       const anchorY=(height%spacing)*0.5+shift.y;
@@ -82,8 +123,8 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
       if(disposed||motion.matches||document.hidden)return;
       // Idle: 12fps is sufficient for a slow current. Interaction: up to
       // 30fps. Canvas pixel density is capped for narrow/lower-power devices.
-      const moving=resolved==='field'&&(pointerInside||pointerStrength>0.01||Math.abs(shift.x)+Math.abs(shift.y)>0.05);
-      const cadence=(moving||pulse||activeRef.current)?33:83;
+      const moving=resolved==='field'&&(stroke.length>0||pointerStrength>0.01||now-lastMovement<210||Math.abs(shift.x)+Math.abs(shift.y)>0.05);
+      const cadence=(moving||pulse||activeRef.current)?(width<600?33:20):83;
       if(now-lastFrame>=cadence){lastFrame=now;draw(now);}
       frame=requestAnimationFrame(tick);
     };
@@ -104,16 +145,25 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
       const bounds=container.getBoundingClientRect();
       return {x:Math.max(0,Math.min(width,e.clientX-bounds.left)),y:Math.max(0,Math.min(height,e.clientY-bounds.top))};
     };
+    const eligible=(e:PointerEvent)=>!motion.matches&&e.isPrimary!==false&&!(e.target instanceof Element&&e.target.closest('button,input,textarea,select,summary,.inspector,.activity-panel,.modal,.surface-card'));
     const move=(e:PointerEvent)=>{
-      if(motion.matches||e.pointerType==='touch')return;
-      pointer=localPoint(e);pointerInside=true;
+      if(!eligible(e)||e.pointerType==='touch'&&touchId!==e.pointerId){lastPoint=undefined;pointerInside=false;return;}
+      const now=performance.now();pointer=localPoint(e);pointerInside=true;lastMovement=now;
+      if(resolved==='field'){
+        const samples=e.getCoalescedEvents?.()??[];
+        if(samples.length){for(let i=0;i<samples.length;i++){const sample=samples[i],age=Math.max(0,e.timeStamp-sample.timeStamp);addPoint(localPoint(sample),now-age);}}
+        else addPoint(pointer,now);
+      }
     };
-    const leave=()=>{pointerInside=false;};
+    const leave=()=>{pointerInside=false;lastPoint=undefined;};
     const press=(e:PointerEvent)=>{
-      if(motion.matches||e.button!==0)return;
-      const p=localPoint(e);pulse={...p,started:performance.now()};
+      if(!eligible(e)||e.button!==0)return;
+      if(e.pointerType==='touch'){touchId=e.pointerId;lastPoint=undefined;}
+      const p=localPoint(e),now=performance.now();pulse={...p,started:now};pointer=p;pointerInside=true;lastMovement=now;
+      if(resolved==='field')addPoint(p,now);
     };
-    const visibility=()=>{if(document.hidden)stop();else{draw(performance.now());schedule();}};
+    const end=(e:PointerEvent)=>{if(touchId===e.pointerId){touchId=null;leave();}};
+    const visibility=()=>{if(document.hidden){stop();stroke=[];lastPoint=undefined;pointerInside=false;touchId=null;}else{draw(performance.now());schedule();}};
     const motionChange=()=>{stop();setMotion();draw(performance.now());schedule();};
     const observer=typeof ResizeObserver==='undefined'?undefined:new ResizeObserver(resize);
     observer?.observe(container);
@@ -121,13 +171,14 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
     root.addEventListener('pointermove',move,{passive:true});
     root.addEventListener('pointerleave',leave,{passive:true});
     root.addEventListener('pointerdown',press,{passive:true});
+    root.addEventListener('pointerup',end,{passive:true});root.addEventListener('pointercancel',end,{passive:true});
     document.addEventListener('visibilitychange',visibility);
     motion.addEventListener('change',motionChange);
     setMotion();resize();schedule();
     return()=>{
       disposed=true;stop();observer?.disconnect();
       window.removeEventListener('resize',resize);
-      root.removeEventListener('pointermove',move);root.removeEventListener('pointerleave',leave);root.removeEventListener('pointerdown',press);
+      root.removeEventListener('pointermove',move);root.removeEventListener('pointerleave',leave);root.removeEventListener('pointerdown',press);root.removeEventListener('pointerup',end);root.removeEventListener('pointercancel',end);
       document.removeEventListener('visibilitychange',visibility);
       motion.removeEventListener('change',motionChange);
     };

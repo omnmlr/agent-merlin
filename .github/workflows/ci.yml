@@ -162,10 +162,10 @@ jobs:
           test -x "$MERLIN_CHROMIUM_EXECUTABLE"
           npm run test:browser:voice
 
-      - name: Browser QA for Nocturne visual and contextual controls
+      - name: Browser QA for Aurora visual and contextual controls
         timeout-minutes: 5
         env:
-          MERLIN_SCREENSHOTS: ${{ runner.temp }}/merlin-nocturne-screenshots
+          MERLIN_SCREENSHOTS: ${{ runner.temp }}/merlin-aurora-screenshots
         run: |
           set -euo pipefail
           export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
@@ -228,3 +228,11 @@ jobs:
           export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:intent-evidence
+
+      - name: Browser QA for standalone public workspace subpath
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:subpath

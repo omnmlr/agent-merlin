@@ -64,55 +64,44 @@ as such and never presented as model inference.
   Revoked authorization dismisses private context. No automatic retry of
   ambiguous operations; Core rechecks owner authorization before provider RPC.
 
-## Visual system: Nocturne
+## Visual system: Aurora
 
-The canvas uses a true black, sparse, pointer-responsive **Field** dot grid.
-Its single inert canvas is resolution-capped, draws at modest idle/interaction
-cadences, pauses in hidden documents, and displays a static grid for reduced
-motion. No external fonts, art, graphics services, or generated audio are
-required.
+The workspace rests on a true-black sparse Field grid. Pointer motion and
+touch strokes temporarily paint an iridescent glow through the dots, then fade
+back to black. The original animated wizard from `@merlin/presence-visual`
+is mounted once, with a WebGL2 renderer and a local Canvas fallback, and
+changes appearance for real interface states. The composer and microphone
+are hidden at rest; tap the presence or use its accessible keyboard control
+to summon the liquid-glass composer. Closing it preserves an unsent draft.
+The renderer pauses when hidden and has a static reduced-motion mode; the
+keyboard focus indicator remains visible when appropriate.
 
-The centered, CSS-native silver-blue presence floats above the conversation
-island when the workspace is empty and compresses into the composer beside
-working surfaces. Its label and animation respond to actual microphone permission, local recording, preview,
-consent, recorded transcription, pending Core requests, observed worker state, pending approvals, interruption
-requests and actual Core receipts. Neither a local fixture nor an unobserved
-worker is represented as live inference. An observed completed turn is not
-a claim that its task or regression passed. Reduced motion removes all
-ambient and reveal animation, while preserving the state text.
+Status text distinguishes local fixture activity, recorded speech, requests,
+observed worker state, approvals, interruption and actual Core receipts.
+Neither fixture activity nor an observed completed turn establishes live
+inference or successful verification. Contextual controls appear for the
+selected surface and real pending approval instead of a permanent dashboard.
+Desktop inspection reserves space for the active content; mobile uses a sheet.
+All approval and authority checks remain unchanged.
 
-The canvas is the focal area. Desktop context drawers reserve their own
-space instead of covering the active primary surface; secondary documents
-collapse to their accessible focusable titles while inspecting other content.
-On narrow devices, the contextual sheet reveals the selected scope above the
-composer. When an actual approval becomes pending, the review action appears
-before ordinary controls. The exact review preserves the original instruction,
-scope, IDs, operation, digest and decisions; full canonical properties are
-available through a native disclosure. Closing the review restores normal
-worker controls. All APIs and authority checks remain unchanged.
-
-Run the additional actual Chromium visual/interaction verification:
+The visual and public-subpath tests run actual Chromium:
 
 ```sh
 npm run build -w @merlin/web
 CHROMIUM_PATH=/path/to/chromium npm run test:browser:visual -w @merlin/web
-# Optional real screenshot sequence (silent, no provider calls):
-MERLIN_VISUAL_RECORD=1 MERLIN_SCREENSHOTS=/tmp/merlin-visual   CHROMIUM_PATH=/path/to/chromium npm run test:browser:visual -w @merlin/web
+CHROMIUM_PATH=/path/to/chromium npm run test:browser:subpath -w @merlin/web
 ```
 
-At the visual source checkpoint `976fe11124bda50334d8934e63eddc26625fc1e4`,
-the production build, strict root typecheck and **232/232** root tests
-(including **19/19** web tests) passed. All four existing actual Chromium
-browser suites and the additional visual browser suite passed. The synthetic
-reservation replay still reports the independently expected 4/5 regression
-result; no repair was fabricated. The visual branch is offered for review,
-not a live deployment.
+For a public static demo deployed with the landing page, build a separate
+browser-only fixture with `VITE_MERLIN_PUBLIC_FIXTURE=1` and Vite
+`--base=/workspace/`. Both direct `/workspace/` and the landing CTA
+`/workspace/?fixture=1` force this explicitly labeled local fixture.
+The public build does not expose connection credentials or invoke Core,
+provider APIs, or live inference. The private authenticated build remains
+separate. Font assets are local and their original SIL OFL text is preserved
+in `licenses/` and distributed in `public/fonts/OFL-notices.json`.
 
-The optional frame manifest records real elapsed screenshot times, suitable
-for a local silent FFmpeg export. The test checks actual black canvas,
-pointer interaction, reduced-motion pixel stability, scoped synthetic worker
-approval, non-overlapping desktop inspection and the mobile sheet. It does
-not simulate live model work, sponsor access, or a completed transcription.
+See the root integration report for verification against current main.
 
 ## Private recorded voice notes
 
@@ -274,3 +263,92 @@ real disabled preview host, and verifies mobile rendering and absence of
 external requests or bearer-bearing preview document requests. The authored
 fixture uses a deterministic first sage and second clay design to illustrate
 real revision replacement, not a claim of AI inference.
+
+## Aurora workspace design (review candidate)
+
+Aurora replaces the permanently open chat-like composer and left tool rail
+with a compact, state-driven presence. Tap the presence or press Ctrl/⌘+K to
+open typing and explicit voice controls. Escape or Collapse returns to the
+compact state with any unsent draft kept in tab memory. Drafts are scoped to
+the current connection and workspace; connecting a different authority
+clears them. The microphone remains off until Record is explicitly pressed in
+the existing private voice review. Directions are never automatically sent to
+an agent. Required approval review is independently discoverable when an
+observed approval is pending, including while the composer is collapsed.
+Workspace options expose tools, activity, requirements and managed sessions
+only on demand. Exact operation coordinates and canonical selection data
+remain available via accessible disclosures without changing authorization.
+
+Typeface binaries are original self-hosted OFL-1.1 webfonts, verified from
+publisher repositories; full plain-text licenses are in [`licenses/`](licenses/) and identical complete notice text is distributed alongside the fonts in [OFL-notices.json](public/fonts/OFL-notices.json):
+
+- Instrument Serif regular and italic: [Instrument/instrument-serif](https://github.com/Instrument/instrument-serif/tree/65c0ef225f386a3c7e87570a4aa9cc0262c2fd81), copyright 2022 Instrument Serif Project Authors.
+- Instrument Sans variable width/weight: [Instrument/instrument-sans](https://github.com/Instrument/instrument-sans/tree/7fa22308a3d0c94ee2b3cd537a1196b65db34a3e), copyright 2022 Instrument Sans Project Authors.
+
+Fonts are served solely by the local app; no runtime font/CDN/provider access.
+The original CSS-native presence fallback is inert and reduced-motion safe.
+The visual check uses actual desktop/mobile Chromium, explicit compact
+expand/collapse/keyboard/draft retention, exact managed review with pending
+approval visible independently, and selected-surface/drawer non-overlap. This
+is a review candidate, not a public deployment or live-model result.
+
+The newest user-directed refinement is a sparse true-black dot field that
+responds to actual mouse or touch swipes with a softly spectral paint trail.
+A bounded 72-point motion history resamples real input, fades entirely within
+1.2 seconds, and never paints when reduced motion is enabled. No content input
+or workspace scrolling on actual surfaces is intercepted. The living compact
+familiar and the liquid-glass command bloom are original code-native visuals;
+the same presence stays mounted through reversible open/close, with no
+text field at rest. Touch brush, departed-cursor trail pixels, complete decay,
+reduced-motion stability, and the compact workflow are actual browser checks.
+
+### Public static landing-site demo without Core
+
+To distribute only the local browser fixture at a same-origin subpath, build
+explicitly with `VITE_MERLIN_PUBLIC_FIXTURE=1 npm run build -w @merlin/web --
+--base=/workspace/` (keep the two hyphens on the same shell command). This build
+forces standalone local mode even without a query string, does not probe
+Core, and exposes no connection or local bearer input. Its `Local fixture`
+status is noninteractive. The landing call-to-action may point to
+`/workspace/?fixture=1`; Vite serves all fonts, SVG symbols and code under
+the build prefix. This is not a live account or inference path. The normal
+unflagged development/Core build remains separately authenticated. Run
+`npm run test:browser:subpath -w @merlin/web` with local Chromium to verify an
+actual temporary production build and both routes, with no external or API
+calls. No deployment or remote infrastructure change is performed.
+
+The workspace uses the verified original Conjuring Loop identity and command
+symbols at `assets/brand` checkpoint `e50aa1bd3372f3a02a5a5caf119e49bb222bd1f7`.
+The exact same-origin static sprite is copied into `public/brand/`; see the
+source directory's provenance and OFL notices. The original self-hosted
+Instrument fonts retain their complete licenses (verbatim upstream text, including original line whitespace). The normal workspace uses `@merlin/presence-visual` for
+actual compact procedural art and its own 2D fallback; a separate original
+SVG magical familiar remains available if the renderer cannot initialize.
+The visual state is mapped only from the observed turn/approval/recording
+state, and a listening level is supplied only from actual measured PCM peak
+inside the private recorded-voice dialog. Hidden or unmounted renderers pause
+or dispose, and system reduced motion freezes both field and familiar.
+
+Final procedural wizard source pin: `7c0c675327f0425df9cf415752a67a37ee0af63f`
+(package-owned lane; root integration reconciles the workspace dependency and
+lockfile). Optional `MERLIN_AURORA_RECORD=1` on the local visual browser suite
+records genuine chronological CDP screencast frames with real elapsed
+timestamps for a silent review video; no synthetic intermediate images.
+
+The public build distributes complete OFL notices in inert JSON so the existing
+closed evidence-bundle MIME allowlist can retain every built asset unchanged.
+Plain-text copies remain in `apps/web/licenses/`; no evidence checks were
+relaxed and no notice text was removed.
+
+Final visual verification on the exact Studio wizard pin and this web lane:
+all 13 actual Chromium suite invocations passed (standalone, authenticated
+Core, managed worker, intent, visual/pointer/touch, evidence 6/6, immutable
+publisher, managed preview client and canvas, voice runtime and UI, procedural
+presence, and public fixture subpath). The direct web unit suite is 25/25;
+the full local dependency-integrated suite was 271/271, and the real baseline
+reservation replay remains the intentional 4/5 mismatch. The final app bundle
+was independently accepted by the unchanged pinned evidence runtime, digest
+`645a730a58b3d94c405c507a81e5980c723a9bb57bf7ff8df272d7742d48632d`.
+Keyboard Escape restores visible focus; pointer dismiss leaves the compact
+wizard unboxed. Actual mobile swipes decay back to the brighter sparse neutral
+black grid. No external provider, real microphone, or deployment was used.
