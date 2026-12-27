@@ -117,6 +117,7 @@ export interface Workspace {
   requirements: Requirement[];
   agents: Agent[];
   cursor: number;
+  managed?: import('./managed.ts').ManagedFacts;
 }
 export function parseAgent(raw: unknown, projectId: string): Agent {
   const a = agent.parse(parseJson(raw));

@@ -4,7 +4,7 @@ import type { Agent, Catalog, Fact, Proposal, Suggestion, Workspace } from './bo
 import type { DispatchFence, Schedule, SchedulingPolicy } from './scheduler.ts';
 
 export type Anchor = { surfaceId: string; revision: number; objectId?: string };
-export type Phase = 'queued' | 'running' | 'stopping' | 'waiting' | 'verified' | 'review'
+export type Phase = 'queued' | 'running' | 'stopping' | 'waiting' | 'verified' | 'review' | 'completed'
   | 'blocked' | 'unknown' | 'regressed' | 'failed' | 'superseded' | 'cancelled';
 export interface Job {
   id: string;
@@ -16,6 +16,7 @@ export interface Job {
   toolBinding?: string;
   blockedBy?: string[];
   assignment?: { workerId: string; resource: string };
+  managed?: import('./managed.ts').ManagedTask;
   controlIssue?: 'reconcile_session' | 'unmatched_turn';
   after: string[];
   replaces?: string;
@@ -35,6 +36,8 @@ export interface Job {
     reviewEventId?: string;
     human?: 'pending' | 'approved' | 'rejected';
     artifactRevision?: number;
+    verificationId?: string;
+    bundleSha256?: string;
     measurements?: { objectId: string; property: string; actual: Fact['value']; passed: boolean }[];
     actions?: { actionId: string; expectedRevision: number; resultRevision: number }[];
   };
@@ -71,6 +74,8 @@ type Managed =
 export type Command = {
   requestId: string; projectId: string; projectRevision: number; jobId: string; basis: string;
   fence?: DispatchFence;
+  previousTurnId?: string | null;
+  review?: import('./managed.ts').ReviewedPlan;
 } & (Managed | { kind: 'action'; request: ActionRequest });
 
 export type Receipt =

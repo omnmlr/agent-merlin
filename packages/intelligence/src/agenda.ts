@@ -3,6 +3,7 @@ import { digest, type Agent, type Registry } from './boundary.ts';
 import type { Command, Job, Next, State, ToolProposal } from './types.ts';
 import { agent, conflicts, contextKey, currentTarget, job, name, surface, valueAt } from './workspace.ts';
 import { budgetIssue, fenceFor, occupied } from './scheduler.ts';
+import { followupIssue } from './managed.ts';
 
 const blocked = (reason: string, j?: Job): Next =>
   ({ kind: 'blocked', reason, ...(j ? { jobId: j.id } : {}) });
@@ -56,6 +57,7 @@ function control(s: State, j: Job, kind: 'interrupt' | 'steer'): Next {
   const base = { sessionId: a.sessionId, threadId: a.threadId, expectedTurnId: a.activeTurnId };
   if (kind === 'steer' && a.reviewIds?.length) return blocked('worker_review_requested', j);
   if (kind === 'interrupt') return { kind: 'dispatch', command: { ...ticket(s, j.id, kind), ...base, kind } };
+  if (j.managed && j.managed.revision !== s.workspace!.project.revision) return blocked('stale_project', j);
   if (j.target && !currentTarget(s, j)) return blocked('stale_target', j);
   const edit = j.edits.find(e => !e.delivered)!;
   return { kind: 'dispatch', command: {
@@ -70,6 +72,8 @@ function available(a: Agent): boolean {
 }
 
 function ready(s: State, r: Registry, j: Job): Next {
+  const issue = followupIssue(s, j);
+  if (issue) return blocked(issue, j);
   if (j.replaces && !['superseded', 'verified', 'regressed'].includes(job(s, j.replaces)?.phase ?? '')) {
     return quiet('awaiting_terminal');
   }
@@ -126,6 +130,8 @@ function ready(s: State, r: Registry, j: Job): Next {
   if (prompt.length > 24000) return blocked('handoff_too_large', j);
   return { kind: 'dispatch', command: {
     ...ticket(s, j.id, 'submit'), kind: 'submit', sessionId: a.sessionId, threadId: a.threadId, prompt,
+    ...(s.schedule ? { previousTurnId: a.lastTurnId } : {}),
+    ...(j.managed?.review ? { review: j.managed.review } : {}),
     target: j.target, selection: j.selection ?? null,
   } };
 }
@@ -144,6 +150,7 @@ function choose(s: State, r: Registry): Next {
   }
   if (s.uncertain.length && !s.schedule) return blocked('unknown_admission');
   if (s.resumeSession && !s.paused && s.speech?.closed !== false && !s.question && !s.planning) {
+    if (s.uncertain.some(c => c.kind === 'resume' && c.sessionId === s.resumeSession)) return blocked('unknown_admission');
     const worker = agent(s, s.resumeSession);
     if (!worker) return blocked('unknown_session');
     if (worker.connection === 'attached') return blocked('already_attached');

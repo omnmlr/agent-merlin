@@ -7,6 +7,7 @@ import {
 import { bounded, Inbox } from './inbox.ts';
 import { Journal, flag } from './journal.ts';
 import { reserve, schedulingPolicy } from './scheduler.ts';
+import { parseManagedFacts, recordOrder, type ManagedOrder } from './managed.ts';
 import { approvalBasis, compileObserved, replay, type Capture, type Compilation } from './proof.ts';
 import { applyReceipt, validateReceipt } from './receipts.ts';
 import type { Command, Host, Next, Options, Receipt, State } from './types.ts';
@@ -62,6 +63,12 @@ export class Intelligence {
     await receiving;
     return this.next();
   }
+  order(input: ManagedOrder) {
+    check(!this.#closed, 'closed');
+    const result = recordOrder(this.#db, this.#registry, input, this.#fresh);
+    if (result === 'recorded') this.#preflight?.abort();
+    return result;
+  }
   notice(event: Event) { this.#inbox.notice(event); }
   offer(offer: Suggestion) {
     check(this.#fresh && this.#state.workspace?.cursor === this.#state.frontier, 'refresh_required');
@@ -76,6 +83,7 @@ export class Intelligence {
       if (generation !== this.#generation) return { kind: 'blocked', reason: 'refresh_superseded' };
       const w = parseWorkspace(raw, this.#state.projectId);
       const grant = this.#state.schedule;
+      if (grant && raw.managed) w.managed = parseManagedFacts(raw.managed, w);
       if (grant) check(w.agents.every(a => a.mode === grant.policy.mode &&
         this.#registry.workers.some(worker => worker.workerId === a.workerId)), 'foreign_directory');
       this.#db.write('observed', s => reconcile(s, w));

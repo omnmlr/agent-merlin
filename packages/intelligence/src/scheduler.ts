@@ -122,6 +122,9 @@ export function occupied(s: State, registry: Registry) {
   }
   for (const j of s.jobs) {
     if (j.assignment && ['running', 'stopping', 'unknown'].includes(j.phase)) claim(j.assignment.workerId);
+    if (j.assignment && j.managed?.output === 'preview' && j.reason === 'awaiting_publication') {
+      resources.add(j.assignment.resource);
+    }
   }
   for (const c of s.uncertain) if (c.fence) claim(c.fence.workerId);
   return { workers, resources };

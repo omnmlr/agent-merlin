@@ -82,6 +82,7 @@ export function applyReceipt(s: State, c: Command, result: Receipt) {
       j.threadId = result.agent.threadId;
       break;
     case 'submit':
+      if (j.managed) j.managed.admissionId = c.requestId;
       j.sessionId = result.agent.sessionId;
       j.threadId = c.threadId;
       j.turnId = result.turnId!;

@@ -24,3 +24,7 @@ The opt-in Intelligence scheduling policy now uses a private local SQLite lease,
 ### Managed transport checkpoint
 
 Scheduler commit `70dfb81cb48058a892ce2f0504dcdb89a919a933`. The adapter now fences exact predecessors, checks dispatch authorization inside its serializer, preserves pending cancellation across reconnect, filters reordered activity, bounds queued notifications and emits monotonic thread usage. See [adapter extensions](../packages/agent-adapters/README.md#bounded-host-extensions). The first adapter run under simultaneous compilation passed 24/25. Its existing 200 ms lost-response case timed out in subprocess setup. Unchanged isolated rerun `npm test --workspace @agent-merlin/agent-adapters` passed 25/25. `node --experimental-strip-types --test apps/server/test/managed-agents.test.ts` passed 22/22. Both workspace builds passed. No live provider call.
+
+### Scoped orders and output projection checkpoint
+
+Transport commit `28659c9b9112b91c728997b0e9088e073c2b193f`. Added server-internal managed orders, exact local follow-ups, scoped steering, interruption, replacement, acceptance and evidence facts to the existing Intelligence engine. A task accepted by its owner is distinct from a verified dependency. The active proof is invalidated when the pin advances or access is lost. `npm run build --workspace @merlin/intelligence` and `npm test --workspace @merlin/intelligence` passed 81/81, no skips. Seven order tests use the package Lab. These contracts still need a trusted Core host and real browser qualification.

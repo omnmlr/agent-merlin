@@ -12,9 +12,13 @@ export function briefing(s: State, fresh: boolean, next: Next) {
     worker: j.sessionId, turn: j.turnId, reason: j.controlIssue ?? j.reason,
     skill: j.request.kind === 'work' ? j.request.skill : j.request.capability,
     undeliveredCorrections: j.edits.filter(e => !e.delivered).length,
-    intentId: j.intentId,
+    intentId: j.intentId ?? j.managed?.review?.requirementId,
+    ...(j.managed ? { workerId: j.assignment?.workerId, threadId: j.threadId,
+      predecessor: j.managed.predecessor, output: j.managed.output, terminal: j.managed.terminal,
+      publicationId: j.managed.publicationId, acceptance: j.managed.acceptedBy } : {}),
     evidence: j.evidence && {
       revision: j.evidence.revision, verdict: j.evidence.verdict, human: j.evidence.human, issues: j.evidence.details,
+      ...(j.managed ? { verificationId: j.evidence.verificationId, bundleSha256: j.evidence.bundleSha256 } : {}),
     },
   }));
   return structuredClone({
@@ -39,6 +43,15 @@ export function briefing(s: State, fresh: boolean, next: Next) {
       lastItem: a.activity, observedReviewRequests: a.reviewIds ?? [],
     })) ?? [],
     commitments,
+    ...(w?.managed ? {
+      publications: w.managed.publications.map(p => ({
+        ...p, artifact: {id:p.artifact.id, revision:p.artifact.revision, sha256:p.artifact.sha256},
+        current: observed && !p.revoked && w.surfaces.some(v => v.id === p.surfaceId &&
+          v.revision === p.artifact.revision && v.artifact?.id === p.artifact.id && v.artifact.sha256 === p.artifact.sha256),
+      })),
+      pins: w.managed.approved.map(p => ({requirementId:p.requirementId, approvalEventId:p.approvalEventId,
+        objectId:p.objectId, surfaceId:p.surfaceId, baselineRevision:p.revision})),
+    } : {}),
     constraints: s.protections.map(f => ({ field: name(f), observedEqual: observed ? valueAt(s, f) === f.value : null })),
     requirements: s.intents.map(i => ({ id: i.id, status: i.status,
       humanCriteria: Array.isArray(i.spec.preferences) ? i.spec.preferences.length : 0 })),
