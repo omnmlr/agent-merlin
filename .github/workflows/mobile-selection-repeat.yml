@@ -1,0 +1,44 @@
+name: Mobile and desktop selection repeat (sandboxed)
+on:
+  push:
+    branches: [mira/mobile-selection-repeat]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck && npm run build && npm test
+      - name: Verify stock sandbox-enabled Chrome
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH=/opt/google/chrome/chrome
+          test -x "$CHROMIUM_PATH"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,chromiumSandbox:true});
+          try{
+            const page=await browser.newPage();await page.goto('chrome://sandbox');
+            const summary=await page.locator('body').innerText();
+            assert.match(summary,/adequately sandboxed/i);
+          }finally{await browser.close();}
+          NODE
+      - name: Four independent actual desktop and mobile visual QA runs
+        env:
+          CHROMIUM_PATH: /opt/google/chrome/chrome
+        run: |
+          set -euo pipefail
+          for round in 1 2 3 4; do
+            echo "=== Browser repetition $round/4 ==="
+            npm run test:browser:visual
+          done
