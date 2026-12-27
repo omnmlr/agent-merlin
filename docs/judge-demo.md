@@ -3,7 +3,7 @@
 Merlin's purpose is to turn agent work into something a person can see, direct
 and verify. Start with the interaction, then inspect the evidence behind it.
 The older public preview, historical main checkpoint, private Fly fixture,
-separate native speech receipts and current unmerged release candidate are
+separate native speech receipts and current qualified merged source are
 distinct milestones. None is presented as a complete live-model or live-call
 qualification.
 
@@ -19,7 +19,7 @@ the work itself.
 This is the older **v2 static, browser-local fixture**, not a public Sprite or
 model endpoint. No sign-in, provider or private Core is required. The actual
 interaction changes the local preview; it does not simulate live agent work.
-The public preview has not been updated to the current release candidate.
+The public preview has not been updated to the current merged source.
 
 To reproduce the source version, use Node 24.24.0 and the committed lockfile:
 
@@ -36,13 +36,15 @@ fixture; selecting, editing and recording a private local note do not invoke
 a live agent. Stop the dev server with Ctrl+C. See
 [public workspace mode](../apps/web/README.md) for the separate offline build.
 
-The current candidate includes these additional local-only interactions:
+The qualified merged source includes these additional local-only interactions:
 
 - **Ink:** in Inspect mode, select **Circle object** and draw a closed circle
   around one visible fixture object. The selection is scoped to that surface
   and revision; ambiguous, cancelled or stale strokes do not apply edits.
   Tests cover exact scope/token freshness and reject stale receipts. A separate
-  approved action is still required to change the object.
+  approved action is still required to change the object. **Choose object**
+  offers an explicit recovery path if the preview misses the click. It lists
+  fully visible registered objects and never auto-selects or changes them.
 - **Christmas mode:** expand Merlin's controls, type `Turn on the Christmas lights`
   and submit. The optional lights, tinsel and ugly knitted jumper appear;
   `Turn Christmas mode off` restores the default. The compiled local browser
@@ -61,7 +63,7 @@ the [actual hosted CI run](https://github.com/omnmlr/agent-merlin/actions/runs/5
 completed successfully with all 35 steps. The counts describe the hosted
 workflow steps, not a model benchmark.
 
-The current integrated release candidate
+The historical integrated release candidate
 [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848)
 passed [all six hosted qualification lanes](https://github.com/omnmlr/agent-merlin/actions/runs/52125641296):
 434 root tests (workspace, integration, Sprite and offline voice compatibility),
@@ -69,7 +71,41 @@ strict TypeScript and normal/staging/site builds, sandboxed fixture UI and
 evidence, landing/staging authentication, and both unchanged owner-design
 tests. This is source qualification, not production deployment or live
 provider proof. Earlier browser harnesses that disable the sandbox are
-[explicitly excluded from this candidate's new evidence](../.github/QUALIFICATION.md).
+[explicitly excluded from that candidate's new evidence](../.github/QUALIFICATION.md).
+
+The exact source of [PR 6](https://github.com/omnmlr/agent-merlin/pull/6),
+[39b5c89](https://github.com/omnmlr/agent-merlin/commit/39b5c89d93fafa33b731c41a8bdab2d9d5c8e3cc),
+passed [37/37 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52132567820).
+The verified merge [7882156](https://github.com/omnmlr/agent-merlin/commit/78821561056268a3aa62d81f2990d900fd57e259)
+has a zero-file diff from that exact PR head and passed
+[37/37 natural main quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52134607285).
+Those logs show the protected browser visual gate and actual natural touch tap,
+explicit visible named-object selection without synthetic click, and local public
+fixture with no credential controls or external/API/WebSocket requests.
+
+That earlier main CI static build produced 23 files with a checked tree digest.
+
+The later [PR 8 main push](https://github.com/omnmlr/agent-merlin/actions/runs/52140358559)
+passed 37/37 steps with the bounded offline voice components. [PR 9](https://github.com/omnmlr/agent-merlin/pull/9),
+exact source [a5836a2](https://github.com/omnmlr/agent-merlin/commit/a5836a27093ed62a0f8b3ab3b3fae21ecdb63c8d),
+passed [37/37 natural PR steps](https://github.com/omnmlr/agent-merlin/actions/runs/52140730334).
+Its merge [7b7c560](https://github.com/omnmlr/agent-merlin/commit/7b7c56042206a4ec439461d6f28f640bff95f5fb)
+was verified with zero-file source diff and passed
+[37/37 natural main steps](https://github.com/omnmlr/agent-merlin/actions/runs/52142148446).
+[PR 10](https://github.com/omnmlr/agent-merlin/pull/10) passed [37/37 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52143335601); its merge [9bc17ae3](https://github.com/omnmlr/agent-merlin/commit/9bc17ae3e16670f96c02452ea77490d900cb0e98) has zero-file source diff. It adds recovered Astra orchestration contracts and synthetic managed-worker tests, not live agent execution. The combined review candidate adds an isolated scheduled fixture host and a local-only preview archive fixture host; neither is in the last qualified main reference, and combined browser qualification is pending.
+
+The earlier 7b7c560 main CI static build produced exactly **23 files,
+2,999,890 bytes** with SHA-256 tree digest:
+
+```text
+af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c
+```
+
+This is CI evidence for the exact source and build output, not a live endpoint,
+deployed public artifact or approval to publish. The ordinary authenticated web
+output stayed byte-identical. The [public inventory preflight](../apps/landing/README.md#public-release-inventory-preflight)
+should be rerun for the exact locally reviewed build before any separately
+authorized transfer; never substitute this historical CI digest for a new build.
 
 ```sh
 npm run typecheck
@@ -102,10 +138,15 @@ synthetic app-server subprocess, not a one-command production launcher.
   selection identity blocks verification. See
   [intent evidence integration](intent-evidence-host-integration.md).
 - The historical local audio gate transported measured PCM frames and stopped
-  scheduled playback on interruption. This is distinct from the candidate's
+  scheduled playback on interruption. This is distinct from the local
   simulated call controls and separate private native speech operations.
   Synthetic WebSocket speech is **not** live STT, TTS or model inference. See
-  [streaming integration](streaming-voice-integration.md).
+  [streaming integration](streaming-voice-integration.md). The newer
+  [combined offline voice qualification](combined-offline-voice-qualification.md)
+  separately tests the synthetic relay, local SQLite admission and browser
+  silent PCM scheduling/drain/interruption. These tests do not prove a single
+  integrated call, real microphone recording, upstream transport or production
+  agent workflow. The browser module is not connected to App or Core.
 - The message-service replay deliberately catches a known cancellation defect
   (4/5 behavior groups pass). Its successful harness exit records the
   mismatch, not an agent repair. For persistent Core state and reconnect,
@@ -121,7 +162,7 @@ infrastructure and fixture milestone, not just an offline deployment plan.
 The release also has its own [successful hosted CI run](https://github.com/omnmlr/agent-merlin/actions/runs/52091603407).
 
 The private Sprite fixture release is **not** the public preview or current
-release candidate. Its checked build/ingress does not establish live model
+merged source. Its checked build/ingress does not establish live model
 inference, managed-agent execution or a complete live call. Private ingress is
 not a public reviewer endpoint. Account identifiers, private URLs, credentials
 and private ingress records are intentionally not included in source control.
@@ -136,18 +177,19 @@ or an extension of the earlier fixture CI. They establish bounded real STT/TTS
 operations only; they do not establish continuous model-driven speech,
 full-duplex calling, completed live-agent qualification or prize eligibility.
 
-### Current structured-design release candidate
+### Qualified structured-design source
 
 The earlier [674dca6](https://github.com/omnmlr/agent-merlin/commit/674dca6b1af5249e797e16ce5f27085af2ec5cdd)
 was a separate development checkpoint with 402 ordinary tests and local
 signed-mock HTTPS browser qualification. Its hosted guard was then blocked.
-The current integrated [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848)
+The historical integrated [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848)
 source candidate has since qualified the **unchanged** hosted owner guard,
 2/2 tests, in the six-lane CI cited above. The official Google-signed Chrome
 archive and extracted executable were hash-verified; the executable and all
 ancestors were root-owned and protected; Chrome reported active PID/network
 namespaces, seccomp-BPF/TSYNC and adequate sandboxing with no disabling flags.
-This is **not** main, a public release or a production deployment.
+The later qualified main source reran those unchanged owner tests. These
+source checks are **not** a public release or a production deployment.
 
 The bounded owner-only scenario creates a typed design document, selects
 the primary button and independently measures it. An unsupported correction
@@ -174,9 +216,9 @@ tests or private fixture deployment alone.
 | Integration | Evidence available | Live qualification still missing |
 | --- | --- | --- |
 | Fly Sprites | Actual private fixture release build, 11 integration checks and private ingress, plus native short speech operations observed separately | Actual model/managed-agent run combining a scoped connector with persistent agent work after observed wake |
-| Box | Scoped synthetic upload/readback, immutable hash pin and stale/tampered denial | Authorized dedicated connector/folder and actual artifact archive with verified hash readback |
-| Pinecone | Canonical approved-requirement synthetic index/search workflow and scope filtering | Real scoped upsert and retrieval matching the approved revision |
-| Deepgram | Consented local WAV/word-timing and buffered speech tests; separately operator-observed actual native STT (2.355s synthetic sentence) and finite Draco TTS on a private Fly Sprite | Full model-driven agent call, actual continuous duplex provider voice, and integration into the qualified live workflow; isolated native receipts are not a public demonstration |
+| Box | Scoped synthetic upload/readback, immutable hash pin, bounded checkpoint/handoff and preview archive contract proof. Provider UI authorization was approved, but Fly connector exchange failed | Usable dedicated connector/folder authorization and actual artifact archive with verified hash readback; no native Box connector is established |
+| Pinecone | Canonical approved-requirement synthetic index/search workflow, scope filtering and separately authorized fixture readback; exact identities and revisions checked | Real scoped upsert, readback and retrieval matching the approved revision; no hosted embedding or actual provider result established |
+| Deepgram | Consented local WAV/word-timing and buffered speech tests; synthetic voice relay/admission and local silent-PCM playback; separately operator-observed actual native STT (2.355s synthetic sentence) and finite Draco TTS on a private Fly Sprite | Full model-driven agent call, actual continuous duplex provider voice, and integration into the qualified live workflow; isolated native receipts are not a public demonstration |
 | WorkOS | Local signed-token/session tests over HTTPS, ACL and revocation | Actual isolated staging sign-in, tenant/role enforcement and real provider revocation |
 
 Actual model and managed-agent provider execution, real WorkOS sign-in,
