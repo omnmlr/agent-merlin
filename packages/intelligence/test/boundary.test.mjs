@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { temporary } from './world.mjs';
 import { parseInput, parseWorkspace, parseCatalog, digest } from '../src/boundary.ts';
 import { Journal } from '../src/journal.ts';
 
-export function temporary(t) {
-  const root = resolve('.local');
-  mkdirSync(root, { recursive: true });
-  const path = mkdtempSync(resolve(root, 'run-'));
-  t.after(() => rmSync(path, { recursive: true, force: true }));
-  return path;
-}
 
 test('shared protocol ingress rejects malformed actor/control data and active content', () => {
   const value = { projectId: 'p', actorId: 'a', id: 'u', seq: 1, body: { kind: 'text', text: 'Build tests' } };
