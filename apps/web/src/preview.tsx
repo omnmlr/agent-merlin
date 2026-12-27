@@ -73,12 +73,13 @@ function fixtureDocument(channel: string) {
 }
 
 export function trustedPreviewPath(uri: string): string | undefined {
-  // Only the same-origin, explicitly designated preview/artifact routes are
-  // embeddable. An opaque-origin sandbox denies auth/storage access.
+  // Protected /preview/ pins require WorkspacePreviewFrame's exact canonical
+  // validation and ticket. They may never fall back to this scripted renderer.
+  // Other explicitly designated artifact routes remain opaque-origin sandboxed.
   if (!uri.startsWith('/') || uri.startsWith('//')) return;
   try {
     const url = new URL(uri, 'https://merlin.invalid');
-    if (url.origin !== 'https://merlin.invalid' || !/^\/(api\/artifacts|preview)\//.test(url.pathname) || url.search || url.hash) return;
+    if (url.origin !== 'https://merlin.invalid' || !/^\/api\/artifacts\//.test(url.pathname) || url.search || url.hash) return;
     return url.pathname;
   } catch { return; }
 }

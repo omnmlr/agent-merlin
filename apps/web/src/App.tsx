@@ -6,6 +6,8 @@ import { presenceState } from './presence';
 import type { VoicePresentation } from './presence';
 import { Modal } from './Modal';
 import { VoicePanel } from './VoicePanel';
+import { WorkspacePreviewFrame } from './WorkspacePreview';
+import { currentWorkspacePreview, previewKey, WORKSPACE_PREVIEW_ID } from './preview-client';
 import type { Agent } from './managed';
 import { ManagedPanel } from './ManagedPanel';
 import { storedCursor, rememberCursor } from './managed';
@@ -106,6 +108,7 @@ export function App(){
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [connectionBusy,setConnectionBusy]=useState(false);
+  const [workspaceChanging,setWorkspaceChanging]=useState(false);
   const [feedback,setFeedback]=useState<WorkspaceEvent|undefined>();
   const [initialLoading,setInitialLoading]=useState(true);
   const epoch=useRef(0);
@@ -118,6 +121,8 @@ export function App(){
   const projectMenuRef=useRef<HTMLDivElement>(null);
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
+  const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
+  const scopedStatus:LinkStatus=workspaceChanging?'connecting':status;
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
   const closeVoice=()=>{voiceScope.current=null;setVoiceOpen(false);setVoicePresence(null);};
   useEffect(()=>{
@@ -126,12 +131,14 @@ export function App(){
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
   const clearContext=()=>{closeVoice();clearSelection();setFocused(null);setProjectMenu(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
-    const run=++epoch.current;closeVoice();
-    const list=await next.listProjects();
-    const target=list.find(p=>p.id===prefer)||list[0];
-    const data=target?await next.getProject(target.id):null;
-    if(run!==epoch.current)return;
-    latestClient.current=next;snapRef.current=data;setClient(next);setProjects(list);setSnapshot(data);setStatus(next.mode==='fixture'?'fixture':'connecting');setBusy(false);clearContext();
+    const run=++epoch.current;closeVoice();setWorkspaceChanging(true);
+    try{
+      const list=await next.listProjects();
+      const target=list.find(p=>p.id===prefer)||list[0];
+      const data=target?await next.getProject(target.id):null;
+      if(run!==epoch.current)return;
+      latestClient.current=next;snapRef.current=data;setClient(next);setProjects(list);setSnapshot(data);setStatus(next.mode==='fixture'?'fixture':'connecting');setBusy(false);clearContext();
+    }finally{if(run===epoch.current)setWorkspaceChanging(false);}
   };
   useEffect(()=>{
     let cancelled=false;
@@ -183,11 +190,26 @@ export function App(){
   const safeReceipt=(message:string)=>{setReceipt(message);setError('');};
   const switchProject=async(id:string)=>{
     if(!client)return;
-    const run=++epoch.current;clearContext();setBusy(true);
+    const run=++epoch.current;clearContext();setBusy(true);setWorkspaceChanging(true);
     try{const next=await client.getProject(id);if(run===epoch.current){snapRef.current=next;setSnapshot(next);}}
     catch(e){if(run===epoch.current)setError(formatError(e));}
-    finally{if(run===epoch.current)setBusy(false);}
+    finally{if(run===epoch.current){setBusy(false);setWorkspaceChanging(false);}}
   };
+  // Only a fresh, matching, canonical snapshot may refresh a published surface.
+  // Late publication/ticket responses never pick a different project or auth scope.
+  const refreshWorkspace=useCallback(async(projectId:string)=>{
+    const active=client, run=epoch.current;
+    if(!(active instanceof HttpWorkspace)||latestClient.current!==active||snapRef.current?.project.id!==projectId||workspaceChanging)throw new Error('Workspace changed.');
+    const current=()=>latestClient.current===active&&epoch.current===run&&snapRef.current?.project.id===projectId;
+    try{
+      const fresh=await active.getProject(projectId);
+      if(!current())throw new Error('Workspace changed.');
+      setSnapshot(old=>current()&&old?.project.id===projectId&&(fresh.latestSeq??0)>=(old.latestSeq??0)?{...fresh,events:uniqueEvents([...fresh.events,...old.events])}:old);
+    }catch(error){
+      if(current()&&error instanceof ApiError&&[401,403,404].includes(error.status))setSnapshot(old=>old?.project.id===projectId?{...old,role:undefined}:old);
+      throw error;
+    }
+  },[client,workspaceChanging]);
   const selectObject=useCallback((next:Selection)=>{
     if(!client||snapRef.current?.project.id!==next.projectId)return;
     const current=snapRef.current.surfaces.find(s=>s.id===next.surfaceId);
@@ -302,7 +324,21 @@ export function App(){
     return ()=>latestClient.current===currentClient&&epoch.current===generation&&snapRef.current?.project.id===currentProject&&snapRef.current?.role==='owner'&&
       selectionEpoch.current===selectedGeneration&&(!currentSelection||snapRef.current?.surfaces.find(s=>s.id===currentSelection.surfaceId)?.revision===currentSelection.surfaceRevision);
   };
-  const visible=focused?snapshot?.surfaces.filter(s=>s.id===focused)||[]:snapshot?.surfaces||[];
+  // Adapt only to a committed, validated static preview in the current owner scope.
+  // The user can exit focus to find every other canvas surface; historical loads do not steal focus.
+  const canonicalPreview=useMemo(()=>{try{return snapshot?currentWorkspacePreview(snapshot):null;}catch{return null;}},[snapshot]);
+  const pin=canonicalPreview?previewKey(canonicalPreview.pin):null;
+  const seenPreview=useRef<{project:string;pin:string|null;client:WorkspaceClient|null}|null>(null);
+  useEffect(()=>{
+    if(!snapshot||workspaceChanging)return;
+    const previous=seenPreview.current;
+    seenPreview.current={project:snapshot.project.id,pin,client};
+    if(previous?.project===snapshot.project.id&&previous.client===client&&pin&&previous.pin!==pin&&snapshot.role==='owner'&&status==='live'){
+      setFocused(value=>value===null||value===WORKSPACE_PREVIEW_ID?WORKSPACE_PREVIEW_ID:value);
+    }
+  },[snapshot?.project.id,snapshot?.role,pin,client,status,workspaceChanging]);
+  const allSurfaces=useMemo(()=>[...(snapshot?.surfaces||[])].sort((a,b)=>Number(b.id===WORKSPACE_PREVIEW_ID)-Number(a.id===WORKSPACE_PREVIEW_ID)),[snapshot?.surfaces]);
+  const visible=focused?allSurfaces.filter(s=>s.id===focused):allSurfaces;
   useEffect(()=>{
     if(!receipt||error){setRecentReceipt(false);return;}
     setRecentReceipt(true);const timer=setTimeout(()=>setRecentReceipt(false),1900);return()=>clearTimeout(timer);
@@ -332,12 +368,12 @@ export function App(){
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><span className="empty-kicker"><span className="idle-pin"/> Initializing</span><h1>Opening workspace.</h1><p>Checking the local Core connection.</p></div>
         :visible.length===0?<div className="empty-canvas"><span className="empty-kicker"><span className="idle-pin"/> An open canvas</span><h1>Room for an idea.</h1><p>{isFixture?'Begin with a direction, or open the interactive local example.':'Describe what you want to work on. Your canvas is ready for a direction.'}</p>{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="button secondary" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={14} style={{transform:'rotate(90deg)'}}/></button>}</div>
-        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)}/>)}</div>}
+        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
       </section>
       {isFixture&&snapshot?.surfaces.length!==0&&<div className="canvas-hint"><span className="hint-dot"/>{mode==='inspect'?'Select an object in the preview to direct a change.':'Interact with the working preview. No checkout or real purchase exists.'}</div>}
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
       {panel&&panel!=='agents'&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
-      {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={status} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} onObservedState={setObservedAgent}/>}
+      {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={scopedStatus} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} previewClient={previewClient} refreshWorkspace={refreshWorkspace} onObservedState={setObservedAgent}/>}
       <div className="composer-zone">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}</div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
