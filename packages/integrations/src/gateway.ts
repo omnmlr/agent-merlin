@@ -52,11 +52,23 @@ export class GatewayClient {
   readonly provider: GatewayProvider;
   #base: string;
   #fetch: FetchLike;
+  #kind: "native" | "injected";
   #verified = false;
-  constructor(provider: GatewayProvider, gatewayBaseUrl: string, fetcher: FetchLike = fetch) {
-    this.provider = provider; this.#base = validateGatewayBaseUrl(gatewayBaseUrl, provider); this.#fetch = fetcher;
+  constructor(provider: GatewayProvider, gatewayBaseUrl: string, fetcher?: FetchLike) {
+    if(new.target!==GatewayClient)invalid(provider,"Use a GatewayClient with an explicit injected transport rather than subclassing its dispatch methods.");
+    if(fetcher!==undefined&&typeof fetcher!=="function")invalid(provider,"Invalid connector transport.");
+    this.provider=provider;this.#base=validateGatewayBaseUrl(gatewayBaseUrl,provider);
+    // Omitting the transport means the trusted host runtime's fetch at
+    // construction. An explicitly supplied function is always injected, even
+    // if it is identical to the current global fetch. Neither classification
+    // nor the captured dispatch function can drift after construction.
+    this.#kind=fetcher===undefined?"native":"injected";
+    this.#fetch=fetcher??globalThis.fetch;
+    Object.freeze(this);
   }
+  transportKind(): "native" | "injected" {return this.#kind;}
   availability(): Availability {
+    if(this.#kind==="injected")return {provider:this.provider,state:"connected-unverified",message:this.#verified?"Injected fixture response passed validation; no live provider operation verified.":"Injected fixture transport configured; live provider operations not verified."};
     return {provider:this.provider,state:this.#verified?"verified":"connected-unverified",message:this.#verified?"A real provider operation returned a validated response.":"Configured or discovered; operations not verified."};
   }
   // A provider adapter marks verified only after validating its specific response.
@@ -74,3 +86,19 @@ export class GatewayClient {
   }
 }
 
+
+// Adapter callers may inject only a transport function, not redefine request,
+// validation or status methods after the mode was qualified. Private fields
+// continue to hold mutable response-verification status.
+Object.freeze(GatewayClient.prototype);
+
+/** Check the exact branded immutable gateway used by SponsorWorkflows at
+ * construction and dispatch, not a structural mock or an overridable method. */
+export function assertGatewayTransport(gateway:unknown,provider:GatewayProvider,expected:"native"|"injected"):asserts gateway is GatewayClient {
+  let valid=false;
+  try{
+    valid=gateway!==null&&typeof gateway==="object"&&Object.getPrototypeOf(gateway)===GatewayClient.prototype&&
+      Object.isFrozen(gateway)&&GatewayClient.prototype.transportKind.call(gateway)===expected&&(gateway as GatewayClient).provider===provider;
+  }catch{/* forged objects and proxies have no private gateway brand */}
+  if(!valid)invalid(provider,"Fixture mode requires an immutable injected gateway; live mode requires an immutable native gateway.");
+}
