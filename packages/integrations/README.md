@@ -156,3 +156,18 @@ npm test --workspace @merlin/integrations
 ```
 
 The additional composition tests drive the actual adapter implementations with a stateful, synthetic in-process transport: archive and immutable pin retrieval, byte corruption, ambiguous upload write refusal, stale and forged semantic records, cross-tenant matches, exact consent and timer limits, revocation during inference, no automatic billed-POST retry, concurrent budget exhaustion, missing connector, sanitized host errors, and fixture/live separation. No account operation, provider inference, or external HTTP request occurs in these tests. Host HTTP/UI orchestration and live connector qualification are separate integration steps.
+
+### Deepgram buffered WAV transport normalization
+
+The buffered `/v1/speak` adapter accepts complete, bounded PCM16 mono WAV responses
+(up to 2 MiB and 60 seconds, matching the strict browser reply playback contract).
+One provider-specific streaming header is supported after HTTP completion: the
+canonical 44-byte RIFF/fmt/data layout with RIFF size `0x7fff0024` and data size
+`0x7fff0000`. The adapter copies the buffer and writes exact actual lengths,
+preserving every audio byte, then validates the resulting RIFF. Other sentinel
+pairs, malformed chunks, incorrect sample formats, partial HTTP responses and
+mismatched declared uncompressed body lengths are rejected; no retry or generic
+repair occurs. A successfully completed HTTP stream without a declared length
+cannot prove semantic completeness of the provider's intended speech; it only
+proves receipt of a bounded, structurally valid PCM buffer. Existing consent,
+authorization, transport classification and final delivery checks are unchanged.
