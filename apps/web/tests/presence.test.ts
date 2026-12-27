@@ -38,3 +38,18 @@ test('recording, Core request and explicit managed observation drive actual pres
   assert.equal(presenceState({...idle,managed:{...agent,phase:'cancel-requested'}}).phase,'waiting');
   assert.equal(presenceState({...idle,fixture:true,status:'fixture'}).detail,'Local fixture · no agent');
 });
+
+test('actual voice phases map to honest presence, never fake streaming or an agent prompt',()=>{
+  for(const [voice,expected] of [
+    [{phase:'requesting-permission',mode:'local'},'Microphone permission'],
+    [{phase:'recording',mode:'local'},'Recording'],
+    [{phase:'preview',mode:'fixture'},'Review recording'],
+    [{phase:'approved',mode:'fixture'},'Take approved locally'],
+    [{phase:'transcribing',mode:'fixture'},'Transcribing'],
+    [{phase:'transcript-ready',mode:'fixture'},'Transcript ready'],
+    [{phase:'uncertain',mode:'live'},'Outcome uncertain'],
+    [{phase:'complete-no-transcript',mode:'fixture'},'Transcript unavailable'],
+  ] as const)assert.equal(presenceState({...idle,voice}).label,expected);
+  assert.match(presenceState({...idle,voice:{phase:'transcribing',mode:'fixture'}}).detail,/no live provider/);
+  assert.equal(presenceState({...idle,voice:{phase:'approved',mode:'live'}}).detail,'Not yet uploaded');
+});

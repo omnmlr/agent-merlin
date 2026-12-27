@@ -662,3 +662,78 @@ html,body,#root,.app-shell{background:#000}
  border-top:1px solid #403532;grid-template-columns:repeat(2,minmax(0,1fr));
 }
 .managed-review-actions .button.primary{grid-column:1/-1}
+
+/* Nocturne's private recorded voice workflow. No simulated waveform or
+   provider activity; the level meter is measured PCM peak. */
+.voice-modal{width:min(480px,100%);gap:14px;padding:22px 23px;max-height:min(86dvh,820px);scrollbar-width:thin;scrollbar-color:#343641 transparent}
+.voice-modal .voice-hero{display:flex;flex-direction:column;align-items:center;gap:12px;padding:7px 0 3px;text-align:center}
+.voice-modal .presence,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .presence{
+  position:relative;left:auto;top:auto;transform:none;flex:none;width:76px;height:76px;
+}
+.voice-modal .orb-shell,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .orb-shell{width:62px;height:62px}
+.voice-modal .orb-specular,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .orb-specular{width:43px;height:23px;left:7px;top:5px}
+.voice-modal .orb-aura,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .orb-aura{inset:0;filter:blur(10px)}
+.voice-current{display:grid;gap:7px;justify-items:center;line-height:1.3}
+.voice-current>strong{font-size:19px;font-weight:490;letter-spacing:-.035em;color:#f0f0f4}
+.voice-mode{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:10px;line-height:1.35;letter-spacing:.01em;color:#b3b5c4;padding:5px 8px;border:1px solid #31323a;border-radius:99px;background:#131319;text-align:center}
+.voice-mode i{display:block;width:5px;height:5px;border-radius:50%;background:#a2a5b3;flex-shrink:0}
+.voice-mode.remote i{background:#b7c9ed;box-shadow:0 0 8px #9bb4e444}
+.voice-note-caption{font-size:12px;color:#a5a7b4;line-height:1.65;text-align:center}
+.voice-section{display:grid;gap:10px;padding:12px 0 0;border-top:1px solid #2b2b34;min-width:0}
+.voice-section-top{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
+.voice-section h3{font-size:14px;font-weight:550;letter-spacing:-.01em;color:#ebeaf1}
+.voice-section-top>span{color:#aaaeba;font-size:11px;font-variant-numeric:tabular-nums}
+.voice-record-button{min-height:43px}
+.voice-capture{padding:16px 0 0}
+.voice-time{display:flex;gap:9px;align-items:baseline;justify-content:center;font-variant-numeric:tabular-nums}
+.voice-time>strong{font-size:34px;font-weight:430;letter-spacing:-.06em;color:#eceef7}
+.voice-level{height:6px;border-radius:99px;overflow:hidden;background:#252733;position:relative}
+.voice-level>span{display:block;min-height:100%;border-radius:99px;background:#b6c7e8;transition:width .1s linear}
+.voice-buttons{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+.voice-preview audio{width:100%;height:42px;border-radius:10px}
+.voice-take-meta{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;color:#a9abb7;font-size:11px}
+.voice-detail{min-width:0;color:#acb8d4;font-size:11px;line-height:1.55}
+.voice-detail summary{cursor:pointer;padding:5px 0}
+.voice-detail dl{display:grid;grid-template-columns:76px minmax(0,1fr);gap:4px 9px;margin:7px 0 0;padding:9px;background:#09090d;border:1px solid #272934;border-radius:9px;font-size:10px}
+.voice-detail dt{color:#999baa}.voice-detail dd{margin:0;overflow-wrap:anywhere;color:#c4c8d9}
+.voice-detail code{font-size:10px}
+.voice-check{display:flex;align-items:flex-start;gap:10px;font-size:12px;line-height:1.55;color:#d7d8e2;cursor:pointer}
+.voice-check input{margin:1px 0 0;width:17px;height:17px;flex-shrink:0;accent-color:#c0cbef}
+.voice-consent{padding-top:13px}
+.voice-pending{display:flex;align-items:center;gap:9px;font-size:13px;color:#d5dff8}
+.voice-pending-dot{height:6px;width:6px;border-radius:50%;background:#acbce5;animation:presence-dot 1.7s infinite ease-in-out}
+.voice-transcript textarea{width:100%;min-height:92px;max-height:210px;resize:vertical;border:1px solid #343746;border-radius:9px;background:#0b0b10;color:#ededf2;padding:10px;font-size:13px;line-height:1.6}
+.voice-source{font-size:10px!important;color:#c5cee5!important;border:1px solid #3d4256;border-radius:6px;padding:4px 7px}
+.voice-words{max-height:150px;overflow:auto;padding:6px 0}
+.voice-words>div{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:5px 0;border-bottom:1px solid #2a2d38}
+.voice-words code{font-size:10px;white-space:nowrap;color:#9fa7bd}
+.voice-caution{background:#1b1610;border:1px solid #524331;border-radius:10px;padding:12px;color:#e0ceb5;font-size:12px;line-height:1.6}
+.voice-caution strong{font-weight:560;color:#f0d9ba}
+.voice-caution .fine-print{color:#c0ad97}
+.voice-caution p{font-size:12px;line-height:1.55}
+.voice-discard{justify-self:start;margin:0}
+.voice-result{padding:10px 12px;border:1px solid #344054;background:#121723;border-radius:9px;color:#d0d8ea;font-size:12px;line-height:1.55}
+@media(max-width:640px){
+  .voice-modal{width:min(440px,100%);padding:18px;max-height:calc(100dvh - 30px);gap:12px;border-radius:18px}
+  .voice-modal .presence,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .presence{width:65px;height:65px}
+  .voice-modal .orb-shell,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .orb-shell{width:52px;height:52px}
+  .voice-current>strong{font-size:18px}
+  .voice-note-caption{font-size:11px}
+  .voice-section{gap:9px}
+}
+@media(prefers-reduced-motion:reduce){.voice-level>span{transition:none}.voice-pending-dot{animation:none}}
+
+/* Keep the dialog's close affordance visible; after approval, the local
+   playback moves into an explicit disclosure so real transcription is focal. */
+.voice-modal>header{position:sticky;top:-22px;z-index:5;background:#111116;padding:13px 23px 10px;margin:-22px -23px 0;border-bottom:1px solid #25252c}
+.voice-modal .voice-hero-compact{flex-direction:row;justify-content:flex-start;text-align:left;gap:12px;padding:4px 0}
+.voice-modal .voice-hero-compact .voice-current{justify-items:start;text-align:left}
+.voice-modal .voice-hero-compact .voice-current>strong{font-size:17px}
+.voice-modal .voice-hero-compact .presence,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .voice-hero-compact .presence{width:55px;height:55px}
+.voice-modal .voice-hero-compact .orb-shell,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .voice-hero-compact .orb-shell{width:44px;height:44px}
+.voice-modal .voice-hero-compact .orb-specular,.app-shell[data-canvas="idle"][data-drawer="none"] .voice-modal .voice-hero-compact .orb-specular{width:29px;height:16px;left:6px;top:3px}
+.voice-retained{min-width:0;border:1px solid #2d303c;border-radius:10px;padding:9px 11px;background:#101117}
+.voice-retained>summary{font-size:11px;color:#c0c7db;cursor:pointer;line-height:1.5}
+.voice-retained .voice-preview{margin-top:8px}
+.voice-caution .text-button{justify-self:start;color:#d4c7b6}
+@media(max-width:640px){.voice-modal>header{top:-18px;padding:12px 18px 9px;margin:-18px -18px 0}}

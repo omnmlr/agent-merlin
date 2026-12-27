@@ -171,3 +171,13 @@ jobs:
           export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:visual
+
+      - name: Browser QA for explicit private voice review (synthetic device)
+        timeout-minutes: 5
+        env:
+          MERLIN_VOICE_SCREENSHOTS: ${{ runner.temp }}/merlin-voice-ui-screenshots
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:voice-ui

@@ -1,8 +1,34 @@
+import type { VoicePhase } from '@merlin/voice-runtime';
 import type { Agent } from './managed.ts';
 import type { LinkStatus, WorkspaceEvent } from './types.ts';
 
 export type PresencePhase='idle'|'waiting'|'recording'|'working'|'review'|'confirmed';
 export interface PresenceState {phase:PresencePhase;label:string;detail:string}
+export interface VoicePresentation {phase:VoicePhase;mode:'local'|'fixture'|'live'|'checking'}
+export function voicePresentation(voice:VoicePresentation):PresenceState {
+  const destination=voice.mode==='fixture'?'Synthetic transcription · no live provider':voice.mode==='live'?'Deepgram via Core':voice.mode==='checking'?'Checking Core capability':'Private local voice note';
+  switch(voice.phase){
+    case 'requesting-permission':return {phase:'waiting',label:'Microphone permission',detail:'Awaiting browser permission'};
+    case 'recording':return {phase:'recording',label:'Recording',detail:'Private local audio'};
+    case 'stopping':case 'encoding':return {phase:'waiting',label:'Preparing preview',detail:'Local PCM recording'};
+    case 'preview':return {phase:'review',label:'Review recording',detail:'No audio uploaded'};
+    case 'approved':return {phase:'review',label:'Take approved locally',detail:'Not yet uploaded'};
+    case 'registering':return {phase:'working',label:'Registering recording',detail:destination};
+    case 'granting':return {phase:'working',label:'Granting consent',detail:destination};
+    case 'transcribing':return {phase:'working',label:'Transcribing',detail:destination};
+    case 'transcript-ready':return {phase:'confirmed',label:'Transcript ready',detail:destination};
+    case 'reconciling':return {phase:'waiting',label:'Inspecting receipt',detail:'Read-only Core check'};
+    case 'uncertain':return {phase:'waiting',label:'Outcome uncertain',detail:'Do not repeat the upload'};
+    case 'complete-no-transcript':return {phase:'waiting',label:'Transcript unavailable',detail:'Core confirmed operation only'};
+    case 'revoking':return {phase:'waiting',label:'Revoking consent',detail:'Awaiting Core receipt'};
+    case 'revoked':return {phase:'confirmed',label:'Consent revoked',detail:'Core receipt'};
+    case 'permission-denied':case 'unavailable':case 'error':return {phase:'waiting',label:'Voice input unavailable',detail:'Microphone not active'};
+    case 'rejected':return {phase:'waiting',label:'Voice operation rejected',detail:'No automatic retry'};
+    case 'cancelled':return {phase:'idle',label:'Recording cancelled',detail:'Microphone off'};
+    default:return {phase:voice.mode==='checking'?'waiting':'idle',label:'Voice note',detail:destination};
+  }
+}
+
 type Observed={turnId:string;mode:'fixture'|'live';approvals:Set<string>;seq:number;interrupt?:'requested'|'uncertain'};
 /** Presence is an ambient presentation of observed events, not a prediction
  * or an inference that an unknown worker is connected. */
@@ -35,7 +61,8 @@ export function observedWork(events:WorkspaceEvent[]) {
   }
   return [...active.values()].sort((a,b)=>Number(b.approvals.size>0)-Number(a.approvals.size>0)||b.seq-a.seq)[0];
 }
-export function presenceState({events,status,recording,busy,confirmed,fixture,loading,managed,completed}:{events:WorkspaceEvent[];status:LinkStatus;recording:boolean;busy:boolean;confirmed:boolean;fixture:boolean;loading:boolean;managed?:Agent|null;completed?:'fixture'|'live'|null}):PresenceState{
+export function presenceState({events,status,recording,busy,confirmed,fixture,loading,managed,completed,voice}:{events:WorkspaceEvent[];status:LinkStatus;recording:boolean;busy:boolean;confirmed:boolean;fixture:boolean;loading:boolean;managed?:Agent|null;completed?:'fixture'|'live'|null;voice?:VoicePresentation|null}):PresenceState{
+  if(voice)return voicePresentation(voice);
   if(recording)return {phase:'recording',label:'Recording',detail:'Local voice note'};
   if(loading||status==='connecting'||status==='reconnecting')return {phase:'waiting',label:status==='reconnecting'?'Reconnecting':'Connecting',detail:'Waiting for Core'};
   if(busy)return {phase:'working',label:'Working',detail:fixture?'Local action':'Core request'};
