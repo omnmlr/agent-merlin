@@ -1,0 +1,31 @@
+name: Scoped workspace call fixture
+on:
+  push:
+    branches: [mira/scoped-workspace-call-fixture]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'omnmlr/agent-merlin' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Strict web tests and both builds
+        run: |
+          npm run build --workspace @merlin/evidence-runtime
+          npm run typecheck --workspace @merlin/web
+          npm run test --workspace @merlin/web
+          npm run build --workspace @merlin/web
+          npm run build:staging --workspace @merlin/web
+      - name: Official protected Chrome and actual sandbox diagnostics
+        run: bash .github/scripts/qualify-owner-chrome.sh
+      - name: Real workspace local transport fixture and public-entry denial
+        run: node apps/web/tests/scoped-call-workspace-browser.mjs

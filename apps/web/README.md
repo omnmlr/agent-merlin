@@ -456,3 +456,29 @@ presentation commands. This is intentionally a typed local fixture feature;
 no agent dispatch, voice activity, audio, remote assets or provider integration.
 Reduced-motion preferences disable the decorative animation. Browser smoke:
 `node apps/web/tests/christmas-browser.mjs` (sandboxed Chromium required).
+
+### Explicit local scoped transport call (development test capability)
+
+This is separate from the existing timer-only local call rehearsal. The
+workspace's compact wizard can consume actual typed local synthetic transport
+events and the existing silent PCM playback scheduler only in a private
+development fixture whose test host explicitly sets
+`VITE_MERLIN_SCOPED_CALL_FIXTURE=1`, at exact loopback
+`http://127.0.0.1:<port>/?fixture=1&call-demo=1&call-transport=1`.
+A URL flag alone cannot enable it. Compiled public fixture and staging builds
+never expose the transport entry.
+
+The isolated test host provides the same-origin
+`/merlin-scoped-call-fixture` WebSocket; no Core route is created. Open Merlin,
+choose **Open local transport call**, and explicitly consent to synthetic
+input and automatic silent PCM playback. The composer disappears while the
+wizard reports the actual local fixture's phase. Mute blocks synthetic turn
+requests; interrupt stops playback and retires the one-use source. End,
+disconnect or workspace switch closes the local channel and clears its
+private state. No microphone, model, provider, task execution or arbitrary
+endpoint is involved, and the older public/default visuals are unchanged.
+
+The focused sandboxed browser test supplies the synthetic host itself, checks
+real local transport/drain/stop behavior, and verifies that even a compiled
+public fixture built with the opt-in variable cannot expose the entry:
+`CHROMIUM_PATH=/path/to/qualified/chrome node apps/web/tests/scoped-call-workspace-browser.mjs`.
