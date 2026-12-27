@@ -39,7 +39,11 @@
     "test:browser:subpath": "npm run test:browser:subpath --workspace @merlin/web",
     "test:browser:stream": "npm run test:browser:stream --workspace @merlin/voice-runtime",
     "test:browser:reply": "npm run test:browser:reply --workspace @merlin/voice-runtime",
-    "test:browser:reply-core": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types packages/voice-runtime/test/reply-core-browser.mjs"
+    "test:browser:reply-core": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types packages/voice-runtime/test/reply-core-browser.mjs",
+    "build:site": "npm run build:site -w @merlin/landing",
+    "test:browser:landing": "npm run test:browser -w @merlin/landing",
+    "test:browser:site": "npm run test:site -w @merlin/landing",
+    "test:browser:landing-power": "npm run test:power -w @merlin/landing"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

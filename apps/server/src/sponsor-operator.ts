@@ -39,6 +39,14 @@ export interface SponsorOperatorContext {
    * createWorkOSStagingAuthenticator, never a request header or email. */
   stagingScopes?:readonly string[];
 }
+// A private attestation of the exact immutable, serving operator config.
+// An arbitrary injected host/policy, clone, validate-only object or live
+// configuration cannot advertise this finite synthetic reply capability.
+const fixtureReplyAuthority=new WeakMap<SponsorHostConfig,{store:CoreStore;projects:ReadonlySet<string>}>();
+export function hasOperatorFixtureReplyCapability(config:SponsorHostConfig,projectId:string,store:CoreStore):boolean {
+  const authority=fixtureReplyAuthority.get(config);
+  return authority?.store===store&&authority.projects.has(projectId);
+}
 const bad=(message:string):never=>{throw new Error('Sponsor operator config: '+message);};
 function configured(value:unknown,name:string,pattern:RegExp):string{
   if(typeof value!=='string'||!pattern.test(value))return bad('invalid '+name);return value;
@@ -190,5 +198,6 @@ export async function resolveSponsorOperator(env:Readonly<Record<string,string|u
     return (a.stage==='admit'||a.stage==='deliver')&&a.providerOperation===undefined;
   };
   const host:SponsorHostConfig=Object.freeze({mode:mode==='fixture'?'fixture':'live',projects:Object.freeze(projects),authorize});
+  if(mode==='fixture'&&!validateOnly)fixtureReplyAuthority.set(host,{store:ctx.store,projects:new Set(bindings.filter(p=>p.connectors.deepgram?.operations.includes('speak-reply')===true).map(p=>p.projectId))});
   return {host,summary:{mode,validateOnly,configuredProjects:projects.length,connectors:Object.freeze(counts),liveDispatchEnabled:mode==='workos-staging'&&!validateOnly,providerQualification:mode==='fixture'?'synthetic-only':'not-verified'}};
 }
