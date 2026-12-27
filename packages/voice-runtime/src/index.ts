@@ -20,3 +20,5 @@ export type { ReplyPlayback } from './reply-playback.ts';
 export { DEFAULT_REPLY_LIMITS,MAX_REPLY_AUDIO_BYTES,MAX_REPLY_AUDIO_MS,MAX_REPLY_TEXT_UNITS,normalizeReplyLimits,inspectReplyWav } from './reply-contract.ts';
 export type { ReplyScope,ReplyLimits,ReplyDraft,ReplyConfirmation,ReplyReceipt,ReplyAudioMeta,ReplyEvidence,ReplyOperation,ReplyHost } from './reply-contract.ts';
 export { HttpVoiceHost as HttpReplyHost } from './host.ts';
+export { LoopbackCallFixtureSession, fixedCallFixtureSettings } from './call-fixture.ts';
+export type { CallFixturePhase, CallFixtureConfirmation, CallFixtureOptions, CallFixtureDraft, CallFixtureSnapshot } from './call-fixture.ts';
