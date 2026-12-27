@@ -220,6 +220,12 @@ export class SponsorHost {
           const ref={kind:'correction' as const,sourceId:id(body.requirementId,'requirementId'),expectedRevision:expected()};
           return ok(await this.#run(p,who,reauthorize,requestId(),(w,c)=>w.indexApprovedMemory(c,[ref])));
         }
+        case 'memory/readback':{
+          if(this.mode!=='fixture')fail(403,'sponsor_readback_unavailable','Readback is synthetic fixture only');
+          onlyKeys(body,['requestId','requirementId','expectedRevision','approvalId']);
+          const ref={kind:'correction' as const,sourceId:id(body.requirementId,'requirementId'),expectedRevision:expected(),approvalId:id(body.approvalId,'approvalId')};
+          return ok(await this.#run(p,who,reauthorize,requestId(),(w,c)=>w.readbackApprovedMemory(c,ref)));
+        }
         case 'memory/search':{
           onlyKeys(body,['requestId','query','topK']);
           const topK=body.topK===undefined?5:revision(body.topK,'topK');

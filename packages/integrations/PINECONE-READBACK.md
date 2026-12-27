@@ -86,3 +86,26 @@ connector availability/default-deny scope, index schema/metadata filters,
 usage budget, native request/response shape, and exact canonical approved
 upsert/readback/search with safe synthetic records. No sponsor-prize or
 production claim follows from this local implementation.
+
+
+## Core fixture wiring
+
+The Core HTTP route `POST /api/projects/{projectId}/sponsors/memory/readback`
+is synthetic-only and disabled by default. The operator's fixture Pinecone
+configuration must explicitly list `readback-approved-memory`. WorkOS staging
+rejects that operation, even in validation-only mode. The request accepts only
+`requestId`, `requirementId`, `expectedRevision`, and the exact memory
+`approvalId` previously issued by the current owner-approved grant.
+No caller-supplied document, provider locator, index, namespace, or embedding
+is accepted.
+
+A single bounded fetch-by-ID is separately admitted, charged, and journaled.
+The canonical grant and revision are checked before dispatch, after the
+synthetic response, and again when persisting the receipt. The receipt records
+only a canonical reference and whether the exact document was observed or not
+observed. It never updates an earlier write admission, including an uncertain
+one. A new manually authorized request may check again within budget, but
+there is no automatic polling, retry, embedding or upsert. The fixture
+retains records in memory, whereas the Core grant, admission and logical
+budget persist in the database. No real provider, billing, or semantic
+retrieval qualification is implied.
