@@ -78,7 +78,14 @@ try{
     // Genuine chronological frames of a real interactive session. No audio,
     // synthetic pointer overlay, model request or constructed intermediate image.
     const dir=join(out,'aurora-motion-frames');await mkdir(dir,{recursive:true});
-    let active=true,frames=[];const record=(async()=>{while(active){const t=Date.now(),f=join(dir,'actual-'+String(frames.length).padStart(4,'0')+'.png');await page.screenshot({path:f});frames.push({t,f});await pause(65);}})();
+    const cdp=await page.context().newCDPSession(page),frames=[],pending=[];
+    const onFrame=event=>{
+      const t=event.metadata.timestamp!==undefined?event.metadata.timestamp*1000:Date.now();
+      const f=join(dir,'actual-'+String(frames.length).padStart(4,'0')+'.jpg');
+      frames.push({t,f});pending.push(writeFile(f,Buffer.from(event.data,'base64')));
+      void cdp.send('Page.screencastFrameAck',{sessionId:event.sessionId}).catch(()=>{});
+    };
+    cdp.on('Page.screencastFrame',onFrame);await cdp.send('Page.startScreencast',{format:'jpeg',quality:88,maxWidth:1280,maxHeight:800,everyNthFrame:1});
     try{
       await pause(450);const fieldBox=await page.locator('.merlin-background').boundingBox();assert(fieldBox);
       for(let i=0;i<90;i++){
@@ -88,7 +95,7 @@ try{
       await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('Make something wonderful.');await pause(600);
       await page.keyboard.press('Escape');await pause(600);await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();await pause(480);
       await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('');await page.keyboard.press('Escape');await pause(400);
-    }finally{active=false;await record;
+    }finally{await cdp.send('Page.stopScreencast');cdp.off('Page.screencastFrame',onFrame);await Promise.all(pending);await cdp.detach();assert(frames.length>10,'actual screencast frames');
       const lines=['ffconcat version 1.0'];for(let i=0;i<frames.length;i++){lines.push("file '"+frames[i].f+"'");lines.push('duration '+Math.max(.04,((frames[i+1]?.t??frames[i].t+120)-frames[i].t)/1000));}lines.push("file '"+frames.at(-1).f+"'");await writeFile(join(out,'aurora-capture.ffconcat'),lines.join('\n')+'\n');
     }
   }
@@ -129,12 +136,15 @@ try{
   const directionField=page.getByRole('textbox',{name:'Direction for Merlin'});await directionField.waitFor();
   await page.waitForFunction(()=>document.activeElement===document.querySelector('textarea[aria-label="Direction for Merlin"]'));
   await directionField.fill('Retain this unsubmitted draft.');await page.keyboard.press('Escape');
-  assert.equal(await directionField.count(),0);assert(await page.getByText(/Draft kept/).isVisible());
+  assert.equal(await directionField.count(),0);
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
+  assert.notEqual(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','keyboard Escape focus remains visible');assert(await page.getByText(/Draft kept/).isVisible());
   await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();assert.equal(await directionField.inputValue(),'Retain this unsubmitted draft.');
   assert(await presenceNode.evaluate(el=>el===document.querySelector('.presence-art canvas')),'same procedural presence stays mounted through bloom');
   await pause(500);await page.screenshot({path:join(out,'merlin-06-aurora-expanded.png')});
   await page.getByRole('button',{name:'Collapse Merlin controls'}).click();
   assert.equal(await directionField.count(),0);await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
+  assert.equal(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','pointer dismissal does not box the at-rest familiar');
   assert(!(await request('/api/projects/'+empty.id+'/events?after=0')).events.some(e=>e.type==='user.direction'));
   console.log('PASS no permanent composer or microphone, keyboard open, Escape collapse, draft preserved, no hidden send');
   console.log('PASS true black Field, pointer-responsive dots, reduced-motion static canvas and inert orb');

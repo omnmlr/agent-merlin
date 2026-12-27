@@ -291,7 +291,7 @@ only on demand. Exact operation coordinates and canonical selection data
 remain available via accessible disclosures without changing authorization.
 
 Typeface binaries are original self-hosted OFL-1.1 webfonts, verified from
-publisher repositories; full accompanying licenses are in `public/fonts/`:
+publisher repositories; full plain-text licenses are in [`licenses/`](licenses/) and identical complete notice text is distributed alongside the fonts in [OFL-notices.json](public/fonts/OFL-notices.json):
 
 - Instrument Serif regular and italic: [Instrument/instrument-serif](https://github.com/Instrument/instrument-serif/tree/65c0ef225f386a3c7e87570a4aa9cc0262c2fd81), copyright 2022 Instrument Serif Project Authors.
 - Instrument Sans variable width/weight: [Instrument/instrument-sans](https://github.com/Instrument/instrument-sans/tree/7fa22308a3d0c94ee2b3cd537a1196b65db34a3e), copyright 2022 Instrument Sans Project Authors.
@@ -332,11 +332,34 @@ The workspace uses the verified original Conjuring Loop identity and command
 symbols at `assets/brand` checkpoint `e50aa1bd3372f3a02a5a5caf119e49bb222bd1f7`.
 The exact same-origin static sprite is copied into `public/brand/`; see the
 source directory's provenance and OFL notices. The original self-hosted
-Instrument fonts retain their complete licenses (trailing whitespace
-normalized only). The normal workspace uses `@merlin/presence-visual` for
+Instrument fonts retain their complete licenses (verbatim upstream text, including original line whitespace). The normal workspace uses `@merlin/presence-visual` for
 actual compact procedural art and its own 2D fallback; a separate original
 SVG magical familiar remains available if the renderer cannot initialize.
 The visual state is mapped only from the observed turn/approval/recording
 state, and a listening level is supplied only from actual measured PCM peak
 inside the private recorded-voice dialog. Hidden or unmounted renderers pause
 or dispose, and system reduced motion freezes both field and familiar.
+
+Final procedural wizard source pin: `7c0c675327f0425df9cf415752a67a37ee0af63f`
+(package-owned lane; root integration reconciles the workspace dependency and
+lockfile). Optional `MERLIN_AURORA_RECORD=1` on the local visual browser suite
+records genuine chronological CDP screencast frames with real elapsed
+timestamps for a silent review video; no synthetic intermediate images.
+
+The public build distributes complete OFL notices in inert JSON so the existing
+closed evidence-bundle MIME allowlist can retain every built asset unchanged.
+Plain-text copies remain in `apps/web/licenses/`; no evidence checks were
+relaxed and no notice text was removed.
+
+Final visual verification on the exact Studio wizard pin and this web lane:
+all 13 actual Chromium suite invocations passed (standalone, authenticated
+Core, managed worker, intent, visual/pointer/touch, evidence 6/6, immutable
+publisher, managed preview client and canvas, voice runtime and UI, procedural
+presence, and public fixture subpath). The direct web unit suite is 25/25;
+the full local dependency-integrated suite was 271/271, and the real baseline
+reservation replay remains the intentional 4/5 mismatch. The final app bundle
+was independently accepted by the unchanged pinned evidence runtime, digest
+`645a730a58b3d94c405c507a81e5980c723a9bb57bf7ff8df272d7742d48632d`.
+Keyboard Escape restores visible focus; pointer dismiss leaves the compact
+wizard unboxed. Actual mobile swipes decay back to the brighter sparse neutral
+black grid. No external provider, real microphone, or deployment was used.

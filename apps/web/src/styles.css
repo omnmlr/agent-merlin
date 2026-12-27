@@ -2217,3 +2217,13 @@ button[hidden],div[hidden],aside[hidden] {
  .selection-pill .icon-button{width:30px;height:32px}
 }
 @media(max-width:360px){.brand-lockup{width:89px;height:29px}.workspace-identity{gap:4px}.header-actions{gap:3px}}
+
+/* The grid stays perceptible on OLED; the dock keeps a real safe-area margin.
+   Focus indication is shown for keyboard navigation, not a pointer dismissal. */
+.app-shell{--dock-space:154px}
+.app-shell[data-composer=expanded]{--dock-space:210px}
+.composer-zone{bottom:max(18px,calc(env(safe-area-inset-bottom) + 14px))}
+.command-dock{min-height:125px}
+.app-shell[data-input-mode=pointer] .presence-trigger:focus-visible{outline:none}
+@media(max-width:640px){.app-shell{--dock-space:137px}.app-shell[data-composer=expanded]{--dock-space:192px}.composer-zone{bottom:max(16px,calc(env(safe-area-inset-bottom) + 12px))}.command-dock{min-height:114px}}
+@media(max-height:570px){.app-shell{--dock-space:129px}.app-shell[data-composer=expanded]{--dock-space:177px}.composer-zone{bottom:max(12px,env(safe-area-inset-bottom))}.command-dock{min-height:112px}.command-dock .compact-caption{top:61px}}

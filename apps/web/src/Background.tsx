@@ -60,8 +60,9 @@ export function MerlinBackground({variant,active=false}:{variant?:BackgroundVari
         const a=stroke[i-1],b=stroke[i],fade=brushOpacity(now-b.time);
         if(!b.linked||b.time-a.time>210||Math.hypot(b.x-a.x,b.y-a.y)>36||!fade)continue;
         context.beginPath();context.moveTo(a.x,a.y);context.lineTo(b.x,b.y);
-        context.strokeStyle=`rgba(177,168,244,${fade*.18})`;context.lineWidth=5.5;context.stroke();
-        context.strokeStyle=`rgba(233,229,255,${fade*.42})`;context.lineWidth=.9;context.stroke();
+        const age=now-b.time,core=Math.pow(Math.max(0,1-age/760),1.6);
+        context.strokeStyle=`rgba(177,168,244,${fade*.12})`;context.lineWidth=3.6+Math.max(0,1.6-b.speed)*1.1;context.stroke();
+        if(core>0){context.strokeStyle=`rgba(233,229,255,${core*.42})`;context.lineWidth=.72+Math.max(0,1.5-b.speed)*.38;context.stroke();}
       }
       context.restore();
     };

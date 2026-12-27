@@ -101,6 +101,7 @@ export function App(){
   const [voiceOpen,setVoiceOpen]=useState(false);
   const [composerOpen,setComposerOpen]=useState(false);
   const [toolsOpen,setToolsOpen]=useState(false);
+  const [inputMode,setInputMode]=useState<'keyboard'|'pointer'>('keyboard');
   const [voicePresence,setVoicePresence]=useState<VoicePresentation|null>(null);
   const [recentReceipt,setRecentReceipt]=useState(false);
   const [observedAgent,setObservedAgent]=useState<Agent|null>(null);
@@ -329,6 +330,13 @@ export function App(){
   const newFixture=async()=>{setToken('');setConnectionBusy(true);try{await install(fixture);setConnectOpen(false);safeReceipt('Using the local synthetic fixture.');}catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}};
   const closePanel=()=>setPanel(null);
   const closeComposer=()=>{setComposerOpen(false);requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
+  // Returning focus is essential for keyboard users. Do not decorate a
+  // mouse/touch-opened or dismissed character with a permanent focus ring.
+  useEffect(()=>{
+    const pointer=()=>setInputMode('pointer'),keyboard=()=>setInputMode('keyboard');
+    document.addEventListener('pointerdown',pointer,true);document.addEventListener('keydown',keyboard,true);
+    return()=>{document.removeEventListener('pointerdown',pointer,true);document.removeEventListener('keydown',keyboard,true);};
+  },[]);
   const openComposer=()=>{setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
   useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen]);
   useEffect(()=>{
@@ -383,7 +391,7 @@ export function App(){
   const presence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'}>
+  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode}>
     <header className="app-header">
       <div className="workspace-identity">
         <a href={import.meta.env.BASE_URL} className="brand" aria-label="Agent Merlin home"><BrandLockup/></a>
@@ -433,7 +441,7 @@ export function App(){
               setVoiceOpen(true);
             }}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
-          <div className="composer-foot">{isFixture?'Local direction · no agent connected':'Direction is recorded; agent delivery is separately confirmed.'}</div>
+          <div className="composer-foot">{isFixture?'Local draft · no agent connected':'Your draft stays here until you send.'}</div>
         </form>}
         </div>
       </div>

@@ -1,7 +1,7 @@
 /** Verify actual interactive standalone application from a landing-site subpath.
  * Build to disposable storage, no Core/provider or network fallbacks. */
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -20,16 +20,21 @@ try{
  await build({root,base,configFile:false,build:{outDir:temp,emptyOutDir:true},logLevel:'warn'});
  web=await preview({root,base,configFile:false,build:{outDir:temp},preview:{host:'127.0.0.1',port,strictPort:true}});
  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
- const page=await browser.newPage({viewport:{width:1280,height:800}}),external=[],api=[],resources=[],errors=[];
+ const page=await browser.newPage({viewport:{width:1440,height:900}}),external=[],api=[],resources=[],errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.protocol==='data:'||u.protocol==='blob:'||u.protocol==='about:')return r.continue();if(u.origin!==origin){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')||u.pathname.startsWith('/preview/')){api.push(u.pathname);return r.abort();}resources.push(u.pathname);return r.continue();});
  await page.goto(origin+base);await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:/Connection settings/}).count(),0);assert.equal(await page.getByLabel('Local bearer token').count(),0);
  await page.goto(origin+base+'?fixture=1');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
  await page.evaluate(()=>document.fonts.ready);assert(await page.evaluate(()=>document.fonts.check('14px "Instrument Sans"')));
+ await page.waitForFunction(()=>['webgl2','canvas2d'].includes(document.querySelector('.presence')?.dataset.renderer));
+ const out=process.env.MERLIN_PUBLIC_FIXTURE_SCREENSHOTS;if(out){await mkdir(out,{recursive:true});await page.waitForTimeout(300);await page.screenshot({path:join(out,'workspace-public-current.png')});}
+ const notices=await page.evaluate(async path=>(await fetch(path)).json(),base+'fonts/OFL-notices.json');
+ for(const family of ['InstrumentSans','InstrumentSerif'])assert.equal(notices.noticeText[family],await readFile(join(root,'licenses',family+'-OFL.txt'),'utf8'));
  const sprite=await page.locator('.brand-lockup use').getAttribute('href');assert.equal(sprite,base+'brand/symbols.svg#merlin-lockup');
  await page.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'}).click();
  const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();assert.match(await inspector.innerText(),/hero\.cta/);
+ if(out){await page.waitForTimeout(400);await page.screenshot({path:join(out,'workspace-public-selection.png')});}
  assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);await expandComposer(page);
  await page.getByRole('button',{name:'Voice input',exact:true}).click();await page.getByRole('dialog',{name:'Voice input'}).waitFor();await page.getByText('Local only · no transcription',{exact:true}).waitFor();
  assert(resources.some(r=>r===base+'brand/symbols.svg'));assert(resources.some(r=>r.startsWith(base+'fonts/')));assert(resources.every(r=>r.startsWith(base)||r==='/favicon.ico'));
