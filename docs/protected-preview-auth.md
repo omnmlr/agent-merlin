@@ -52,3 +52,53 @@ Only independently approved existing typed operations may enter this boundary. F
 - **Alternative later:** an ordinary dedicated Fly App owns the WorkOS credential using its official [encrypted app secret vault](https://docs.fly.io/apps/secrets); credential values are injected into trusted Machines, not Sprite. A private narrow broker may keep the existing Sprite-hosted same-origin UI using the [private-network connector](https://docs.fly.io/sprites/sprites-2/fly-private-network) from one trusted Sprite to one designated Fly app host/port. The link is one-way Sprite→app, default org network only, one connector per org; it grants connectivity, not application/session authorization. A reverse host→Sprite call needs scoped private HTTPS ingress. Require the same exact authorization/receipt checks and never expose a general API proxy, replace an existing private-network connection, or widen its grants. New App/Machine uses metered [Fly resources](https://fly.io/pricing/); no creation, credit consumption or secret provisioning authorized now.
 
 **Recommendation:** retain the current fail-closed host. Review and locally test the protected-preview architecture first, then qualify it privately only after owner-controlled secrets, exact deployment/transport, current authority and eligibility are verified. Otherwise defer; no broad connector or authentication weakening.
+
+### Offline in-process owner-read contract experiment
+
+The separately tested `apps/server/test/protected-preview-auth-contract.test.ts`
+is a **test-only** lower-bound architectural experiment, not an authentication
+host implementation or completion of Phase 1. No production export, route,
+server, staging configuration, bearer, JWT, provider key, cryptographic request
+protocol, HTTPS, browser transport or proxy is added. The private test harness
+models independently verified workload and current directory facts with local
+synthetic state and process-local object references. Those references cannot
+survive serialization or authorize anything outside the test; they deliberately
+stand in for already-verified facts rather than implementing a real proof.
+There is no generic operation dispatch, session delegation, receipt or durable
+replay service.
+
+The sole fixed operation reads minimal owner project metadata (ID, title,
+revision) from a fresh isolated SQLite CoreStore fixture. It derives actor and
+organization scope using the existing pure WorkOS staging namespace and
+intersects current role ceilings with actual Core ACLs. The trusted synthetic
+auth host binds a short, one-use reference to the exact typed read input and
+current synthetic session/workload facts. At admission and again immediately
+before release after a controlled asynchronous test hold, the harness rechecks
+the pinned workload, active session/user/membership/current role, exact local
+tenant and owner, and unchanged project revision. A rejected/revoked/expired
+read returns no private data. The only fixture state writes are test setup and
+explicitly controlled revision changes; the read path changes no project or
+event state.
+
+Tests cover unknown and copied references, wrong pinned host facts, forged
+browser authority fields, same user in distinct organizations, deliberately
+inconsistent local ACL/tenant seed, active provider owner with local
+collaborator, stale signed/current role, changed input and project revision,
+identity drift, user/membership/session/workload revocation, expiry, authority
+unavailability, one-use reference consumption, and revocation during a
+simulated private-data hold. They exercise ordinary existing Core read and
+membership semantics rather than new application authority. For clarity,
+cross-instance reference denial is **not** durable crash/restart reconciliation.
+
+Run the ordinary strict server typecheck and focused offline test:
+
+```sh
+npm run typecheck --workspace @merlin/server
+node --experimental-strip-types --test apps/server/test/protected-preview-auth-contract.test.ts
+```
+
+Actual protected Preview login/session transport, WorkOS/JWKS and workload OIDC
+verification, cryptographic request binding, private Fly ingress, distributed
+freshness, durable operation admission/receipts, browser/HTTPS and account
+eligibility remain independent unresolved gates. Do not enable or deploy any
+authentication mode on the basis of this experiment.
