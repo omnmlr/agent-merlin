@@ -171,3 +171,42 @@ repair occurs. A successfully completed HTTP stream without a declared length
 cannot prove semantic completeness of the provider's intended speech; it only
 proves receipt of a bounded, structurally valid PCM buffer. Existing consent,
 authorization, transport classification and final delivery checks are unchanged.
+
+## Trusted bounded artifact source (offline experiment)
+
+The existing Core HTTP upload remains 80 KiB (or less when configured).
+The new opt-in, fixture-only `SponsorWorkflows.archiveTrustedArtifact`
+accepts only an exact canonical artifact ID and approved revision. A trusted
+host may supply `trustedArtifactSource` in the workflow constructor, not
+in a request. This interface reads an immutable scoped reference in exact
+256-KiB-or-smaller chunks. Scope, approval ID, revision, size, expected
+offset, EOF and digest are checked, with current authorization and canonical
+approval checked again between reads and after the final digest. The source
+must be private and independently enforce the same reference; it accepts
+no arbitrary path, URL or user-supplied credentials.
+
+An explicit per-source cap up to 8 MiB, no larger than the existing
+workflow cap, and one source-read at a time per workflow instance bound
+local accumulation. The source read has a 15-second abort signal; the
+trusted source must honor cancellation and bounded request size. No
+Core or browser path is changed or enabled. Source bytes are assembled
+in bounded memory and the existing BoxArchive direct multipart method is
+used once; this is **not** the upstream Box resumable/chunked upload API,
+which is unavailable through the Fly connector. See [Fly ecosystem](https://fly.io/sprites/ecosystem/)
+and [Box direct upload](https://developer.box.com/guides/uploads/direct/file).
+Existing durable revision/request fence, operation budget, exact metadata
+verification and pin readback stay on the same provider upload path; a
+failed provider upload is never automatically retried. Provider budget
+is reserved by that unchanged workflow before the actual request; the
+private local read is not a provider operation or fee proof.
+
+The synthetic test independently extracts the actual binary multipart
+file and restores 1,048,593 bytes through the pinned download. It also
+rejects wrong scope, actor, cap, revision, chunk identity, EOF, digest,
+revocation, budget exhaustion and uncertain-write replay. Fixture transport
+and fixture-only source are not evidence of a live Box transfer. Real
+qualification needs a scoped trusted host artifact-store implementation,
+durable admission, independent concurrency/quota limits across hosts,
+secure temporary memory ownership, real Box connection with authorized
+dedicated folder, and the existing provider-cost and WorkOS staging
+gates. This branch deliberately rejects the source for live mode.
