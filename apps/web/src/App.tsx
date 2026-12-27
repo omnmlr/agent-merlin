@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HttpWorkspace, ApiError } from './api';
+import { FixtureWorkspace } from './fixture';
+import { Icon } from './icons';
+import { SurfaceCard } from './Surface';
+import type { Position } from './Surface';
+import type { PreviewMode } from './preview';
+import type { Data, LinkStatus, Project, Requirement, Selection, Surface, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types';
+import { asData, finiteOf, stringOf } from './types';
+
+type Panel = 'activity'|'requirements'|null;
+function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
+function toHex(color:unknown):string{
+  const text=stringOf(color);
+  if(/^#[a-f0-9]{6}$/i.test(text))return text;
+  const match=text.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+  return match?'#'+match.slice(1).map(v=>Math.min(255,Number(v)).toString(16).padStart(2,'0')).join(''):'#153b32';
+}
+function uniqueEvents(events:WorkspaceEvent[]) {
+  const unique=new Map(events.map(e=>[e.id,e]));
+  return [...unique.values()].sort((a,b)=>(a.seq??0)-(b.seq??0)||a.timestamp.localeCompare(b.timestamp)).slice(-500);
+}
+function evolve(snapshot:WorkspaceSnapshot,event:WorkspaceEvent):WorkspaceSnapshot {
+  const payload=asData(event.payload);
+  const events=uniqueEvents([...snapshot.events,event]);
+  const surface=payload.surface as Surface|undefined;
+  const requirement=payload.requirement as Requirement|undefined;
+  let surfaces=snapshot.surfaces,requirements=snapshot.requirements;
+  if(surface&&surface.projectId===snapshot.project.id&&typeof surface.id==='string'&&typeof surface.revision==='number'){
+    const current=surfaces.find(s=>s.id===surface.id);
+    if(!current||current.revision<=surface.revision)surfaces=[...surfaces.filter(s=>s.id!==surface.id),surface].sort((a,b)=>{
+      const aIndex=snapshot.surfaces.findIndex(s=>s.id===a.id),bIndex=snapshot.surfaces.findIndex(s=>s.id===b.id);
+      return (aIndex<0?999:aIndex)-(bIndex<0?999:bIndex);
+    });
+  }
+  if(requirement&&requirement.projectId===snapshot.project.id&&typeof requirement.id==='string')requirements=[...requirements.filter(r=>r.id!==requirement.id),requirement];
+  return {...snapshot,surfaces,requirements,events,latestSeq:Math.max(snapshot.latestSeq??0,event.seq??0)};
+}
+function usePositions(projectId:string|undefined){
+  const [positions,setPositions]=useState<Record<string,Position>>({});
+  useEffect(()=>{
+    if(!projectId){setPositions({});return;}
+    try{
+      const stored=JSON.parse(localStorage.getItem('merlin-layout-'+projectId)||'{}') as Record<string,Position>;
+      const safe=Object.fromEntries(Object.entries(stored).slice(0,100).filter(([,v])=>Number.isFinite(v?.x)&&Number.isFinite(v?.y)&&Math.abs(v.x)<500&&Math.abs(v.y)<500));
+      setPositions(safe);
+    }catch{setPositions({});}
+  },[projectId]);
+  const move=(id:string,position:Position)=>setPositions(previous=>{
+    const next={...previous,[id]:position};
+    if(projectId)try{localStorage.setItem('merlin-layout-'+projectId,JSON.stringify(next));}catch{/* localStorage optional */}
+    return next;
+  });
+  const reset=()=>{setPositions({});if(projectId)try{localStorage.removeItem('merlin-layout-'+projectId);}catch{/* optional */}};
+  return {positions,move,reset};
+}
+function Modal({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}){
+  const dialog=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const first=dialog.current?.querySelector<HTMLElement>('input,button,textarea,select,[tabindex="0"]');
+    first?.focus();
+    const handler=(e:KeyboardEvent)=>{
+      if(e.key==='Escape'){e.preventDefault();onClose();}
+      if(e.key==='Tab'){
+        const focusables=[...(dialog.current?.querySelectorAll<HTMLElement>('input:not([disabled]),button:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex="0"]')??[])];
+        if(!focusables.length)return;
+        const first=focusables[0],last=focusables.at(-1);
+        if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
+        else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+      }
+    };
+    document.addEventListener('keydown',handler);
+    return()=>{document.removeEventListener('keydown',handler);previous?.focus();};
+  },[]);
+  return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={dialog}><header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={onClose}><Icon name="close"/></button></header>{children}</div></div>;
+}
+function VoiceNote({onClose}:{onClose:()=>void}){
+  const [recording,setRecording]=useState(false),[url,setUrl]=useState(''),[error,setError]=useState('');
+  const media=useRef<MediaStream|null>(null),recorder=useRef<MediaRecorder|null>(null),recordingUrl=useRef(''),active=useRef(true);
+  useEffect(()=>()=>{active.current=false; if(recorder.current?.state==='recording')recorder.current.stop();media.current?.getTracks().forEach(t=>t.stop());if(recordingUrl.current)URL.revokeObjectURL(recordingUrl.current);},[]);
+  const start=async()=>{
+    setError('');
+    if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){setError('Microphone recording is unavailable here.');return;}
+    try{
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      if(!active.current){stream.getTracks().forEach(t=>t.stop());return;}
+      media.current=stream;const r=new MediaRecorder(stream),chunks:Blob[]=[];recorder.current=r;
+      if(recordingUrl.current){URL.revokeObjectURL(recordingUrl.current);recordingUrl.current='';setUrl('');}
+      r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+      r.onstop=()=>{stream.getTracks().forEach(t=>t.stop());if(!active.current)return;const next=URL.createObjectURL(new Blob(chunks,{type:r.mimeType||'audio/webm'}));recordingUrl.current=next;setUrl(next);setRecording(false);};
+      r.start();setRecording(true);
+    }catch(e){setError(formatError(e));}
+  };
+  return <Modal title="Voice input" onClose={onClose}><p className="muted">Voice transcription isn't connected in this build. You can record and review a note locally; audio never leaves this page and is discarded when you close it.</p>
+    <div className="voice-note"><div className={'voice-ring'+(recording?' recording':'')}><Icon name={recording?'stop':'mic'} size={28}/></div><strong>{recording?'Recording locally':'Microphone is off'}</strong>
+    <button className="button primary" onClick={recording?()=>recorder.current?.stop():()=>void start()}>{recording?'Stop recording':'Record a local note'}</button></div>
+    {url&&<audio controls src={url} aria-label="Local recording playback"/>}{error&&<p className="error">{error}</p>}<p className="fine-print">For now, use the direction box to submit feedback.</p>
+  </Modal>;
+}
+function Inspector({selection,surface,busy,onClear,onApply,onPropose,onClose,feedback}:{selection:Selection;surface:Surface;busy:boolean;onClear:()=>void;onApply:(input:Data)=>void;onPropose:()=>void;onClose:()=>void;feedback:WorkspaceEvent|undefined}){
+  const [color,setColor]=useState(()=>toHex(selection.properties.color));
+  const [radius,setRadius]=useState(()=>finiteOf(selection.properties.radius));
+  const editable=surface.actions.some(a=>a.id==='preview.set-style')&&['hero.cta','hero.heading','hero.card'].includes(selection.objectId);
+  const isRadius=selection.objectId!=='hero.heading';
+  useEffect(()=>{setColor(toHex(selection.properties.color));setRadius(finiteOf(selection.properties.radius));},[selection.objectId,selection.surfaceRevision]);
+  const label=stringOf(selection.properties.label,selection.objectId);
+  return <aside className="inspector" aria-label="Selected object inspector"><div className="panel-top"><span className="tiny-label"><span className="selection-mark"/> Selected object</span><button className="icon-button" aria-label="Close inspector" title="Close inspector" onClick={onClose}><Icon name="close" size={16}/></button></div><h2>{label}</h2><p className="selection-id">{selection.objectId} · r{selection.surfaceRevision}</p>
+    {editable&&<div className="style-controls">
+      <label className="field"><span>Color</span><div className="color-field"><input type="color" value={color} aria-label="Selected object color" onChange={e=>setColor(e.target.value)}/><code>{color.toUpperCase()}</code></div></label>
+      {isRadius&&<label className="field"><span>Corner radius <code>{radius}px</code></span><input aria-label="Corner radius" type="range" min="0" max="60" value={radius} onChange={e=>setRadius(Number(e.target.value))}/></label>}
+      <button className="button primary full" disabled={busy} onClick={()=>onApply({objectId:selection.objectId,color,...(isRadius?{radius}:{})})}>Apply to preview <Icon name="arrow" size={14} style={{transform:'rotate(90deg)'}}/></button>
+    </div>}
+    {!editable&&Object.entries(selection.properties).filter(([key])=>key!=='label').slice(0,14).map(([key,value])=><div className="data-pair" key={key}><span>{key}</span><code>{typeof value==='string'?value:JSON.stringify(value)}</code></div>)}
+    <div className="inspector-note"><Icon name="pointer" size={15}/><p>Direction is linked to this exact object and revision.</p></div>
+    {feedback&&<button className="button secondary full" disabled={busy} onClick={onPropose}>Preserve feedback as requirement</button>}
+    <button className="text-button" onClick={onClear}>Clear selection</button>
+  </aside>;
+}
+function eventDescription(event:WorkspaceEvent):string{
+  const p=asData(event.payload);const selection=asData(p.selection);
+  if(event.type==='user.selection')return 'Selected '+stringOf(selection.objectId,stringOf(p.objectId,'an object'));
+  if(event.type==='user.feedback'||event.type==='user.direction')return stringOf(p.text,stringOf(p.direction,'Direction recorded'));
+  if(event.type==='surface.updated')return stringOf(p.actionId,'Surface updated');
+  if(event.type.startsWith('requirement.'))return stringOf(asData(p.requirement).title,event.type.replaceAll('.',' '));
+  return stringOf(p.message,stringOf(p.summary,event.type.replaceAll('.',' ')));
+}
+function ActivityPanel({panel,events,requirements,fixture,onClose,onApprove,busy}:{panel:Panel;events:WorkspaceEvent[];requirements:Requirement[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean}){
+  return <aside className="activity-panel" aria-label={panel==='requirements'?'Requirements':'Activity'}><div className="panel-top"><h2>{panel==='requirements'?'Requirements':'Activity'}</h2><button className="icon-button" aria-label="Close panel" onClick={onClose}><Icon name="close"/></button></div>
+    <p className="muted">{fixture?'Local fixture events only. No live agent is connected.':'Observable events received from Core. No private model reasoning.'}</p>
+    {panel==='requirements'?
+      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{r.status==='proposed'&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
+      : <div className="event-list">{events.length===0&&<div className="drawer-empty"><Icon name="activity" size={22}/><p>No events yet. Interact with a surface or send direction to get started.</p></div>}{[...events].reverse().map(e=><article className="event-row" key={e.id}><span className={'event-source '+e.source}/><div><div className="event-meta"><span>{e.source}</span><time dateTime={e.timestamp}>{new Date(e.timestamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time></div><p>{eventDescription(e)}</p><small>{e.type}{typeof e.seq==='number'?' · #'+e.seq:''}</small></div></article>)}</div>}
+  </aside>;
+}
+
+export function App(){
+  const fixture=useMemo(()=>new FixtureWorkspace(typeof localStorage!=='undefined'?localStorage:undefined),[]);
+  const [client,setClient]=useState<WorkspaceClient|null>(null);
+  const [projects,setProjects]=useState<Project[]>([]);
+  const [snapshot,setSnapshot]=useState<WorkspaceSnapshot|null>(null);
+  const [status,setStatus]=useState<LinkStatus>('connecting');
+  const [mode,setMode]=useState<PreviewMode>('inspect');
+  const [selection,setSelection]=useState<Selection|null>(null);
+  const [focused,setFocused]=useState<string|null>(null);
+  const [inspectorOpen,setInspectorOpen]=useState(false);
+  const [panel,setPanel]=useState<Panel>(null);
+  const [projectMenu,setProjectMenu]=useState(false);
+  const [connectOpen,setConnectOpen]=useState(false);
+  const [createOpen,setCreateOpen]=useState(false);
+  const [voiceOpen,setVoiceOpen]=useState(false);
+  const [token,setToken]=useState('');
+  const [newTitle,setNewTitle]=useState('');
+  const [direction,setDirection]=useState('');
+  const [receipt,setReceipt]=useState('');
+  const [error,setError]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [connectionBusy,setConnectionBusy]=useState(false);
+  const [feedback,setFeedback]=useState<WorkspaceEvent|undefined>();
+  const [initialLoading,setInitialLoading]=useState(true);
+  const epoch=useRef(0);
+  const snapRef=useRef<WorkspaceSnapshot|null>(null);
+  const latestClient=useRef<WorkspaceClient|null>(null);
+  const composer=useRef<HTMLTextAreaElement>(null);
+  const projectMenuRef=useRef<HTMLDivElement>(null);
+  const {positions,move,reset}=usePositions(snapshot?.project.id);
+  const isFixture=client?.mode==='fixture';
+  const clearContext=()=>{setSelection(null);setFocused(null);setInspectorOpen(false);setFeedback(undefined);setProjectMenu(false);setReceipt('');setError('');};
+  const install=async(next:WorkspaceClient,prefer?:string)=>{
+    const run=++epoch.current;
+    const list=await next.listProjects();
+    const target=list.find(p=>p.id===prefer)||list[0];
+    const data=target?await next.getProject(target.id):null;
+    if(run!==epoch.current)return;
+    latestClient.current=next;snapRef.current=data;setClient(next);setProjects(list);setSnapshot(data);setStatus(next.mode==='fixture'?'fixture':'connecting');clearContext();
+  };
+  useEffect(()=>{
+    let cancelled=false;
+    const boot=async()=>{
+      const wantsFixture=new URLSearchParams(window.location.search).get('fixture')==='1';
+      if(!wantsFixture)try{await install(new HttpWorkspace());if(!cancelled)setInitialLoading(false);return;}catch(e){if(cancelled)return;setReceipt(e instanceof ApiError&&e.status===401?'Core requires authentication. Showing a clearly local fixture.':'Core is not connected. Showing a clearly local fixture.');}
+      if(!cancelled){try{await install(fixture);}catch(e){setError(formatError(e));}setInitialLoading(false);}
+    };
+    void boot();return()=>{cancelled=true;epoch.current++;};
+  },[]);
+  useEffect(()=>{snapRef.current=snapshot;},[snapshot]);
+  useEffect(()=>{
+    if(!client||!snapshot?.project.id)return;
+    const projectId=snapshot.project.id;
+    let active=true,refreshTimer:ReturnType<typeof setTimeout>|undefined;
+    const refresh=()=>{
+      if(refreshTimer)clearTimeout(refreshTimer);
+      refreshTimer=setTimeout(()=>void client.getProject(projectId).then(data=>{
+        if(active&&snapRef.current?.project.id===projectId)setSnapshot(previous=>previous&&previous.project.id===projectId?{...data,events:uniqueEvents([...data.events,...previous.events])}:previous);
+      }).catch(()=>{/* replay/reconnect handles availability */}),120);
+    };
+    const stop=client.subscribe(projectId,snapshot.latestSeq??Math.max(0,...snapshot.events.map(e=>e.seq??0)),event=>{
+      if(!active)return;
+      setSnapshot(old=>old?.project.id===event.projectId?evolve(old,event):old);
+      if((event.type.startsWith('surface.')&&!asData(event.payload).surface)||(event.type.startsWith('requirement.')&&!asData(event.payload).requirement))refresh();
+    },s=>{if(active)setStatus(s);});
+    return()=>{active=false;stop();if(refreshTimer)clearTimeout(refreshTimer);};
+  },[client,snapshot?.project.id]);
+  useEffect(()=>{
+    if(!projectMenu)return;
+    const outside=(event:PointerEvent)=>{if(!projectMenuRef.current?.contains(event.target as Node))setProjectMenu(false);};
+    const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setProjectMenu(false);};
+    document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);
+    return()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);};
+  },[projectMenu]);
+  useEffect(()=>{
+    if(selection&&snapshot?.project.id===selection.projectId){
+      const surface=snapshot.surfaces.find(s=>s.id===selection.surfaceId);
+      if(!surface||surface.revision!==selection.surfaceRevision){setSelection(null);setInspectorOpen(false);setFeedback(undefined);}
+    }
+  },[snapshot?.surfaces,selection]);
+  const selectedSurface=snapshot?.surfaces.find(s=>s.id===selection?.surfaceId);
+  const selectedCurrent=selection&&selectedSurface?.revision===selection.surfaceRevision?selection:null;
+  const safeReceipt=(message:string)=>{setReceipt(message);setError('');};
+  const switchProject=async(id:string)=>{
+    if(!client)return;
+    const run=++epoch.current;clearContext();setBusy(true);
+    try{const next=await client.getProject(id);if(run===epoch.current){snapRef.current=next;setSnapshot(next);}}
+    catch(e){if(run===epoch.current)setError(formatError(e));}
+    finally{if(run===epoch.current)setBusy(false);}
+  };
+  const selectObject=useCallback((next:Selection)=>{
+    if(!client||snapRef.current?.project.id!==next.projectId)return;
+    const current=snapRef.current.surfaces.find(s=>s.id===next.surfaceId);
+    if(!current||current.revision!==next.surfaceRevision){setError('That surface changed. Select the object again.');return;}
+    setSelection(next);setInspectorOpen(true);setFeedback(undefined);setError('');
+    void client.appendEvent(next.projectId,'user.selection',{selection:next}).then(event=>setSnapshot(old=>old?.project.id===next.projectId?evolve(old,event):old)).catch(e=>setError(formatError(e)));
+  },[client]);
+  const applyAction=useCallback(async(surface:Surface,actionId:string,input:Data)=>{
+    if(!client||snapRef.current?.project.id!==surface.projectId)return;
+    const active=client;setBusy(true);setError('');
+    try{
+      const changed=await active.applyAction({id:crypto.randomUUID(),projectId:surface.projectId,surfaceId:surface.id,actionId,expectedRevision:surface.revision,input});
+      if(snapRef.current?.project.id!==surface.projectId||latestClient.current!==active)return;
+      if(changed){
+        setSnapshot(old=>old?.project.id===surface.projectId?{...old,surfaces:old.surfaces.map(s=>s.id===changed.id&&s.revision<=changed.revision?changed:s)}:old);
+        if(actionId==='preview.set-style'){
+          setSelection(old=>{
+            if(old?.surfaceId!==changed.id||old.objectId!==input.objectId)return old;
+            return {...old,surfaceRevision:changed.revision,properties:{...old.properties,color:input.color??old.properties.color,radius:input.radius??old.properties.radius}};
+          });
+          setFeedback(undefined);
+        }
+      }else{
+        const next=await active.getProject(surface.projectId);
+        if(latestClient.current===active&&snapRef.current?.project.id===surface.projectId)setSnapshot(next);
+      }
+      safeReceipt(active.mode==='fixture'?'Applied to the local fixture.':'Action confirmed by Core.');
+    }catch(e){
+      setError(formatError(e));
+      if(e instanceof ApiError&&e.status===409){
+        try{const fresh=await active.getProject(surface.projectId);if(snapRef.current?.project.id===surface.projectId&&latestClient.current===active)setSnapshot(fresh);}catch{/* original conflict visible */}
+      }
+    }finally{setBusy(false);}
+  },[client]);
+  const submitDirection=async(event:React.FormEvent)=>{
+    event.preventDefault();
+    if(!client||!snapshot||!direction.trim()||busy)return;
+    if(selection&&!selectedCurrent){setError('That selection is stale. Select again before directing the agent.');return;}
+    const projectId=snapshot.project.id;const text=direction.trim();
+    const type=selectedCurrent?'user.feedback':'user.direction';
+    setBusy(true);setError('');
+    try{
+      const sent=await client.appendEvent(projectId,type,{text,...(selectedCurrent?{selection:selectedCurrent}:{})});
+      if(snapRef.current?.project.id!==projectId)return;
+      setSnapshot(old=>old?.project.id===projectId?evolve(old,sent):old);
+      setDirection('');setFeedback(selectedCurrent?sent:undefined);
+      safeReceipt(client.mode==='fixture'?'Direction recorded locally. No agent is connected.':'Direction recorded by Core; agent delivery is not yet confirmed.');
+    }catch(e){setError(formatError(e));}finally{setBusy(false);}
+  };
+  const propose=async()=>{
+    if(!client||!selectedCurrent||!feedback||!snapshot)return;
+    const projectId=snapshot.project.id;setBusy(true);
+    try{
+      const text=stringOf(feedback.payload.text,'Selected object feedback');
+      const requirement=await client.proposeRequirement(projectId,text.slice(0,137),{kind:'uncompiled-feedback',direction:text,selection:selectedCurrent},[feedback.id]);
+      if(snapRef.current?.project.id!==projectId)return;
+      setSnapshot(old=>old?.project.id===projectId?{...old,requirements:[...old.requirements.filter(r=>r.id!==requirement.id),requirement]}:old);
+      setPanel('requirements');setInspectorOpen(false);setFeedback(undefined);safeReceipt('Requirement proposed. An executable check has not been compiled.');
+    }catch(e){setError(formatError(e));}finally{setBusy(false);}
+  };
+  const approve=async(requirement:Requirement)=>{
+    if(!client)return;setBusy(true);
+    try{
+      const approved=await client.approveRequirement(requirement.projectId,requirement.id);
+      setSnapshot(old=>old?.project.id===approved.projectId?{...old,requirements:old.requirements.map(r=>r.id===approved.id?approved:r)}:old);
+      safeReceipt('Direction approved; verification remains separate.');
+    }catch(e){setError(formatError(e));}finally{setBusy(false);}
+  };
+  const create=async(event:React.FormEvent)=>{
+    event.preventDefault();if(!client||!newTitle.trim())return;setBusy(true);
+    try{const p=await client.createProject(newTitle.trim());setProjects(previous=>[...previous,p]);setNewTitle('');setCreateOpen(false);await switchProject(p.id);}
+    catch(e){setError(formatError(e));}finally{setBusy(false);}
+  };
+  const connect=async(event:React.FormEvent)=>{
+    event.preventDefault();setConnectionBusy(true);setError('');
+    try{await install(new HttpWorkspace(token.trim()),snapshot?.project.id);setToken('');setConnectOpen(false);safeReceipt('Connected to Merlin Core.');}
+    catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}
+  };
+  const newFixture=async()=>{setToken('');setConnectionBusy(true);try{await install(fixture);setConnectOpen(false);safeReceipt('Using the local synthetic fixture.');}catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}};
+  const closePanel=()=>setPanel(null);
+  const openPanel=(value:Panel)=>{setPanel(old=>old===value?null:value);setInspectorOpen(false);};
+  const visible=focused?snapshot?.surfaces.filter(s=>s.id===focused)||[]:snapshot?.surfaces||[];
+  const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
+  return <div className="app-shell">
+    <header className="app-header">
+      <a href="/" className="brand" aria-label="Agent Merlin home"><span className="brand-symbol"><Icon name="spark" size={23}/></span><span>merlin<span className="wordmark-dot">.</span></span></a>
+      <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>setProjectMenu(v=>!v)}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={15}/></button>
+        {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
+      </div>
+      <div className="header-actions"><button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span><Icon name="chevron" size={14}/></button>
+      <button className={'icon-button activity-toggle'+(panel==='activity'?' on':'')} aria-label="Show activity" title="Activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity" size={19}/></button></div>
+    </header>
+    <main className="workspace">
+      <div className="stage-context"><div><span className="tiny-label">Workspace</span><span className="context-divider">/</span><span>{isFixture?'Local demonstration':'Shared working environment'}</span></div><div className="stage-context-right">{snapshot?.surfaces.length??0} {(snapshot?.surfaces.length??0)===1?'surface':'surfaces'}<span className="context-divider">·</span><span>{isFixture?'No agent connected':'Core state'}</span></div></div>
+      <div className="tool-rail" aria-label="Canvas tools"><button className={'rail-button'+(mode==='inspect'?' on':'')} title="Inspect objects" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>setMode('inspect')}><Icon name="pointer" size={21}/></button><button className={'rail-button'+(mode==='interact'?' on':'')} title="Interact with preview" aria-label="Interact with preview" aria-pressed={mode==='interact'} onClick={()=>{setMode('interact');setSelection(null);setInspectorOpen(false);setFeedback(undefined);}}><Icon name="hand" size={21}/></button><span className="rail-divider"/><button className="rail-button" title="Reset surface arrangement" aria-label="Reset surface arrangement" onClick={()=>{reset();setFocused(null);}}><Icon name="grid" size={19}/></button><button className={'rail-button'+(panel==='requirements'?' on':'')} title="Show requirements" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock" size={19}/></button></div>
+      <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
+        {initialLoading?<div className="empty-canvas"><span className="empty-orb"><Icon name="spark" size={29}/></span><h1>Opening workspace.</h1><p>Checking the local Core connection.</p></div>
+        :visible.length===0?<div className="empty-canvas"><span className="empty-orb"><Icon name="spark" size={30}/></span><h1>Room for an idea.</h1><p>{isFixture?'This local workspace is empty. Switch to the Forme example, or start by describing what you want to do.':'No surfaces have been registered in this workspace. Directions will be logged to Core.'}</p>{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="button secondary" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={14} style={{transform:'rotate(90deg)'}}/></button>}</div>
+        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)}/>)}</div>}
+      </section>
+      {isFixture&&snapshot?.surfaces.length!==0&&<div className="canvas-hint"><span className="hint-dot"/>{mode==='inspect'?'Select an object in the preview to direct a change.':'Interact with the working preview. No checkout or real purchase exists.'}</div>}
+      {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={feedback} onClear={()=>{setSelection(null);setInspectorOpen(false);setFeedback(undefined);}} onClose={()=>setInspectorOpen(false)} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
+      {panel&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} fixture={isFixture} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
+      <div className="composer-zone">
+        {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}</div>}
+        {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
+        <form className="composer" onSubmit={submitDirection}>
+          {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={12}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={()=>{setSelection(null);setInspectorOpen(false);setFeedback(undefined);}}><Icon name="close" size={13}/></button></span></div>}
+          <div className="composer-main"><div className="presence" aria-hidden="true"><div className="orb-shell"><div className="orb-core"/></div></div>
+          <textarea rows={1} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
+          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" onClick={()=>setVoiceOpen(true)}><Icon name="mic" size={20}/></button>
+          <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="arrow" size={22}/></button></div>
+        </form>
+        <div className="composer-foot"><span>{isFixture?'LOCAL FIXTURE · NO INFERENCE':'CORE WORKSPACE'} </span><span className="context-divider">·</span><span>{isFixture?'Directions stay on this device':'Agent delivery is separately confirmed'}</span></div>
+      </div>
+    </main>
+    {connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
+    {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
+    {voiceOpen&&<VoiceNote onClose={()=>setVoiceOpen(false)}/>}
+  </div>;
+}
