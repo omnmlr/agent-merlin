@@ -2340,3 +2340,9 @@ button[hidden],div[hidden],aside[hidden] {
 
 /* A circle is a spatial gesture: settle the canvas immediately while armed. */
 .canvas-stage:has(.fixture-ink-wrap[data-ink-active=true]){transition:none}
+
+/* Only an explicit local-fixture choice exposes these named object controls. */
+.fixture-ink-choices{display:flex;flex-wrap:wrap;gap:.4rem;padding:.35rem .65rem;background:#11151d;color:#ccefff;font-size:11px}
+.fixture-ink-choices button{font:inherit;background:transparent;border:1px solid #36556e;border-radius:6px;color:#ccefff;padding:.25rem .5rem;cursor:pointer}
+.fixture-ink-choices button:focus-visible{outline:2px solid #74dcff;outline-offset:2px}
+.fixture-ink-tools button:disabled,.fixture-ink-choices button:disabled{opacity:.55;cursor:default}

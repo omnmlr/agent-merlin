@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Data, Surface, Selection } from './types';
 import { asData, stringOf } from './types';
-import { acceptsInkReceipt, isFixtureInkObject, pinInk, sameInkScope, type InkPin } from './inkContext';
+import { acceptsFixtureChoiceReceipt, validFixtureChoiceIds, acceptsInkReceipt, isFixtureInkObject, pinInk, sameInkScope, type InkPin } from './inkContext';
 
 export type PreviewMode = 'inspect' | 'interact';
 
@@ -45,6 +45,7 @@ function fixtureDocument(channel: string) {
       const ink=document.querySelector('.ink-layer'),lines=Array.from(ink.querySelectorAll('polyline'));
       const reduced=matchMedia('(prefers-reduced-motion: reduce)');
       let armed=false,revision=-1,inkToken='',consumedToken='',stroke=null,trail=[],fade=0;
+      let choiceToken='',choiceIds=new Set();
       const path=points=>{const p=points.map(v=>v.x+','+v.y).join(' ');lines.forEach(l=>l.setAttribute('points',p));};
       const clear=()=>{clearTimeout(fade);stroke=null;trail=[];path([]);};
       const finish=(status,object)=>{consumedToken=inkToken;clear();armed=false;ink.classList.remove('armed');ink.setAttribute('aria-hidden','true');if(object){const key=object.getAttribute('data-object');const css=getComputedStyle(object);post('ink-select',{revision,inkToken,objectId:key,properties:{label:object.getAttribute('aria-label')||object.innerText.trim().slice(0,120),color:key==='hero.heading'?css.color:css.backgroundColor,radius:parseFloat(css.borderRadius)||0,role:object.tagName.toLowerCase()}});}else post('ink-cancel',{revision,inkToken,status});};
@@ -97,12 +98,29 @@ function fixtureDocument(channel: string) {
         if(mode==='inspect'&&(event.key==='Enter'||event.key===' ')&&event.target.matches('[data-object]')){event.preventDefault();select(event.target);}
       });
       window.addEventListener('message',event=>{
-        if(event.source!==parent||event.data?.merlin!==channel||event.data?.type!=='render')return;
+        if(event.source!==parent||event.data?.merlin!==channel)return;
         const data=event.data.payload||{};
+        // Explicit host-side accessible selection is a separate, read-only
+        // request to this controlled fixture. Never map coordinates or forward clicks.
+        if(event.data.type==='fixture.choices'){
+          if(mode!=='inspect'||armed||data.revision!==revision||typeof data.token!=='string'||!/^[0-9a-f-]{36}$/.test(data.token))return;
+          choiceToken=data.token;choiceIds=new Set(visible().map(({el})=>el.dataset.object));
+          post('fixture.choices-result',{revision,token:choiceToken,ids:[...choiceIds]});return;
+        }
+        if(event.data.type==='fixture.pick'){
+          if(mode!=='inspect'||armed||data.revision!==revision||!choiceToken||data.token!==choiceToken||!choiceIds.has(data.objectId))return;
+          const token=choiceToken;choiceToken='';choiceIds.clear();
+          const target=visible().find(({el})=>el.dataset.object===data.objectId)?.el;
+          if(!target){post('fixture.pick-result',{revision,token,objectId:data.objectId,stale:true});return;}
+          const key=target.dataset.object,css=getComputedStyle(target);
+          post('fixture.pick-result',{revision,token,objectId:key,properties:{label:target.getAttribute('aria-label')||target.innerText.trim().slice(0,120),color:key==='hero.heading'?css.color:css.backgroundColor,radius:parseFloat(css.borderRadius)||0,role:target.tagName.toLowerCase()}});return;
+        }
+        if(event.data.type!=='render')return;
         const nextRevision=Number.isSafeInteger(data.revision)?data.revision:-1;
         const nextToken=typeof data.inkToken==='string'?data.inkToken:'';
         const nextArmed=data.ink===true&&data.mode==='inspect'&&nextRevision>=0&&!!nextToken&&nextToken!==consumedToken;
         const entering=nextArmed&&(!armed||inkToken!==nextToken);
+        if(nextRevision!==revision||nextArmed||data.mode!=='inspect'){choiceToken='';choiceIds.clear();}
         if(nextRevision!==revision||nextArmed!==armed||inkToken!==nextToken)clear();
         revision=nextRevision;inkToken=nextToken;armed=nextArmed;ink.classList.toggle('armed',armed);ink.setAttribute('aria-hidden',String(!armed));
         if(entering)ink.focus({preventScroll:true});
@@ -120,6 +138,7 @@ function fixtureDocument(channel: string) {
           if(typeof style.radius==='number'&&Number.isFinite(style.radius))el.style.borderRadius=Math.max(0,Math.min(60,style.radius))+'px';
           el.dataset.merlinSelected=String(key===selected);
         });
+        post('fixture.rendered',{revision});
       });
       post('ready');
     })();
@@ -144,6 +163,8 @@ function safeProperties(raw: unknown): Data {
     /^[A-Za-z0-9._-]{1,64}$/.test(key) && (typeof value === 'string' && value.length<512 || typeof value==='number'&&Number.isFinite(value) || typeof value==='boolean' || value===null));
   return Object.fromEntries(entries);
 }
+type FixtureChoice={pin:InkPin;ids:string[]|null;chosen?:string};
+const choiceLabels:Record<string,string>={'hero.cta':'Explore collection button','hero.heading':'Objects for slow living heading','hero.card':'The Grove Vessel image'};
 export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSelection,localFixture=false}:{
   surface:Surface; mode:PreviewMode; selection:Selection|null; onSelect:(selection:Selection)=>void;
   onAction:(surface:Surface,actionId:string,input:Data)=>void; onClearSelection?:()=>void; localFixture?:boolean;
@@ -155,8 +176,11 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
   const setInkPin=(pin:InkPin|null)=>{activeInk.current=pin;setInkPinState(pin);};
   const scope={projectId:surface.projectId,surfaceId:surface.id,revision:surface.revision};
   const [inkStatus,setInkStatus]=useState('');
+  const [choices,setChoicesState]=useState<FixtureChoice|null>(null);
+  const choicesRef=useRef<FixtureChoice|null>(null);
+  const setChoices=(value:FixtureChoice|null)=>{choicesRef.current=value;setChoicesState(value);};
   const ink=localFixture&&mode==='inspect'&&sameInkScope(inkPin,scope);
-  useLayoutEffect(()=>{setInkPin(null);setInkStatus('');},[surface.projectId,surface.id,surface.revision,mode,localFixture]);
+  useLayoutEffect(()=>{setInkPin(null);setChoices(null);setInkStatus('');},[surface.projectId,surface.id,surface.revision,mode,localFixture]);
   useEffect(()=>{
     if(!ink)return;
     // Escape also works when keyboard focus is still on the host toolbar.
@@ -167,9 +191,26 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     window.addEventListener('keydown',cancel);
     return()=>window.removeEventListener('keydown',cancel);
   },[ink]);
-  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.projectId,surface.id]);
+  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.projectId,surface.id,localFixture]);
   const document = useMemo(()=>localFixture ? fixtureDocument(channel) : undefined,[channel,localFixture]);
+  const [rendered,setRendered]=useState('');
+  const renderedKey=channel+':'+surface.revision;
+  const fixtureDomReady=localFixture&&rendered===renderedKey;
   const path = surface.artifact ? trustedPreviewPath(surface.artifact.uri) : undefined;
+  const requestChoices=(swallowed=false)=>{
+    if(!localFixture||mode!=='inspect'||activeInk.current||!iframe.current?.contentWindow)return;
+    if(!fixtureDomReady){setInkStatus('Opening preview…');return;}
+    if(swallowed)onClearSelection?.();
+    const pin=pinInk(scope,crypto.randomUUID());setChoices({pin,ids:null});
+    setInkStatus(swallowed?'Preview did not receive that click. Choose an object or try again.':'Choose a visible object.');
+    iframe.current.contentWindow.postMessage({merlin:channel,type:'fixture.choices',payload:{revision:scope.revision,token:pin.token}},'*');
+  };
+  const pickChoice=(id:string)=>{
+    const current=choicesRef.current;
+    if(!localFixture||mode!=='inspect'||activeInk.current||!current||!sameInkScope(current.pin,scope)||current.chosen||!current.ids?.includes(id)||!isFixtureInkObject(id)||!iframe.current?.contentWindow)return;
+    setChoices({...current,chosen:id});
+    iframe.current.contentWindow.postMessage({merlin:channel,type:'fixture.pick',payload:{revision:scope.revision,token:current.pin.token,objectId:id}},'*');
+  };
   const sync = () => {
     const frame = iframe.current?.contentWindow;
     if (!frame) return;
@@ -191,6 +232,22 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
       if(data.merlin!==channel || typeof data.type!=='string')return;
       if(data.type==='ready'){sync();return;}
       const payload=asData(data.payload);
+      if(localFixture&&data.type==='fixture.rendered'){if(payload.revision===scope.revision)setRendered(renderedKey);return;}
+      if(localFixture&&(data.type==='fixture.choices-result'||data.type==='fixture.pick-result')){
+        const current=choicesRef.current;
+        if(mode!=='inspect'||activeInk.current||!current||!acceptsFixtureChoiceReceipt(current.pin,scope,payload))return;
+        if(data.type==='fixture.choices-result'){
+          if(current.ids!==null||!validFixtureChoiceIds(payload.ids))return;
+          setChoices({...current,ids:payload.ids});
+          if(!payload.ids.length)setInkStatus('No registered object is fully visible. Scroll the preview and choose again.');
+          return;
+        }
+        if(!current.chosen||payload.objectId!==current.chosen||!isFixtureInkObject(payload.objectId))return;
+        setChoices(null);
+        if(payload.stale===true){setInkStatus('View changed; choose again.');return;}
+        setInkStatus('Object selected. Review in the inspector.');
+        onSelect({projectId:scope.projectId,surfaceId:scope.surfaceId,surfaceRevision:scope.revision,objectId:payload.objectId,properties:safeProperties(payload.properties)});return;
+      }
       if(localFixture&&data.type==='ink-cancel'&&ink&&acceptsInkReceipt(activeInk.current,scope,payload)){
         setInkPin(null);inkButton.current?.focus({preventScroll:true});setInkStatus(payload.status==='ambiguous'?'Circle one visible object at a time.':payload.status==='stale'?'View changed; please draw again.':'No single object selected.');return;
       }
@@ -200,6 +257,7 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
         onSelect({projectId:surface.projectId,surfaceId:surface.id,objectId:stringOf(payload.objectId),surfaceRevision:surface.revision,properties:safeProperties(payload.properties)});return;
       }
       if(data.type==='select'&&mode==='inspect'&&!activeInk.current){
+        if(localFixture)setChoices(null);
         const objectId=stringOf(payload.objectId);
         if(!/^[A-Za-z0-9._:-]{1,128}$/.test(objectId))return;
         onSelect({projectId:surface.projectId,surfaceId:surface.id,objectId,surfaceRevision:surface.revision,properties:safeProperties(payload.properties)});
@@ -218,7 +276,7 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     return()=>window.removeEventListener('message',listen);
   },[surface,mode,selection,channel,localFixture,onSelect,onAction,ink,inkPin?.token]);
   if(!document&&!path) return <div className="empty-surface"><span className="tiny-label">Preview unavailable</span><h3>Waiting for a trusted artifact.</h3><p>This surface needs an isolated, same-origin preview endpoint. No external URL is automatically opened.</p></div>;
-  const frame=<iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
+  const frame=<iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" onClick={localFixture&&mode==='inspect'?event=>{if(event.nativeEvent.isTrusted&&event.target===iframe.current&&!activeInk.current)requestChoices(true);}:undefined} srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
   if(!localFixture)return frame;
-  return <div className="fixture-ink-wrap" data-ink-active={ink}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" aria-pressed={ink} onClick={()=>{if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button><span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{frame}</div>;
+  return <div className="fixture-ink-wrap" data-ink-active={ink} data-preview-dom-ready={fixtureDomReady}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" disabled={!fixtureDomReady} aria-pressed={ink} onClick={()=>{setChoices(null);if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button>{!ink&&<button type="button" disabled={!fixtureDomReady} onClick={()=>{if(choices){setChoices(null);setInkStatus('');}else requestChoices();}} aria-expanded={!!choices}>{choices?'Close choices':'Choose object'}</button>}<span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{!ink&&choices&&<div className="fixture-ink-choices" role="group" aria-label="Visible preview objects">{choices.ids===null?<span role="status">Finding visible objects…</span>:choices.ids.map(id=><button type="button" key={id} onClick={()=>pickChoice(id)} disabled={!!choices.chosen}>{choiceLabels[id]}</button>)}</div>}{frame}</div>;
 }

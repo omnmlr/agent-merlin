@@ -18,3 +18,12 @@ export function sameInkScope(pin:InkPin|null,scope:InkScope):pin is InkPin {
 export function acceptsInkReceipt(pin:InkPin|null,scope:InkScope,payload:Record<string,unknown>):boolean {
   return sameInkScope(pin,scope)&&payload.revision===pin.revision&&payload.inkToken===pin.token;
 }
+
+// Distinct explicit choice correlation; a gesture receipt is not a choice receipt.
+export function acceptsFixtureChoiceReceipt(pin:InkPin|null,scope:InkScope,payload:Record<string,unknown>):boolean {
+  return sameInkScope(pin,scope)&&payload.revision===pin.revision&&payload.token===pin.token;
+}
+export function validFixtureChoiceIds(value:unknown):value is string[] {
+  return Array.isArray(value)&&value.length<=fixtureInkObjects.length&&
+    new Set(value).size===value.length&&value.every(isFixtureInkObject);
+}
