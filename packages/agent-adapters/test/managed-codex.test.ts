@@ -1,0 +1,234 @@
+import { test } from "node:test";
+import type {TestContext} from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { openManagedCodex, FileSessionStore } from "../src/index.ts";
+import { openFixtureCodex } from "../src/testing.ts";
+import type { AgentEvent, AdapterOpenOptions, ApprovalAuthorizer } from "../src/types.ts";
+import type { CodexAdapter } from "../src/codex.ts";
+
+const fixture = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));
+async function until(fn: () => boolean, ms = 3500): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for fixture event.");
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+async function setup(t: TestContext, extra: {
+  flags?: string; timeout?: number; approvalTimeoutMs?: number; authorizer?: ApprovalAuthorizer; includeAssistantText?: boolean
+} = {}) {
+  const dir = await mkdtemp(join(tmpdir(),"merlin-adapter-fixture-"));
+  const workspaceRoot = join(dir,"project");
+  const store = new FileSessionStore(join(dir,"sessions"));
+  await mkdir(workspaceRoot);
+  const statePath=join(dir,"fixture-state.json"); const tracePath=join(dir,"fixture-trace.jsonl");
+  const events: AgentEvent[] = []; const adapters: CodexAdapter[] = [];
+  const opts = {
+    projectId:"project-1",workerId:"worker-1",workspaceRoot,store,
+    onEvent:(e:AgentEvent)=>{events.push(e);},
+    authorizeApproval:extra.authorizer,requestTimeoutMs:extra.timeout??1200,
+    approvalTimeoutMs:extra.approvalTimeoutMs??1200,includeAssistantText:extra.includeAssistantText,
+    fixture:true as const, command:process.execPath,args:[fixture],
+    fixtureEnv:{FIXTURE_FLAGS:extra.flags??"",FIXTURE_STATE_PATH:statePath,FIXTURE_TRACE_PATH:tracePath}
+  };
+  t.after(async()=>{for(const a of adapters) await a.close(); await rm(dir,{recursive:true,force:true});});
+  async function open(overrides:Partial<AdapterOpenOptions>={}) {
+    const result=await openFixtureCodex({...opts,...overrides});
+    if(result.status==="available") adapters.push(result.adapter);
+    return result;
+  }
+  async function adapter(overrides:Partial<AdapterOpenOptions>={}) {
+    const result=await open(overrides);
+    assert.equal(result.status,"available",JSON.stringify(result));
+    if(result.status!=="available") throw new Error("Fixture not available");
+    assert.equal(result.mode,"fixture"); assert.equal(result.verification,"fixture");
+    return result.adapter;
+  }
+  async function trace():Promise<any[]> {
+    const text=await readFile(tracePath,"utf8").catch(()=>"");
+    return text.trim()?text.trim().split("\n").map(line=>JSON.parse(line)):[];
+  }
+  return {dir,workspaceRoot,store,events,opts,open,adapter,trace};
+}
+
+test("live entry point refuses without explicit authorization, never starts a process",async(t)=>{
+  const s=await setup(t);
+  const result=await openManagedCodex({...s.opts,authorization:undefined,binary:"/nonexistent-codex",workerHome:"/not-present",codexHome:"/not-present"});
+  assert.equal(result.status,"unavailable");
+  if(result.status==="unavailable") assert.equal(result.reason,"disabled");
+  assert.deepEqual(await s.trace(),[]);
+});
+
+test("fixture stdio starts real subprocess, publishes actual synthetic artifact metadata, never leaks private items",async(t)=>{
+  const s=await setup(t);
+  const a=await s.adapter();
+  const initial=a.snapshot(); assert.equal(initial.phase,"idle");
+  const turn=await a.submit("build preview");
+  assert.equal(turn.disposition,"started");
+  await until(()=>a.snapshot().phase==="completed" && s.events.some(e=>e.type==="agent.turn.completed"));
+  assert.match(await readFile(join(s.workspaceRoot,"preview.html"),"utf8"),/Fixture only/);
+  const file=s.events.find(e=>e.type==="agent.item.completed"&&e.payload.itemType==="fileChange");
+  assert.deepEqual(file?.payload.files,[{path:"preview.html",kind:"add"}]);
+  assert.ok(s.events.some(e=>e.type==="agent.turn.completed"));
+  assert.ok(s.events.every(e=>e.payload.mode==="fixture"&&e.projectId==="project-1"));
+  assert.doesNotMatch(JSON.stringify(s.events),/PRIVATE_|FOREIGN_|outside-project|escape\.txt|Synthetic public response/);
+  assert.equal(a.snapshot().providerVerified,false);
+  const wire=await s.trace();
+  assert.deepEqual(wire.slice(0,4).map(w=>w.method),["initialize","initialized","account/read","thread/start"]);
+  const record=await s.store.load(initial.sessionId);
+  assert.equal(record?.lastTurnId,turn.turnId);
+});
+
+test("queue dispatches only after terminal completion; steer uses expected running ID",async(t)=>{
+  const s=await setup(t); const a=await s.adapter();
+  const first=await a.submit("hold"); await until(()=>s.events.some(e=>e.type==="agent.turn.started"));
+  const queued=await a.submit("next work",{mode:"queue"});
+  assert.equal(queued.disposition,"queued");
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/start").length,1);
+  await assert.rejects(a.submit("queue implicitly"),/active/);
+  const steered=await a.submit("finish",{mode:"steer"});
+  assert.equal(steered.turnId,first.turnId);
+  await until(()=>a.snapshot().phase==="completed"&&a.snapshot().lastTurnId!==first.turnId);
+  assert.equal(a.snapshot().queue.length,0);
+  const wire=await s.trace();
+  assert.equal(wire.find(w=>w.method==="turn/steer")?.params.expectedTurnId,first.turnId);
+  assert.equal(wire.filter(w=>w.method==="turn/start").length,2);
+  assert.equal(wire.filter(w=>w.method==="turn/start")[1].params.input[0].text,"next work");
+});
+
+test("interrupt is distinct from terminal confirmation and holds queued work",async(t)=>{
+  const s=await setup(t);const a=await s.adapter();
+  await a.submit("hold");const queued=await a.submit("not yet",{mode:"queue"});
+  assert.equal(await a.interrupt(),"requested");
+  await until(()=>a.snapshot().phase==="interrupted");
+  const names=s.events.map(e=>e.type);
+  assert.ok(names.indexOf("agent.turn.cancelRequested")<names.indexOf("agent.turn.interrupted"));
+  assert.equal(a.snapshot().queue[0]?.id,queued.submissionId);
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/start").length,1);
+  await a.advanceQueue();await until(()=>a.snapshot().phase==="completed");
+});
+
+test("durable managed IDs resume exact thread and reject cross-project/worker scope before spawn",async(t)=>{
+  const s=await setup(t);const a=await s.adapter();
+  const turn=await a.submit("hold");
+  const session=a.snapshot(); await a.close();
+  const traceCount=(await s.trace()).length;
+  const denied=await s.open({resumeSessionId:session.sessionId,projectId:"different"});
+  assert.equal(denied.status,"unavailable");
+  if(denied.status==="unavailable") assert.equal(denied.reason,"resume-not-owned");
+  assert.equal((await s.trace()).length,traceCount);
+  const b=await s.adapter({resumeSessionId:session.sessionId});
+  assert.equal(b.snapshot().sessionId,session.sessionId);
+  assert.equal(b.snapshot().threadId,session.threadId);
+  assert.equal(b.snapshot().activeTurnId,turn.turnId);
+  await until(()=>s.events.some(e=>e.payload.itemId==="replayed-"+turn.turnId));
+  await b.submit("finish",{mode:"steer"});
+  await until(()=>b.snapshot().phase==="completed");
+});
+
+test("one-time approval requires exact digest and Core-authorized owner; raw details not streamed",async(t)=>{
+  const s=await setup(t,{authorizer:r=>r.actorId==="owner"&&r.projectId==="project-1"});const a=await s.adapter();
+  await a.submit("approve");
+  await until(()=>s.events.some(e=>e.type==="agent.approval.requested"));
+  const event=s.events.find(e=>e.type==="agent.approval.requested")!;
+  const approvalId=String(event.payload.approvalId);
+  const preview=a.getPendingApproval(approvalId)!;
+  assert.equal(preview.details.command,"echo synthetic-approval");
+  assert.equal(preview.canAccept,true);
+  await assert.rejects(a.decideApproval({approvalId,expectedDigest:preview.digest,actorId:"viewer",decision:"accept"}),/owner/);
+  await assert.rejects(a.decideApproval({approvalId,expectedDigest:"bad",actorId:"owner",decision:"accept"}),/matches/);
+  assert.doesNotMatch(JSON.stringify(s.events),/echo synthetic-approval/);
+  await a.decideApproval({approvalId,expectedDigest:preview.digest,actorId:"owner",decision:"accept"});
+  await until(()=>a.snapshot().phase==="completed");
+  assert.equal(a.getPendingApproval(approvalId),null);
+  const response=(await s.trace()).find(w=>String(w.id).startsWith("approval-wire")&&!w.method);
+  assert.deepEqual(response?.result,{decision:"accept"});
+});
+
+test("incomplete file approval cannot be granted, owner can decline",async(t)=>{
+  const s=await setup(t,{authorizer:()=>true});const a=await s.adapter();
+  await a.submit("approve-file");
+  await until(()=>s.events.some(e=>e.type==="agent.approval.requested"));
+  const id=String(s.events.find(e=>e.type==="agent.approval.requested")?.payload.approvalId);
+  const p=a.getPendingApproval(id)!;assert.equal(p.canAccept,false);
+  await assert.rejects(a.decideApproval({approvalId:id,expectedDigest:p.digest,actorId:"owner",decision:"accept"}),/cannot be accepted/);
+  await a.decideApproval({approvalId:id,expectedDigest:p.digest,actorId:"owner",decision:"decline"});
+  await until(()=>a.snapshot().phase==="interrupted");
+});
+
+test("approval expires fail-closed with cancellation",async(t)=>{
+  const s=await setup(t,{approvalTimeoutMs:70});const a=await s.adapter();
+  await a.submit("expire");
+  await until(()=>a.snapshot().phase==="interrupted");
+  assert.ok(s.events.some(e=>e.type==="agent.approval.expired"));
+  assert.deepEqual((await s.trace()).find(w=>String(w.id).startsWith("approval-wire")&&!w.method)?.result,{decision:"cancel"});
+});
+
+test("unsupported steer does not fall back to a duplicated prompt",async(t)=>{
+  const s=await setup(t,{flags:"no-steer"});const a=await s.adapter();
+  await a.submit("hold");
+  await assert.rejects(a.submit("finish",{mode:"steer"}),/Steer rejected/);
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/start").length,1);
+  assert.equal(a.snapshot().phase,"running");
+});
+
+test("signed-out and unsafe policy fail before sending inference turns",async(t)=>{
+  const signedout=await setup(t,{flags:"signedout"});
+  const auth=await signedout.open();assert.equal(auth.status,"unavailable");
+  if(auth.status==="unavailable")assert.equal(auth.reason,"authorization");
+  assert.ok(!(await signedout.trace()).some(w=>w.method==="thread/start"||w.method==="turn/start"));
+  const bad=await setup(t,{flags:"badpolicy"});
+  const policy=await bad.open();assert.equal(policy.status,"unavailable");
+  if(policy.status==="unavailable")assert.equal(policy.reason,"configuration");
+  assert.ok(!(await bad.trace()).some(w=>w.method==="turn/start"));
+});
+
+test("lost admission response produces uncertain state, blocks retries, resumes by saved thread ID",async(t)=>{
+  const s=await setup(t,{timeout:200});const a=await s.adapter();
+  await assert.rejects(a.submit("timeout"),/outcome unknown/);
+  assert.equal(a.snapshot().phase,"uncertain");
+  await assert.rejects(a.submit("must not resend"),/uncertain/);
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/start").length,1);
+  const sessionId=a.snapshot().sessionId;await a.close();
+  const b=await s.adapter({resumeSessionId:sessionId});assert.equal(b.snapshot().phase,"running");
+  assert.equal(b.snapshot().activeTurnId,"turn-1");
+  await b.submit("finish",{mode:"steer"});
+  await until(()=>b.snapshot().phase==="completed");
+});
+
+test("disconnected active turn is not represented as completed or interrupted",async(t)=>{
+  const s=await setup(t);const a=await s.adapter();
+  await a.submit("disconnect");await until(()=>a.snapshot().phase==="disconnected");
+  assert.ok(!s.events.some(e=>e.type==="agent.turn.completed"||e.type==="agent.turn.interrupted"));
+  const saved=await s.store.load(a.snapshot().sessionId);
+  assert.equal(saved?.phase,"disconnected");assert.equal(saved?.activeTurnId,"turn-1");
+});
+
+test("explicit private project text switch allows assistant text but not reasoning or secret tool content",async(t)=>{
+  const s=await setup(t,{includeAssistantText:true});const a=await s.adapter();
+  await a.submit("build");await until(()=>a.snapshot().phase==="completed");
+  assert.match(JSON.stringify(s.events),/Synthetic public response/);
+  assert.doesNotMatch(JSON.stringify(s.events),/PRIVATE_|FOREIGN_/);
+});
+
+test("queue cancellation and prompt validation do not send malformed or canceled requests",async(t)=>{
+  const s=await setup(t);const a=await s.adapter();
+  await assert.rejects(a.submit(" "),/Prompt/);
+  const first=await a.submit("hold");
+  const queued=await a.submit("discard",{mode:"queue"});
+  assert.equal(await a.cancelQueued(queued.submissionId),true);
+  await a.submit("finish",{mode:"steer"});
+  await until(()=>a.snapshot().phase==="completed");
+  assert.equal(a.snapshot().lastTurnId,first.turnId);
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/start").length,1);
+});
+
+test("malformed RPC stdout is rejected as protocol error instead of pretending ready",async(t)=>{
+  const s=await setup(t,{flags:"malformed"});const result=await s.open();
+  assert.equal(result.status,"unavailable");
+  if(result.status==="unavailable") assert.equal(result.reason,"protocol");
+});
