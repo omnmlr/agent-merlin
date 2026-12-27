@@ -7,6 +7,8 @@ import { CoreError, fail } from './errors.ts';
 import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
 import { ManagedAgentManager } from './managed-agents.ts';
+import { SponsorHost } from './sponsor-host.ts';
+import type { SponsorHostConfig } from './sponsor-host.ts';
 import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts';
 import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } from './message-fixture.ts';
 import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
@@ -19,6 +21,8 @@ export interface CoreServerOptions {
   allowedOrigins?:readonly string[];
   /** Explicit trusted operator configuration. Default OFF. */
   managedAgents?:ManagedAgentsConfig;
+  /** Explicit trusted sponsor host config. Default disabled. */
+  sponsorHost?:SponsorHostConfig;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -88,6 +92,7 @@ export function createCoreServer(options:CoreServerOptions) {
   const {store,auth}=options;
   const fixtureMode=auth.mode==='local-fixture';
   const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
+  const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
   const registry=new Map<string,RegisteredAction>();
   if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
   for(const [key,handler] of options.actions??[]) {
@@ -275,6 +280,20 @@ export function createCoreServer(options:CoreServerOptions) {
         const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
       }
+      if(parts[4]==='sponsors'){
+        requireProjectRole(projectId,who,['owner']);
+        if(!sponsors){
+          if(req.method==='GET'&&parts.length===5){responseJSON(res,200,{enabled:false,mode:'disabled',box:false,pinecone:false,deepgram:false});return;}
+          fail(503,'sponsor_disabled','Sponsor host is disabled until explicitly configured');
+        }
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        const result=await sponsors.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce():null,reauthorize);
+        responseJSON(res,result.status,result.body);return;
+      }
       if(parts[4]==='agents'){
         // Project members can see bounded activity events, but the manager's
         // control/state/approval endpoints require the actual project owner.
@@ -438,7 +457,7 @@ export function createCoreServer(options:CoreServerOptions) {
   });
 
   return {
-    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,
     async stop():Promise<void>{
       await managed?.close();
       for(const close of [...liveClosers])close();
