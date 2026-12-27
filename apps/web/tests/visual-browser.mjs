@@ -42,7 +42,7 @@ try{
     surface=(await request(prefix+'/actions',{id:randomUUID(),projectId:studio.id,surfaceId:surface.id,actionId:'fixture.send-message',expectedRevision:surface.revision,input:{message}})).surface;
   }
   web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port,strictPort:true,proxy:{'/api':{target:base,ws:true,changeOrigin:false}}}});
-  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
   const errors=[];
   const newPage=async (viewport,touch=false)=>{
     const p=await browser.newPage({viewport,deviceScaleFactor:1,...(touch?{hasTouch:true,isMobile:true}:{})});
@@ -242,9 +242,27 @@ try{
   await phone.getByRole('button',{name:'Open interactive example'}).click();
   const phoneFrame=phone.frameLocator('iframe[title="Website preview — isolated preview"]');
   await phoneFrame.locator('body.inspect').waitFor({state:'attached'});
-  await phoneFrame.getByRole('button',{name:'Explore collection',exact:true}).click();
+  // Capture only synthetic fixture event delivery and geometry when the
+  // real mobile click fails; this is evidence, not a replacement click.
+  const installSelectionTrace=()=>{
+    const records=[];window.__selectionTrace=records;
+    const bounded=record=>{if(records.length<48)records.push(record)};
+    for(const type of ['pointerdown','pointerup','click','touchstart','touchend'])window.addEventListener(type,e=>bounded({type,target:e.target?.tagName,objectId:e.target?.closest?.('[data-object]')?.dataset.object,x:e.clientX,y:e.clientY}),true);
+    window.addEventListener('message',e=>{const d=e.data;if(['ready','render','select','ink-select','ink-cancel'].includes(d?.type))bounded({type:d.type,objectId:d.payload?.objectId,revision:d.payload?.revision,mode:d.payload?.mode,selected:d.payload?.selected});});
+    window.addEventListener('scroll',()=>bounded({type:'scroll'}),true);
+    window.addEventListener('resize',()=>bounded({type:'resize',w:innerWidth,h:innerHeight}));
+  };
+  await phone.evaluate(installSelectionTrace);
+  await phoneFrame.locator('body').evaluate(installSelectionTrace);
+  const mobileCta=phoneFrame.getByRole('button',{name:'Explore collection',exact:true});
+  const mobileSelectionSnapshot=async()=>({
+    host:await phone.evaluate(()=>({project:document.querySelector('.project-name')?.textContent,stage:document.querySelector('.canvas-stage')?.getBoundingClientRect().toJSON(),frame:document.querySelector('iframe')?.getBoundingClientRect().toJSON(),drawer:document.querySelector('.app-shell')?.dataset.drawer,events:window.__selectionTrace})),
+    frame:await phoneFrame.locator('body').evaluate(()=>{const c=document.querySelector('[data-object="hero.cta"]'),r=c?.getBoundingClientRect();return {inspect:document.body.classList.contains('inspect'),box:r?.toJSON(),hit:r?document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.tagName:null,selected:c?.dataset.merlinSelected,armed:document.querySelector('.ink-layer')?.classList.contains('armed'),viewport:{w:innerWidth,h:innerHeight},events:window.__selectionTrace};})
+  });
+  const mobileBefore=await mobileSelectionSnapshot();
+  await mobileCta.click();
   const sheet=phone.getByRole('complementary',{name:'Selected object inspector'});
-  await sheet.waitFor();
+  try{await sheet.waitFor();}catch(error){console.error('Mobile selection diagnostic',JSON.stringify({before:mobileBefore,after:await mobileSelectionSnapshot()}));throw error;}
   assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
   await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
   await pause(450);
