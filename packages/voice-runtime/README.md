@@ -113,3 +113,11 @@ real WebAudio capture/playback with a deliberately synthetic local fixture. It
 keeps final transcripts private for exact review; no automatic prompt/action
 dispatch or live provider request. Barge-in stops local buffered output before
 transport interruption. It does not change the reviewed prerecorded WAV flow.
+
+## Explicit buffered replies
+
+The separate `ReplySession` and `HttpReplyHost` support owner-reviewed text
+through the existing scoped Core approve/grant/speak routes. See
+[REPLY.md](./REPLY.md) for integration, bounds, manual playback and honest
+uncertainty/revocation handling. The actual local browser fixture is synthetic
+PCM playback, not live Deepgram or duplex speech.

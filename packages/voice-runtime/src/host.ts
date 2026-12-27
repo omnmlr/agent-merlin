@@ -1,5 +1,6 @@
 import { canonicalBase64,MAX_CAPTURE_MS,MAX_WAV_BYTES,MIME_TYPE,VoiceRuntimeError,normalizeCaptureLimits } from "./wav.ts";
 import type { CaptureMetadata,VoiceCaptureLimits } from "./wav.ts";
+import type { ReplyDraft,ReplyReceipt,ReplyHost } from "./reply-contract.ts";
 export interface TakeRef extends CaptureMetadata {utteranceId:string;revision:1;}
 export interface CaptureReceipt {resourceId:string;revision:number;sha256:string;consentId:string;consentStatus:"pending";durationMs:number;mimeType:"audio/wav";}
 export interface ConsentReceipt {consentId:string;status:"granted";expiresAt:string;}
@@ -129,7 +130,7 @@ async function boundedJson(response:Response):Promise<unknown>{
   }catch(error){if(error instanceof VoiceHostError)throw error;invalid();}
   finally{reader.releaseLock();}
 }
-export class HttpVoiceHost implements VoiceHost{
+export class HttpVoiceHost implements VoiceHost,ReplyHost{
   readonly projectId:string;
   readonly #request:typeof fetch;
   readonly #token?:string;
@@ -167,6 +168,16 @@ export class HttpVoiceHost implements VoiceHost{
   transcribe(take:Readonly<TakeRef>,bytes:Uint8Array,requestId:string,signal:AbortSignal){
     if(!id(requestId))invalid();
     return this.#call("/voice/captures/transcribe",{requestId,utteranceId:take.utteranceId,expectedRevision:take.revision,bytesBase64:canonicalBase64(bytes)},signal);
+  }
+  approveReply(draft:Readonly<ReplyDraft>,signal:AbortSignal){
+    return this.#call("/voice/replies/approve",{replyId:draft.replyId,revision:draft.revision,text:draft.text},signal);
+  }
+  grantReply(receipt:Readonly<ReplyReceipt>,signal:AbortSignal){
+    return this.#call("/voice/consents/grant",{consentId:receipt.consentId,sha256:receipt.sha256,confirm:true},signal);
+  }
+  speakReply(draft:Readonly<ReplyDraft>,requestId:string,signal:AbortSignal){
+    if(!id(requestId))invalid();
+    return this.#call("/voice/replies/speak",{requestId,replyId:draft.replyId,expectedRevision:draft.revision},signal);
   }
   revoke(consentId:string,signal:AbortSignal){if(!id(consentId))invalid();return this.#call("/voice/consents/revoke",{consentId},signal);}
   operation(requestId:string,signal:AbortSignal){if(!id(requestId))invalid();return this.#call("/operations/"+encodeURIComponent(requestId),null,signal);}
