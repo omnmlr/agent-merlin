@@ -109,3 +109,7 @@ jobs:
         env:
           MERLIN_SCREENSHOTS: ${{ runner.temp }}/merlin-screenshots
         run: npm run test:browser:core
+
+      - name: Browser QA against managed canvas and synthetic worker
+        timeout-minutes: 5
+        run: npm run test:browser:managed
