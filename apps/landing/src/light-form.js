@@ -163,7 +163,7 @@ function drawLight(ctx,geometry,view){
 export function mountLightForm(canvas,host,onState=()=>{}){
   const ctx=canvas.getContext('2d',{alpha:true});if(!ctx){onState({available:false,paused:true,reduced:false});return{pause(){},dispose(){}};}
   const media=window.matchMedia('(prefers-reduced-motion: reduce)');
-  let userPaused=false,visible=true,disposed=false,frame=0,last=0,elapsed=.65,w=0,h=0,compact=false,geometry,pointerX=0,pointerY=0,aimX=0,aimY=0,frames=0;
+  let userPaused=false,visible=true,disposed=false,frame=0,last=0,elapsed=.65,w=0,h=0,compact=false,geometry,pointerX=0,pointerY=0,aimX=0,aimY=0,frames=0,slowFrames=0,detailReduced=false;
   const paused=()=>userPaused||media.matches;
   const notify=()=>onState({available:true,paused:paused(),reduced:media.matches});
   function paint(){
@@ -178,14 +178,21 @@ export function mountLightForm(canvas,host,onState=()=>{}){
   function tick(now){
     frame=0;if(disposed||paused()||!visible||document.visibilityState!=='visible'){last=0;return;}
     if(!last){last=now;paint();}
-    else if(now-last>=30){elapsed+=Math.min(.09,(now-last)/1000);last=now;paint();}
+    else if(now-last>=30){
+      const dt=now-last;
+      if(!compact&&!detailReduced){
+        slowFrames=dt>58?slowFrames+1:Math.max(0,slowFrames-1);
+        if(slowFrames>=4){geometry=buildGeometry(true);detailReduced=true;canvas.dataset.detail='reduced';}
+      }
+      elapsed+=Math.min(.09,dt/1000);last=now;paint();
+    }
     schedule();
   }
   function size(){
     if(disposed)return;
     const rect=host.getBoundingClientRect();w=Math.max(1,Math.round(rect.width));h=Math.max(1,Math.round(rect.height));
     const dpr=Math.min(window.devicePixelRatio||1,1.7),tier=w<680||h<465;
-    if(!geometry||tier!==compact){compact=tier;geometry=buildGeometry(compact);}
+    if(!geometry||tier!==compact){compact=tier;geometry=buildGeometry(compact||detailReduced);canvas.dataset.detail=compact||detailReduced?"reduced":"full";}
     canvas.width=Math.ceil(w*dpr);canvas.height=Math.ceil(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);paint();schedule();
   }
   function motionChange(){stop();paint();notify();schedule();}

@@ -12,6 +12,15 @@ await mkdir(output,{recursive:true});
 let browser;
 const errors=[],external=[],failed=[],metrics=[];
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const frameTiming=page=>page.evaluate(async()=>{
+  const intervals=[];
+  await new Promise(done=>{let start=performance.now(),last=start;
+    function tick(t){intervals.push(t-last);last=t;if(t-start>=600)done();else requestAnimationFrame(tick);}
+    requestAnimationFrame(tick);
+  });
+  const ordered=intervals.filter(x=>x>0).sort((a,b)=>a-b);
+  return {sampleCount:ordered.length,p50Ms:Math.round(ordered[Math.floor(ordered.length*.5)]||0),p95Ms:Math.round(ordered[Math.min(ordered.length-1,Math.floor(ordered.length*.95))]||0)};
+});
 try{
   browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
   for(const [name,viewport,reducedMotion] of [
@@ -34,6 +43,10 @@ try{
     assert.equal(await page.evaluate(()=>document.fonts.check('400 90px "Instrument Serif"')&&document.fonts.check('italic 400 90px "Instrument Serif"')&&document.fonts.check('400 16px "Instrument Sans"')),true);
     await page.waitForFunction(()=>Number(document.querySelector('#light-form').dataset.frames)>0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,name+' horizontal overflow');
+    await page.locator('#merlin-presence[data-mounted=true] canvas[data-merlin-presence=hero]').waitFor();
+    assert.equal(await page.locator('.presence-float').isVisible(),false);
+    assert.equal(await page.getByRole('link',{name:'Try Merlin'}).first().getAttribute('href'),'/workspace/?fixture=1');
+    assert.equal(await page.locator('.wordmark img').first().evaluate(async img=>{await img.decode();return img.naturalWidth>0}),true);
     assert.equal(await page.locator('.skip-link').evaluate(el=>getComputedStyle(el).opacity),'0');
     await page.locator('.skip-link').focus();
     await page.waitForFunction(()=>{const el=document.querySelector('.skip-link');return document.activeElement===el&&getComputedStyle(el).opacity==='1';});
@@ -44,7 +57,9 @@ try{
     const after=await readFrames();
     if(reducedMotion==='reduce')assert.equal(after,first,name+' motion should remain static');
     else assert.ok(after>first,name+' light study animates');
-    metrics.push({viewport:name,framesInHalfSecond:after-first,reducedMotion});
+    const heroTiming=await frameTiming(page);
+    const metric={viewport:name,framesInHalfSecond:after-first,reducedMotion,heroTiming,sceneDetail:await page.locator('#light-form').getAttribute('data-detail')};
+    metrics.push(metric);
     if(name==='desktop'||name==='mobile'){
       await page.getByRole('button',{name:'Pause motion'}).click();
       const paused=await readFrames();await sleep(180);assert.equal(await readFrames(),paused);
@@ -53,10 +68,10 @@ try{
       await page.getByRole('button',{name:'Resume motion'}).click();
       await page.waitForFunction(n=>Number(document.querySelector('#light-form').dataset.frames)>n,paused);
     }else await page.screenshot({path:join(output,name+'-hero.png')});
-    await page.getByRole('link',{name:'See the workspace'}).click();
+    await page.getByRole('link',{name:'See it in action'}).click();
     await page.waitForFunction(()=>document.querySelector('#proof').getBoundingClientRect().top<150);
     await page.locator('.proof-crop img').evaluateAll(async imgs=>Promise.all(imgs.map(img=>img.decode())));
-    assert.equal(await page.locator('.proof-crop img').evaluateAll(imgs=>imgs.every(i=>i.naturalWidth===1440&&i.naturalHeight===900)),true);
+    assert.equal(await page.locator('.proof-crop img').evaluateAll((imgs,mobile)=>imgs.every(i=>i.naturalWidth===(mobile?390:1440)&&i.naturalHeight===(mobile?844:900)),viewport.width<=760),true);
     const original=page.getByRole('button',{name:'r0 Original'}),updated=page.getByRole('button',{name:'r1 Updated'}),slider=page.getByRole('slider',{name:'Compare captured revisions'});
     await original.click();assert.equal(await slider.inputValue(),'100');assert.equal(await original.getAttribute('aria-pressed'),'true');
     await updated.click();assert.equal(await slider.inputValue(),'0');assert.equal(await updated.getAttribute('aria-pressed'),'true');
@@ -70,13 +85,42 @@ try{
       await page.screenshot({path:join(output,name+'-full.png'),fullPage:true});
     }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    if(name==='desktop'){
+      await page.evaluate(()=>document.activeElement?.blur());
+      const proof=page.locator('.proof-figure');
+      await proof.scrollIntoViewIfNeeded();
+      const b=await proof.boundingBox();assert(b);
+      await page.mouse.move(b.x+b.width*.23,b.y+b.height*.23);
+      await page.waitForFunction(()=>Math.abs(parseFloat(document.querySelector('.proof-figure').style.getPropertyValue('--depth-y')))>0);
+      metric.proofDepthResponsive=true;
+    }
+    const orbit=page.locator('#chapter-orbit');
+    await orbit.scrollIntoViewIfNeeded();await page.waitForTimeout(150);
+    let orbitFrames=Number(await orbit.getAttribute('data-frames'));
+    const orbitScroll=await orbit.getAttribute('data-scroll');
+    await sleep(500);
+    let orbitAfter=Number(await orbit.getAttribute('data-frames'));
+    if(reducedMotion==='reduce')assert.equal(orbitAfter,orbitFrames);
+    else{
+      assert.ok(orbitAfter>orbitFrames);
+      await page.evaluate(()=>window.scrollBy({top:110,behavior:'instant'}));
+      await page.waitForFunction(before=>document.querySelector('#chapter-orbit').dataset.scroll!==before,orbitScroll);
+    }
+    metric.chapterFramesInHalfSecond=orbitAfter-orbitFrames;
+    metric.chapterTiming=await frameTiming(page);
+    const closing=page.locator('#closing-constellation');await closing.scrollIntoViewIfNeeded();await sleep(150);
+    const closeFirst=Number(await closing.getAttribute('data-frames'));await sleep(500);
+    const closeAfter=Number(await closing.getAttribute('data-frames'));
+    if(reducedMotion==='reduce')assert.equal(closeAfter,closeFirst);else assert.ok(closeAfter>closeFirst);
+    metric.closingFramesInHalfSecond=closeAfter-closeFirst;
     await page.close();
   }
   // Without animation JS, the authored SVG fallback and real proof copy stay
   // visible and actual links remain usable.
   const nojs=await browser.newPage({viewport:{width:390,height:844},javaScriptEnabled:false});
   await nojs.goto(origin);assert.equal(await nojs.locator('.art-fallback').isVisible(),true);
-  assert.equal(await nojs.getByRole('link',{name:'View source'}).getAttribute('href'),'https://github.com/omnmlr/agent-merlin');
+  assert.equal(await nojs.getByRole('link',{name:'View source',exact:true}).getAttribute('href'),'https://github.com/omnmlr/agent-merlin');
+  assert.equal(await nojs.locator('.presence-float').isVisible(),true);
   await nojs.close();
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(failed,[]);
   console.log(JSON.stringify({mode:'static_landing',metrics,viewportOverflow:false,licensedFontsLoaded:true,actualProofImagesLoaded:true,

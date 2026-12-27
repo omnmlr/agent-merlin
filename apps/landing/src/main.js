@@ -1,4 +1,6 @@
 import {mountLightForm} from './light-form.js';
+import {mountPresence} from '@merlin/presence-visual';
+import {mountJourney} from './journey.js';
 
 const comparison=document.querySelector('#compare');
 const stage=document.querySelector('#proof-stage');
@@ -23,11 +25,25 @@ updateComparison(comparison.value);
 const canvas=document.querySelector('#light-form'),host=document.querySelector('#hero-art');
 const motionButton=document.querySelector('#motion-control'),motionLabel=document.querySelector('#motion-label');
 let paused=false;
+const journey=mountJourney({canvases:[...document.querySelectorAll('#chapter-orbit,#closing-constellation')],card:document.querySelector('.proof-figure')});
+const presenceHost=document.querySelector('#merlin-presence');
+let presence=null;
+try{
+  // A shared original visual entity. The public landing has no live session.
+  // Always idle; the preview workspace owns any synthetic interactions.
+  presence=mountPresence(presenceHost,{layout:'hero',state:'idle',quality:'low'});
+  presenceHost.dataset.mounted='true';
+}catch{
+  // No WebGL/Canvas support: retain the authored SVG fallback.
+  presenceHost.dataset.mounted='false';
+}
 const renderer=mountLightForm(canvas,host,state=>{
   paused=state.paused;host.dataset.paused=String(state.paused);
+  presence?.setVisible(!state.paused||state.reduced);
+  journey.pause(state.paused&&!state.reduced);
   motionButton.disabled=!state.available||state.reduced;
   motionButton.setAttribute('aria-pressed',String(state.paused));
   motionLabel.textContent=!state.available?'Static light study':state.reduced?'Reduced motion':state.paused?'Resume motion':'Pause motion';
 });
 motionButton.addEventListener('click',()=>renderer.pause(!paused));
-window.addEventListener('pagehide',event=>{if(!event.persisted)renderer.dispose();},{once:true});
+window.addEventListener('pagehide',event=>{if(!event.persisted){renderer.dispose();presence?.dispose();journey.dispose();}},{once:true});

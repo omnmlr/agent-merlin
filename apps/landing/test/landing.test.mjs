@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ribbonPoint,buildGeometry,projectPoint} from '../src/light-form.js';
+import {orbitPoint,orbitProjection} from '../src/journey.js';
 const asset=path=>readFile(new URL('../'+path,import.meta.url));
 test('original folded ribbons are deterministic, finite, and taper to one point',()=>{
   const geometry=buildGeometry();
@@ -30,8 +31,10 @@ test('camera projection is finite on desktop and mobile across pointer and time 
 });
 test('captured local fixture artifacts and licensed fonts retain provenance',async()=>{
   const expected={
-    'public/proof/revision-r0.png':'28060b430e961c3aff4e510774b44f6933989fe92542eef08dfbedbfb6ba9fa6',
-    'public/proof/revision-r1.png':'92f7baed0c5a91ec1107f5caa5d50ed1c31041d2ce7aa0c37378ac23d74b5185',
+    'public/proof/revision-r0.png':'e708c6b4ade9f4928a3572989c11a0d6655f0d9501b4d461ab7269fa15a42fba',
+    'public/proof/revision-r1.png':'0617849ea2475f37d405d421a58fc0a98fb985aa0bb3b4113c43072ab171fccc',
+    'public/proof/revision-r0-mobile.png':'a12d425e10da3c85b2de76b9f92735f1e7be6089ca4152dfe06accb848edd2af',
+    'public/proof/revision-r1-mobile.png':'6da0bd49a7e24d79b527ef43b464763355d93cde01af623d856290332fe465d2',
     'public/fonts/InstrumentSerif-Regular.ttf':'498efd461f6ddfcb7a111bf9a565709d2085d48201d501ead960d93e84ffbb88',
     'public/fonts/InstrumentSerif-Italic.ttf':'08939b8bdf534afec24ae0ef5e03f948940cd9a8fe08e7fecbad040e62327385',
     'public/fonts/InstrumentSans-Variable.ttf':'b24f1812584816958afcf22e22d08e44318c5e51651e25d2438efdde389b33b1',
@@ -43,8 +46,17 @@ test('captured local fixture artifacts and licensed fonts retain provenance',asy
 });
 test('landing distinguishes the artificial presence and synthetic captured artifact from a live agent',async()=>{
   const html=(await asset('index.html')).toString();
-  assert.match(html,/Synthetic fixture/);assert.match(html,/No model ran during this fixture test/);
-  assert.match(html,/Open source · In development/);assert.match(html,/id="merlin-presence"/);
+  assert.match(html,/Synthetic fixture/);assert.match(html,/no live AI ran/);
+  assert.match(html,/Open source · Interactive synthetic preview/);assert.match(html,/id="merlin-presence"/);assert.match(html,/href="\/workspace\/\?fixture=1"/);
   assert.match(html,/https:\/\/github\.com\/omnmlr\/agent-merlin/);
   assert.doesNotMatch(html,/script[^>]*src="https?:/i);
+});
+
+test('scroll-driven orbit geometry makes a real finite projected 3D motion path',()=>{
+  for(let c=0;c<3;c++)for(const t of [0,.2,.5,.8,1]){
+    const p=orbitPoint(c,t,0,0),q=orbitPoint(c,t,1,2);
+    assert.ok(p.every(Number.isFinite));assert.notDeepEqual(p,q);
+    for(const [w,h] of [[1440,900],[390,844]])assert.ok(orbitProjection(p,w,h,.5).every(Number.isFinite));
+  }
+  assert.throws(()=>orbitPoint(4,0),RangeError);
 });

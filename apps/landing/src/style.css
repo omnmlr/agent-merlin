@@ -22,7 +22,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #d0db
 .site-header{position:relative;z-index:20;border-bottom:1px solid #bfc6d014;background:var(--bg)}
 .header-inner{max-width:1600px;margin:auto;padding:17px clamp(26px,5.2vw,88px);height:80px;display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;gap:20px}
 .wordmark{display:inline-flex;align-items:center;gap:9px;justify-self:start;font-family:var(--display);font-size:37px;line-height:1;letter-spacing:.008em;white-space:nowrap}
-.wordmark img{width:37px;height:37px;filter:drop-shadow(0 0 10px #d8e0fd39)}
+.wordmark img{width:168px;height:auto;filter:drop-shadow(0 0 10px #d8e0fd39)}
 .wordmark-dot{color:#afb8c9}
 .main-nav{display:flex;align-items:center;justify-content:center;gap:30px;font-size:13px;color:var(--sub);white-space:nowrap}
 .main-nav a,.repo-link,.text-link,.footer-links a{transition:color .2s ease}
@@ -46,12 +46,12 @@ h1 em,h2 em{font-weight:400;font-style:italic;color:#d9dde6}
 .text-link span{font-size:16px}
 .hero-note{font-size:11px;color:#9197a4;letter-spacing:.025em;line-height:1.6;margin:18px 0 0}
 .hero-art{position:absolute;inset:1% -1% 0 32%;z-index:1;overflow:hidden;pointer-events:none}
-.hero-art canvas,.art-fallback{position:absolute;inset:0;width:100%;height:100%;display:block}
-.hero-art canvas{opacity:0;transition:opacity .6s ease}
-.hero-art[data-ready=true] canvas{opacity:1}
+#light-form,.art-fallback{position:absolute;inset:0;width:100%;height:100%;display:block}
+#light-form{opacity:0;transition:opacity .6s ease}
+.hero-art[data-ready=true] #light-form{opacity:1}
 .hero-art[data-ready=true] .art-fallback{opacity:0}
 .art-fallback{opacity:.86;transition:opacity .5s ease}
-.art-vignette{position:absolute;inset:0;z-index:2;background:linear-gradient(90deg,#07080a 0%,#07080aef 5%,#07080a68 25%,transparent 49%),linear-gradient(0deg,#07080a 0%,transparent 13%,transparent 83%,#07080a90 100%);pointer-events:none}
+.art-vignette{position:absolute;inset:0;z-index:2;background:linear-gradient(90deg,#07080a 0%,#07080aef 5%,#07080a9c 29%,transparent 55%),linear-gradient(0deg,#07080a 0%,transparent 13%,transparent 83%,#07080a90 100%);pointer-events:none}
 .art-coordinate{position:absolute;z-index:3;display:flex;gap:12px;align-items:center;color:#747c8c;font-size:9px;letter-spacing:.14em;text-transform:uppercase}
 .art-coordinate-top{right:9%;top:15%;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
 .art-coordinate-top:after{content:"";display:block;width:53px;height:1px;margin-top:3px;background:linear-gradient(90deg,transparent,#777e8d70)}
@@ -82,9 +82,9 @@ h1 em,h2 em{font-weight:400;font-style:italic;color:#d9dde6}
 .proof-dot{background:#b0c7bd;box-shadow:0 0 12px #abcabe55;width:5px;height:5px}
 .proof-badge{color:#aeb7c5;padding:4px 7px;border:1px solid #353b48;border-radius:3px;font-size:10px;font-weight:400}
 .proof-caption-small{letter-spacing:.12em;font-size:9px;color:#8390a5;font-weight:500}
-.proof-stage{--compare:0%;aspect-ratio:1118/491;position:relative;overflow:hidden;background:#f1eee4;isolation:isolate}
+.proof-stage{--compare:0%;aspect-ratio:1440/900;position:relative;overflow:hidden;background:#08090c;isolation:isolate}
 .proof-crop{position:absolute;inset:0;overflow:hidden}
-.proof-crop img{position:absolute;width:128.801431%;max-width:none;height:183.299389%;left:-16.547406%;top:-46.435845%;object-fit:fill}
+.proof-crop img{position:absolute;width:100%;max-width:none;height:100%;left:0;top:0;object-fit:contain}
 .proof-new{clip-path:inset(0 0 0 var(--compare))}
 .proof-divider{position:absolute;width:1px;top:0;bottom:0;left:var(--compare);background:#fcfcff;box-shadow:0 0 10px #333d57aa;z-index:5;opacity:0;visibility:hidden;transition:opacity .18s}
 .proof-stage[data-split=true] .proof-divider{opacity:1;visibility:visible}
@@ -128,7 +128,7 @@ h1 em,h2 em{font-weight:400;font-style:italic;color:#d9dde6}
 .closing-link{gap:24px}
 .closing .hero-note{max-width:430px}
 .site-footer{border-top:1px solid #353a45;display:flex;align-items:center;justify-content:space-between;gap:24px;max-width:1600px;margin:auto;padding:25px clamp(26px,5.2vw,88px);font-size:12px;color:#a0a6b3}
-.footer-wordmark{font-size:29px;gap:7px}.footer-wordmark img{width:29px;height:29px}
+.footer-wordmark{font-size:29px;gap:7px}.footer-wordmark img{width:132px;height:auto}
 .footer-links{display:flex;gap:20px}
 @media(min-width:1750px){.hero-art{right:calc((100vw - 1700px)/2);left:35%}}
 @media(max-width:1090px){
@@ -142,7 +142,7 @@ h1 em,h2 em{font-weight:400;font-style:italic;color:#d9dde6}
 @media(max-width:760px){
   .header-inner{grid-template-columns:1fr auto;height:68px;padding:14px 22px;gap:14px}
   .main-nav{display:none}
-  .wordmark{font-size:34px}.wordmark img{width:32px;height:32px}
+  .wordmark{font-size:34px}.wordmark img{width:145px;height:auto}
   .repo-link{padding:9px 12px;font-size:12px}
   .hero{height:auto;min-height:810px;max-height:none;display:flex;flex-direction:column;overflow:hidden}
   .hero-inner{order:1;height:auto;display:block;padding:64px 23px 0;pointer-events:auto}
@@ -199,13 +199,36 @@ h1 em,h2 em{font-weight:400;font-style:italic;color:#d9dde6}
 }
 
 /* Decorative, replaceable stage for the shared magical presence. */
-.landing-presence{position:absolute;z-index:4;left:var(--presence-x,50%);top:var(--presence-y,78%);width:clamp(100px,9vw,141px);transform:translate(-50%,-92%);pointer-events:none;filter:drop-shadow(0 0 14px #bdcdec34)}
-.presence-float{animation:presence-float 3.8s ease-in-out infinite;transform-origin:center bottom}
+.landing-presence{position:absolute;z-index:4;left:var(--presence-x,50%);top:var(--presence-y,78%);width:clamp(175px,18vw,278px);aspect-ratio:1;transform:translate(-50%,-84%);pointer-events:none;filter:drop-shadow(0 0 14px #bdcdec34)}
+.presence-float{position:absolute;left:18%;width:64%;bottom:0;animation:presence-float 3.8s ease-in-out infinite;transform-origin:center bottom}
 .presence-float svg{width:100%;height:auto;overflow:visible}
 .toy-orb{color:#b8dcff;animation:orb-cycle 9s ease-in-out infinite;filter:drop-shadow(0 0 6px currentColor)}
 .hero-art[data-paused=true] .presence-float,.hero-art[data-paused=true] .toy-orb{animation-play-state:paused}
 @keyframes presence-float{0%,100%{transform:translateY(0) rotate(-1.3deg)}50%{transform:translateY(-7px) rotate(1deg)}}
 @keyframes orb-cycle{0%,100%{color:#b8dcff}33%{color:#f0d3a5}66%{color:#c7b9ff}}
 @media(min-width:1270px){.hero h1 em{white-space:nowrap}}
-@media(max-width:760px){.landing-presence{width:86px;transform:translate(-50%,-88%)}}
+@media(max-width:760px){.landing-presence{width:158px;transform:translate(-50%,-84%)}}
 @media(prefers-reduced-motion:reduce){.presence-float,.toy-orb{animation:none!important}}
+
+.landing-presence[data-mounted=true] .presence-float{display:none}
+.landing-presence canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.closing-source{margin:24px auto 0;display:flex;justify-content:center}
+
+
+/* Chapters 1–3 are a single cinematic journey: real artifact on a subtly
+   tilting glass plane, then a mathematically projected 3D constellation. */
+.proof-figure{transform:perspective(1550px) rotateX(var(--depth-x,0deg)) rotateY(var(--depth-y,0deg)) translateY(var(--depth-ypos,0px));transform-origin:center;will-change:transform}
+.proof-top{background:radial-gradient(ellipse at var(--reflection-x,65%) var(--reflection-y,0%),#b0bdea14,transparent 40%),#0b0d11}
+.principle-heading{position:relative;isolation:isolate;overflow:hidden}
+.chapter-orbit{position:absolute;z-index:-1;pointer-events:none;left:50%;top:-18px;width:min(770px,94%);height:380px;transform:translateX(-50%);opacity:.68;mask-image:radial-gradient(ellipse at center,#000 35%,transparent 80%)}
+.principle-heading .principle-sigil{position:relative;z-index:1;background:radial-gradient(circle,#141825eb,#090b10bc 64%,#0a0d13 82%)}
+.closing-constellation{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.70;mask-image:linear-gradient(90deg,transparent,#000 20%,#000 80%,transparent)}
+.closing-content{position:relative;z-index:2}
+@media(max-width:760px){.proof-figure{transform:none;will-change:auto}.chapter-orbit{top:0;height:275px;width:100%;opacity:.51}.closing-constellation{opacity:.5}}
+@media(prefers-reduced-motion:reduce){.proof-figure{transform:none;will-change:auto}}
+
+.landing-presence::before{content:"";position:absolute;inset:16% 22% 2%;background:radial-gradient(ellipse at 50% 75%,#d8cbf626 0%,#a9a6dc16 25%,transparent 69%);filter:blur(10px);pointer-events:none;z-index:-1}
+@media(max-width:760px){.proof-stage{aspect-ratio:390/844}}
+
+.compare-legend{font-size:10px;line-height:1.3;text-align:center;color:#9ca4b4}
+@media(max-width:760px){.compare-legend{font-size:9px}.hero-foot{bottom:13px}}
