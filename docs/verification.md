@@ -87,6 +87,17 @@ then shuts down its own local processes. The kit's planner imports no process
 execution or network API. No Fly CLI execution, deployment, provider calls,
 real credentials, credits or costs are implied by these checks.
 
+## Sponsor host Core integration
+
+The [sponsor host integration record](sponsor-host-integration.md) pins the
+exact source assembly and documents its 226 passing root checks and four
+actual Chromium suites. Core's optional Box, Pinecone and Deepgram host is
+disabled by default. Its new HTTP tests use inert finite provider transports,
+a real SQLite authority journal and disposable local synthetic input; they
+are not evidence of native provider access, actual recorded voice, or paid
+operations. See the [Core sponsor host route contracts](../apps/server/README.md#sponsor-host-authority-box-pinecone-deepgram)
+and the integration record's outstanding native qualification gates.
+
 ## Observable backend evidence
 
 ```sh
