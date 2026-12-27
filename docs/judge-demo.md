@@ -1,13 +1,27 @@
 # Judge/demo guide
 
-This guide separates the interactive public-source fixture, independently
-verified local workflow and eligibility-critical actual Sprite/provider
-qualification. None require publishing a private token or pretending a model
-ran when only a fixture ran.
+Merlin's purpose is to turn agent work into something a person can see, direct
+and verify. Start with the interaction, then inspect the evidence behind it.
+The older public preview, historical main checkpoint, private Fly fixture,
+separate native speech receipts and current unmerged release candidate are
+distinct milestones. None is presented as a complete live-model or live-call
+qualification.
 
-## 1. Two-minute interactive review
+## 1. See the product in two minutes
 
-Use Node 24.24.0 and the committed lockfile.
+[Open the public interactive preview](https://agent-merlin-preview.astute-flute-3078.chatgpt.site).
+Choose **Try Merlin**, open the example if needed, select its **Explore
+collection** button and change its color or corner radius. Apply the local
+correction and inspect the rendered change and revision. Merlin's compact
+presence can expand into contextual controls, with the canvas left open for
+the work itself.
+
+This is the older **v2 static, browser-local fixture**, not a public Sprite or
+model endpoint. No sign-in, provider or private Core is required. The actual
+interaction changes the local preview; it does not simulate live agent work.
+The public preview has not been updated to the current release candidate.
+
+To reproduce the source version, use Node 24.24.0 and the committed lockfile:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -19,76 +33,163 @@ Explore collection button, choose a different color and corner radius in the
 selected-object inspector, and Apply to preview. See the actual rendered
 style change and revision increment. The header identifies this as a local
 fixture; selecting, editing and recording a private local note do not invoke
-a live agent. Stop the dev server with Ctrl+C. A public static fixture build is
-a separate documented [workspace mode](../apps/web/README.md), not a deployed
-Sprite.
+a live agent. Stop the dev server with Ctrl+C. See
+[public workspace mode](../apps/web/README.md) for the separate offline build.
+
+The current candidate includes these additional local-only interactions:
+
+- **Ink:** in Inspect mode, select **Circle object** and draw a closed circle
+  around one visible fixture object. The selection is scoped to that surface
+  and revision; ambiguous, cancelled or stale strokes do not apply edits.
+  Tests cover exact scope/token freshness and reject stale receipts. A separate
+  approved action is still required to change the object.
+- **Christmas mode:** expand Merlin's controls, type `Turn on the Christmas lights`
+  and submit. The optional lights, tinsel and ugly knitted jumper appear;
+  `Turn Christmas mode off` restores the default. The compiled local browser
+  fixture tests activation/removal, reduced motion and no external requests.
+- **Call rehearsal:** open http://127.0.0.1:4711/?fixture=1&call-demo=1 in local
+  development, expand Merlin and choose **Start local call rehearsal**. Use mute,
+  quiet/resume, interrupt and hangup. This simulated UI is tested on a mobile
+  browser with keyboard controls and no microphone, audio, Core or provider.
+  It is not a live call.
 
 ## 2. Verify the difficult workflow without credentials
+
+At the main reference checkpoint
+[8f24bab](https://github.com/omnmlr/agent-merlin/commit/8f24bab293c6f3f4d7c1545c264e34c78a691236),
+the [actual hosted CI run](https://github.com/omnmlr/agent-merlin/actions/runs/52092402277)
+completed successfully with all 35 steps. The counts describe the hosted
+workflow steps, not a model benchmark.
+
+The current integrated release candidate
+[64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848)
+passed [all six hosted qualification lanes](https://github.com/omnmlr/agent-merlin/actions/runs/52125641296):
+434 root tests (workspace, integration, Sprite and offline voice compatibility),
+strict TypeScript and normal/staging/site builds, sandboxed fixture UI and
+evidence, landing/staging authentication, and both unchanged owner-design
+tests. This is source qualification, not production deployment or live
+provider proof. Earlier browser harnesses that disable the sandbox are
+[explicitly excluded from this candidate's new evidence](../.github/QUALIFICATION.md).
 
 ```sh
 npm run typecheck
 npm run build
 npm run test:all
 npm run replay
-# Install Playwright Chromium if not already present:
-npm exec --workspace @merlin/web -- playwright install chromium
-npm run test:browser:preview-canvas
-# For sandbox-required evidence, use a qualified local browser. On Ubuntu
-# with packaged Google Chrome installed at the standard path, for example:
-CHROMIUM_PATH=/opt/google/chrome/chrome npm run test:browser:intent-evidence
-npm run test:browser:stream
+# For sandbox-required evidence, supply an actual qualified local browser:
+CHROMIUM_PATH=/path/to/qualified/chrome npm run test:browser:intent-evidence
+CHROMIUM_PATH=/path/to/qualified/chrome npm run test:browser:reply-ui
+npm run test:voice:intelligence
 ```
 
-Use your actual qualified browser path (the shown path is an example), and see the [sandbox-enabled browser requirements](verification.md) for evidence-runtime tests on Linux. Where the OS dependency package manager
-is appropriate, follow [Playwright browser setup](https://playwright.dev/docs/browsers).
+Use your actual qualified browser path (the shown path is only a placeholder),
+and see the [sandbox-enabled browser requirements](verification.md) for
+evidence-runtime tests on Linux. Where the OS dependency package manager is
+appropriate, follow [Playwright browser setup](https://playwright.dev/docs/browsers).
+The CI-only [protected Chrome installer](../.github/scripts/qualify-owner-chrome.sh)
+is for ephemeral hosted runners, not a command to execute on a user's computer.
 The managed preview and evidence gates use dedicated test hosts and a real
 synthetic app-server subprocess, not a one-command production launcher.
 
-What should a reviewer see?
+**What to look for**
 
 - Exact selected context and owner-approved direction reach the deterministic
   worker; two completed turns produce actual distinct HTML artifacts.
-- Explicit publication pins the exact project/revision/bytes. An old pin
-  survives; a foreign or unauthorized request is denied.
-- The evidence host independently observes the approved width change: baseline
-  fails, correct revision passes, protected property regression fails, and
-  missing selection identity blocks verification. See the
+- Explicit publication pins the exact project, revision and bytes. The old
+  pin survives, while a foreign or unauthorized request is denied.
+- Independent evidence observes the approved width change: baseline fails,
+  correct revision passes, protected-property regression fails, and missing
+  selection identity blocks verification. See
   [intent evidence integration](intent-evidence-host-integration.md).
-- The audio gate transports measured local PCM frames and genuinely stops
-  scheduled playback on interruption; synthetic WebSocket speech is **not**
-  live STT, TTS or model inference. See
+- The historical local audio gate transported measured PCM frames and stopped
+  scheduled playback on interruption. This is distinct from the candidate's
+  simulated call controls and separate private native speech operations.
+  Synthetic WebSocket speech is **not** live STT, TTS or model inference. See
   [streaming integration](streaming-voice-integration.md).
-- The standalone message-service replay deliberately reports a known
-  cancellation defect (4/5 behavior groups); this proves the harness catches
-  the error, not that an agent repaired it. For manual persisted Core state
-  and reconnect, follow [integration demo](integration-demo.md).
+- The message-service replay deliberately catches a known cancellation defect
+  (4/5 behavior groups pass). Its successful harness exit records the
+  mismatch, not an agent repair. For persistent Core state and reconnect,
+  follow [integration demo](integration-demo.md).
 
-## 3. Hack-mas live qualification — not yet evidenced by this source
+### Private Fly release evidence
+
+The exact release
+[fd56062](https://github.com/omnmlr/agent-merlin/commit/fd56062e3b4b6b94de8ab00e2133da451dadb4d4)
+was built and exercised on an actual private Fly Sprite. Build and 11
+integration checks passed; private ingress was verified. This is a real
+infrastructure and fixture milestone, not just an offline deployment plan.
+The release also has its own [successful hosted CI run](https://github.com/omnmlr/agent-merlin/actions/runs/52091603407).
+
+The private Sprite fixture release is **not** the public preview or current
+release candidate. Its checked build/ingress does not establish live model
+inference, managed-agent execution or a complete live call. Private ingress is
+not a public reviewer endpoint. Account identifiers, private URLs, credentials
+and private ingress records are intentionally not included in source control.
+
+### Separate native Deepgram evidence
+
+An authorized operator separately verified finite native Deepgram speech
+operations on an actual private Fly Sprite: a 2.355-second synthetic utterance
+was transcribed to the expected sentence, and finite Draco TTS produced audio delivered privately to
+the owner. These are operator-observed private receipts, not a public demo
+or an extension of the earlier fixture CI. They establish bounded real STT/TTS
+operations only; they do not establish continuous model-driven speech,
+full-duplex calling, completed live-agent qualification or prize eligibility.
+
+### Current structured-design release candidate
+
+The earlier [674dca6](https://github.com/omnmlr/agent-merlin/commit/674dca6b1af5249e797e16ce5f27085af2ec5cdd)
+was a separate development checkpoint with 402 ordinary tests and local
+signed-mock HTTPS browser qualification. Its hosted guard was then blocked.
+The current integrated [64e233b](https://github.com/omnmlr/agent-merlin/commit/64e233b06c5e776f930fadd265a4c9d9abb7a848)
+source candidate has since qualified the **unchanged** hosted owner guard,
+2/2 tests, in the six-lane CI cited above. The official Google-signed Chrome
+archive and extracted executable were hash-verified; the executable and all
+ancestors were root-owned and protected; Chrome reported active PID/network
+namespaces, seccomp-BPF/TSYNC and adequate sandboxing with no disabling flags.
+This is **not** main, a public release or a production deployment.
+
+The bounded owner-only scenario creates a typed design document, selects
+the primary button and independently measures it. An unsupported correction
+does not authorize an edit. A reviewed width change from 148px to 180px
+preserves 44px height; a subsequent approved height change from 44px to
+72px preserves 180px width. Verification is a separate actual sandboxed
+measurement after approval, not a claim inferred from the receipt.
+Lost-response reconciliation looks up the exact recorded receipt without
+repeating the mutation, and role loss denies a subsequent approval. These
+tests use a local synthetic WorkOS identity over HTTPS, not real provider
+sign-in or an unrestricted design agent. The public fixture does not expose
+these private controls.
+
+## 3. Hack-mas qualification
 
 The [official rules](https://fly.io/hackmas/) require a project built during
 the event, an actual agent running on a Fly Sprite using at least one actual
 Sprites connector, a code link, demo and concise description; share a demo
 on a listed social platform with the required tag and submit before the
 January 1 midnight PST deadline (January 2 09:00 WAT). Do not infer individual
-partner scoring or prize eligibility from adapter tests alone.
+partner scoring, submission completion or prize eligibility from adapter
+tests or private fixture deployment alone.
 
-| Integration | Actual local proof | Missing live evidence |
+| Integration | Evidence available | Live qualification still missing |
 | --- | --- | --- |
-| Fly Sprites | Offline plans, bounded private local launcher, lifecycle and isolation guards | Authorized actual Sprite execution and scoped native connector receipt; persistence after an observed wake; verified account/credit/limits. Private fixture deployment alone is not live-agent qualification. |
-| Box | Scoped upload/readback, immutable hash pin, stale/tampered denial | Authorized dedicated connector/account/folder with applicable API terms, actual artifact archive and verified hash readback. |
-| Pinecone | Canonical approved-requirement index/search workflow and scope filtering | Authorized index/namespace, real upsert and search/readback matching canonical approved revision, verified quotas. |
-| Deepgram | Consented finite WAV/word-timing and buffered speech tests; local duplex transport | Authorized native HTTP connector, measured real permitted transcription/response and quota receipt; the native connector does not provide real-time WebSocket voice. |
-| WorkOS | Local signed-token/session, ACL and revocation tests | Authorized isolated staging sign-in, tenant/role enforcement and revocation against the actual provider. This alone is not proof of a native Sprites connector. |
+| Fly Sprites | Actual private fixture release build, 11 integration checks and private ingress, plus native short speech operations observed separately | Actual model/managed-agent run combining a scoped connector with persistent agent work after observed wake |
+| Box | Scoped synthetic upload/readback, immutable hash pin and stale/tampered denial | Authorized dedicated connector/folder and actual artifact archive with verified hash readback |
+| Pinecone | Canonical approved-requirement synthetic index/search workflow and scope filtering | Real scoped upsert and retrieval matching the approved revision |
+| Deepgram | Consented local WAV/word-timing and buffered speech tests; separately operator-observed actual native STT (2.355s synthetic sentence) and finite Draco TTS on a private Fly Sprite | Full model-driven agent call, actual continuous duplex provider voice, and integration into the qualified live workflow; isolated native receipts are not a public demonstration |
+| WorkOS | Local signed-token/session tests over HTTPS, ACL and revocation | Actual isolated staging sign-in, tenant/role enforcement and real provider revocation |
 
-For any live stage, use a separate authorized operator, exact reviewed commit,
-scoped service access, synthetic non-personal material, verified free allowance
-and redacted evidence. The [Sprite kit](../infra/sprites/README.md) is an
-offline/private-fixture operator runbook, not an automatic deploy. Current
-standalone Core does not enable live managed worker mode through its CLI;
-an independently approved trusted external-auth host and actual managed
-provider entitlement, connector operations, immutable preview/evidence
-configuration and release authorization remain qualification steps.
+Actual model and managed-agent provider execution, real WorkOS sign-in,
+Box archive/readback and Pinecone retrieval remain unqualified. For any
+live stage, use an authorized operator, exact reviewed source, scoped service
+access, synthetic non-personal material, verified allowance and redacted
+evidence. The [Sprite kit](../infra/sprites/README.md) is a manual
+offline/private-fixture operator runbook, not an automatic deployment.
+An independently approved trusted external-auth host, actual managed-provider
+entitlement, connector operations, immutable preview/evidence configuration
+and release authorization remain separate qualification steps.
 
-No service keys, live recordings, account identifiers, private artifact locators
-or private model reasoning should be embedded in the demo, logs, screenshots
-or source. Never label fixture output as live provider evidence.
+No service keys, live recordings, account identifiers, private artifact
+locators or private model reasoning belong in public demo material, logs,
+screenshots or source. Always distinguish deterministic fixtures from actual
+provider results.
