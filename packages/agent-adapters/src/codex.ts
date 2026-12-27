@@ -267,8 +267,9 @@ export class CodexAdapter implements ManagedAgentAdapter {
   async cancelQueued(submissionId: string): Promise<boolean> {
     return this.serial(async () => {
       const index = this.state.queue.findIndex(q => q.id === submissionId);
-      if (index < 0) return false;
-      if (this.state.queue[index].status !== "queued") throw new Error("Cannot silently cancel a possibly dispatched prompt.");
+      const found = this.state.queue[index];
+      if (!found) return false;
+      if (found.status !== "queued") throw new Error("Cannot silently cancel a possibly dispatched prompt.");
       this.state.queue.splice(index, 1);
       await this.persist();
       await this.emit("agent.submission.queueCancelled", {submissionId}, "system");
