@@ -84,9 +84,10 @@ function mapped(error:unknown):never{
 }
 function copyConnectors(input:SponsorWorkflowsConfig['connectors']):SponsorWorkflowsConfig['connectors']{
   const c: SponsorWorkflowsConfig['connectors']={};
-  if(input.box)c.box=Object.freeze({gateway:input.box.gateway,folderId:input.box.folderId});
-  if(input.pinecone)c.pinecone=Object.freeze({gateway:input.pinecone.gateway,indexName:input.pinecone.indexName});
-  if(input.deepgram)c.deepgram=Object.freeze({gateway:input.deepgram.gateway,model:input.deepgram.model,voice:input.deepgram.voice,language:input.deepgram.language});
+  const box=input.box,pinecone=input.pinecone,deepgram=input.deepgram;
+  if(box)c.box=Object.freeze({gateway:box.gateway,folderId:box.folderId});
+  if(pinecone)c.pinecone=Object.freeze({gateway:pinecone.gateway,indexName:pinecone.indexName});
+  if(deepgram)c.deepgram=Object.freeze({gateway:deepgram.gateway,model:deepgram.model,voice:deepgram.voice,language:deepgram.language});
   return Object.freeze(c);
 }
 export class SponsorHost {
@@ -98,14 +99,15 @@ export class SponsorHost {
   #now:()=>number;
   #state:SponsorState;
   constructor(core:CoreStore,auth:Authenticator,config:SponsorHostConfig){
-    this.core=core;
-    if(config.mode!=='fixture'&&config.mode!=='live')throw new Error('Explicit sponsor host mode required');
-    if(config.mode==='fixture'&&auth.mode!=='local-fixture'||config.mode==='live'&&auth.mode!=='external')throw new Error('Sponsor host mode does not match authentication mode');
+    this.core=core;const mode=config.mode;
+    if(mode!=='fixture'&&mode!=='live')throw new Error('Explicit sponsor host mode required');
+    if(mode==='fixture'&&auth.mode!=='local-fixture'||mode==='live'&&auth.mode!=='external')throw new Error('Sponsor host mode does not match authentication mode');
     if(typeof config.authorize!=='function')throw new Error('Sponsor host needs explicit operation authorization policy');
-    this.#mode=config.mode;this.#policy=config.authorize;this.#now=config.now??Date.now;this.#state=core.sponsorState;
+    this.#mode=mode;this.#policy=config.authorize;this.#now=config.now??Date.now;this.#state=core.sponsorState;
     for(const item of config.projects){
       const projectId=id(item.projectId,'project'),ownerId=id(item.ownerId,'owner'),projectScope=core.projectScope(projectId);
       if(this.mode==='live'&&!projectScope)throw new Error('Live sponsors need a verified tenant-scoped project');
+      if(this.mode==='fixture'&&projectScope!==null)throw new Error('Synthetic sponsors require an unscoped local fixture project');
       const binding=Object.freeze({projectId,ownerId,tenantId:sponsorTenant(projectScope,ownerId)});
       this.#state.assertBinding(binding);
       if(this.#projects.has(projectId))throw new Error('Ambiguous sponsor configuration for project');
