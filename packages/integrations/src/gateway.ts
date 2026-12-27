@@ -56,6 +56,9 @@ export class GatewayClient {
   constructor(provider: GatewayProvider, gatewayBaseUrl: string, fetcher: FetchLike = fetch) {
     this.provider = provider; this.#base = validateGatewayBaseUrl(gatewayBaseUrl, provider); this.#fetch = fetcher;
   }
+  /** The host must label injected transports as fixtures; a live connector
+   * qualification cannot rely on a caller-provided mock fetcher. */
+  transportKind(): "native" | "injected" {return this.#fetch===fetch?"native":"injected";}
   availability(): Availability {
     return {provider:this.provider,state:this.#verified?"verified":"connected-unverified",message:this.#verified?"A real provider operation returned a validated response.":"Configured or discovered; operations not verified."};
   }

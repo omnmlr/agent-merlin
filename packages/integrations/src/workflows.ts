@@ -56,14 +56,17 @@ export interface SponsorRecords {
 }
 export interface WorkflowAdmission extends SponsorContext {
   operation:SponsorOperation;provider:Sponsor;fingerprint:string;
+  /** A side-effecting artifact/audio revision fence. Atomically reserve with request ID. */
+  resourceFence?:string;
 }
 export interface SponsorJournal {
   /** Atomically reserve globally unique (tenantId, projectId, requestId).
-   * False on duplicates, even pending or uncertain; no automatic replays. */
+   * Also reserve the optional resourceFence for the same project; false on duplicates,
+   * even pending or uncertain. Releasing a fence requires explicit host reconciliation. */
   claim:(request:Readonly<WorkflowAdmission>)=>MaybePromise<boolean>;
 }
 export interface SponsorAuthorization extends WorkflowAdmission {
-  stage:'admit'|'provider';resourceIds:readonly string[];providerOperation?:Readonly<ProviderOperation>;
+  stage:'admit'|'provider'|'deliver';resourceIds:readonly string[];providerOperation?:Readonly<ProviderOperation>;
   audioMs?:number;speechChars?:number;
 }
 export type SponsorPolicy=(operation:Readonly<SponsorAuthorization>)=>MaybePromise<boolean>;
@@ -107,13 +110,14 @@ export class SponsorBudget {
 /** Fixture/localhost use only; use an atomic durable database journal for a
  * real application. Live constructor explicitly refuses this journal. */
 export class FixtureSponsorJournal implements SponsorJournal {
-  #claims=new Set<string>();#limit:number;
+  #claims=new Set<string>();#fences=new Set<string>();#limit:number;
   constructor(limit=2048){if(!Number.isSafeInteger(limit)||limit<1||limit>100000)invalid('box','Invalid journal capacity.');this.#limit=limit;}
   claim(request:Readonly<WorkflowAdmission>):boolean {
     const key=JSON.stringify([request.tenantId,request.projectId,request.requestId]);
-    if(this.#claims.has(key))return false;
+    const fence=request.resourceFence===undefined?undefined:JSON.stringify([request.tenantId,request.projectId,request.resourceFence]);
+    if(this.#claims.has(key)||(fence!==undefined&&this.#fences.has(fence)))return false;
     if(this.#claims.size>=this.#limit)throw new IntegrationError(request.provider,'approval_required','Fixture operation journal is full.');
-    this.#claims.add(key);return true;
+    this.#claims.add(key);if(fence!==undefined)this.#fences.add(fence);return true;
   }
 }
 export interface SponsorEvidence extends ProjectScope {
@@ -129,7 +133,7 @@ export interface CanonicalTimedTranscript extends ProjectScope {
   transcript:string;words:readonly TimedWord[];
   /** These are acoustic cluster labels, not identities or proof of consent. */
   speakerLabels:'unverified-acoustic-labels';
-  mode:'prerecorded-http';
+  mode:'prerecorded-http';sourceMode:SponsorMode;durationMs:number;
 }
 export interface SponsorWorkflowsConfig {
   scope:ProjectScope;mode:SponsorMode;
@@ -171,6 +175,11 @@ export class SponsorWorkflows {
     if(config.mode!=='fixture'&&config.mode!=='live')invalid('box','Explicit sponsor workflow mode required.');
     if(typeof config.policy!=='function'||!(config.budget instanceof SponsorBudget)||typeof config.journal?.claim!=='function'||!config.records)invalid('box','Missing trusted sponsor host dependencies.');
     if(config.mode==='live'&&config.journal instanceof FixtureSponsorJournal)invalid('box','Live workflows require a durable host admission journal.');
+    for(const p of ['box','pinecone','deepgram'] as const){
+      const gateway=config.connectors?.[p]?.gateway;
+      if(gateway&&(gateway.provider!==p||gateway.transportKind()!==(config.mode==='live'?'native':'injected')))
+        invalid(p,'Fixture mode requires injected transport; live mode requires the real native gateway transport.');
+    }
     this.#mode=config.mode;this.#connectors={...config.connectors};
     this.#policy=config.policy;this.#budget=config.budget;this.#journal=config.journal;this.#records=config.records;this.#now=config.now??Date.now;
     this.#caps={artifactBytes:boundedCap(config.caps?.artifactBytes,8*1024*1024,BOX_UPLOAD_LIMIT-4096,'box'),
@@ -181,23 +190,27 @@ export class SponsorWorkflows {
   /** No discovery or health probes; missing connectors fail offline. */
   capabilities(){return {mode:this.#mode,box:!!this.#connectors.box,pinecone:!!this.#connectors.pinecone,deepgram:!!this.#connectors.deepgram,streamingSpeech:false};}
   #scopeCheck(record:ProjectScope,p:Sponsor){if(!sameScope(record,this.#scope))restricted(p);}
-  async #allow(a:Admission,stage:'admit'|'provider',providerOperation?:Readonly<ProviderOperation>,usage?:Partial<SponsorUsage>){
+  async #allow(a:Admission,stage:'admit'|'provider'|'deliver',providerOperation?:Readonly<ProviderOperation>,usage?:Partial<SponsorUsage>){
     let allowed=false;
     try{allowed=(await this.#policy(Object.freeze({...a,stage,...(providerOperation?{providerOperation:Object.freeze({...providerOperation,scope:this.#scope})}:{}),...(usage?.audioMs?{audioMs:usage.audioMs}:{}),...(usage?.speechChars?{speechChars:usage.speechChars}:{})})))===true;}
     catch{/* fail closed with no callback error leakage */}
     if(!allowed)throw new IntegrationError(a.provider,'approval_required','Sponsor operation was not authorized by the host.');
   }
-  async #admit(ctx:SponsorContext,p:Sponsor,operation:SponsorOperation,ids:readonly string[],fingerprintInput:unknown):Promise<Admission>{
+  async #admit(ctx:SponsorContext,p:Sponsor,operation:SponsorOperation,ids:readonly string[],fingerprintInput:unknown,resourceRevision?:number):Promise<Admission>{
     this.#scopeCheck(projectScope(ctx,p),p);
     const actorId=boundedId(ctx.actorId,p,'actor'),requestId=boundedId(ctx.requestId,p,'request');
     const resourceIds=Object.freeze(ids.map(x=>boundedId(x,p,'resource')));
-    const a=Object.freeze({...this.#scope,actorId,requestId,provider:p,operation,resourceIds,fingerprint:sha(JSON.stringify([operation,fingerprintInput]))});
+    const a=Object.freeze({...this.#scope,actorId,requestId,provider:p,operation,resourceIds,fingerprint:sha(JSON.stringify([operation,fingerprintInput])),...(resourceRevision===undefined?{}:{resourceFence:sha(JSON.stringify([operation,resourceIds,resourceRevision]))})});
     await this.#allow(a,'admit');
     if(!this.#connectors[p])unavailable(p);
-    let claimed=false;
-    try{claimed=(await this.#journal.claim(a))===true;}catch{throw new IntegrationError(p,'approval_required','Sponsor admission journal unavailable; nothing was sent.');}
-    if(!claimed)throw new IntegrationError(p,'conflict','Operation ID has already been admitted; reconcile before issuing a new request.');
     return a;
+  }
+  /** Claim only after authenticating and validating canonical content. A bad
+   * candidate must not poison a valid artifact/audio revision's admission. */
+  async #claim(a:Admission):Promise<void>{
+    let claimed=false;
+    try{claimed=(await this.#journal.claim(a))===true;}catch{throw new IntegrationError(a.provider,'approval_required','Sponsor admission journal unavailable; nothing was sent.');}
+    if(!claimed)throw new IntegrationError(a.provider,'conflict','Operation ID or resource revision has already been admitted; reconcile before issuing a new request.');
   }
   #gate(a:Admission,allowedOps:readonly string[],revalidate:()=>MaybePromise<void>,extra:Partial<SponsorUsage>={}){
     return async(op:Readonly<ProviderOperation>)=>{
@@ -208,13 +221,17 @@ export class SponsorWorkflows {
       return true;
     };
   }
+  async #read<T>(p:Sponsor,lookup:()=>MaybePromise<T>):Promise<T>{
+    try{return await lookup();}
+    catch{throw new IntegrationError(p,'unavailable','Canonical host store is unavailable; reconcile before repeating a side effect.');}
+  }
   #evidence(a:Admission,refs:SponsorEvidence['refs'],metrics:SponsorEvidence['metrics']):SponsorEvidence{
     return {...this.#scope,schema:1,eventId:sha(JSON.stringify([a.tenantId,a.projectId,a.requestId,a.operation])),timestamp:new Date(this.#now()).toISOString(),
       actorId:a.actorId,requestId:a.requestId,provider:a.provider,operation:a.operation,mode:this.#mode,
       result:this.#mode==='fixture'?'synthetic-fixture':'provider-response-validated',refs,metrics};
   }
   async #artifact(id:string,revision:number):Promise<CanonicalArtifact>{
-    const a=await this.#records.artifact(this.#scope,id,revision);
+    const a=await this.#read('box',()=>this.#records.artifact(this.#scope,id,revision));
     if(!a)throw new IntegrationError('box','unavailable','Canonical artifact is not available.');
     this.#scopeCheck(a,'box');if(a.artifactId!==id||a.revision!==revision)stale('box');
     approved(a.status,'box');boundedId(a.approvalId,'box','approval');boundedId(a.kind,'box','kind');
@@ -234,7 +251,7 @@ export class SponsorWorkflows {
     if(!(input.bytes instanceof Uint8Array))invalid('box','Expected artifact bytes.');
     size(input.bytes.byteLength,'box',this.#caps.artifactBytes);
     const bytes=Buffer.from(input.bytes),digest=sha(bytes);
-    const a=await this.#admit(ctx,'box','archive-artifact',[id],[id,revision,digest]);
+    const a=await this.#admit(ctx,'box','archive-artifact',[id],[id,revision,digest],revision);
     const canonical=await this.#artifact(id,revision);
     if(canonical.sha256!==digest||canonical.size!==bytes.byteLength)throw new IntegrationError('box','integrity','Artifact bytes differ from the approved canonical digest.');
     const ensure=async()=>{if(stableArtifact(await this.#artifact(id,revision))!==stableArtifact(canonical))stale('box');};
@@ -243,32 +260,34 @@ export class SponsorWorkflows {
     const lock=JSON.stringify([id,revision]);if(this.#pinsBusy.has(lock))throw new IntegrationError('box','conflict','Another archive operation is in progress.');
     this.#pinsBusy.add(lock);
     try{
-      if(await this.#records.artifactPin(this.#scope,id,revision))throw new IntegrationError('box','conflict','Artifact revision is already pinned; retrieve instead.');
+      if(await this.#read('box',()=>this.#records.artifactPin(this.#scope,id,revision)))throw new IntegrationError('box','conflict','Artifact revision is already pinned; retrieve instead.');
+      await this.#claim(a);
       const box=await adapter.upload({id,kind:canonical.kind,revision,filename:canonical.filename,mimeType:canonical.mimeType,bytes});
       await ensure();
       const pin:ArtifactPin={...this.#scope,artifactId:id,revision,approvalId:canonical.approvalId,pinId:sha(JSON.stringify([this.#scope.tenantId,this.#scope.projectId,id,revision,canonical.approvalId,digest])),sha256:digest,size:bytes.byteLength,privateBox:box};
       this.#assertPin(pin,canonical);
-      if(!await this.#records.insertArtifactPin(structuredClone(pin)))throw new IntegrationError('box','conflict','Pin was not committed; reconcile the remote upload without repeating it.');
-      const stored=await this.#records.artifactPin(this.#scope,id,revision);
+      if(!await this.#read('box',()=>this.#records.insertArtifactPin(structuredClone(pin))))throw new IntegrationError('box','conflict','Pin was not committed; reconcile the remote upload without repeating it.');
+      const stored=await this.#read('box',()=>this.#records.artifactPin(this.#scope,id,revision));
       if(!stored||canonicalPin(stored)!==canonicalPin(pin))throw new IntegrationError('box','integrity','Immutable pin readback failed; reconcile the upload.');
-      await ensure();
+      await this.#allow(a,'deliver');await ensure();
       return {pinId:pin.pinId,evidence:this.#evidence(a,[{id,revision,approvalId:canonical.approvalId,sha256:digest}],{pinId:pin.pinId,bytes:bytes.length,metadataVerified:true})};
     }finally{this.#pinsBusy.delete(lock);}
   }
   async retrieveArtifact(ctx:SponsorContext,input:{artifactId:string;expectedRevision:number}):Promise<{bytes:Buffer;evidence:SponsorEvidence}>{
     const id=boundedId(input.artifactId,'box','artifact'),revision=rev(input.expectedRevision,'box');
     const a=await this.#admit(ctx,'box','retrieve-artifact',[id],[id,revision]);
-    const canonical=await this.#artifact(id,revision),record=await this.#records.artifactPin(this.#scope,id,revision);
+    const canonical=await this.#artifact(id,revision),record=await this.#read('box',()=>this.#records.artifactPin(this.#scope,id,revision));
     if(!record)throw new IntegrationError('box','unavailable','No immutable pin for this approved revision.');
     const pin=structuredClone(record);this.#assertPin(pin,canonical);
-    const ensure=async()=>{const current=await this.#artifact(id,revision),p=await this.#records.artifactPin(this.#scope,id,revision);if(stableArtifact(current)!==stableArtifact(canonical)||!p||canonicalPin(p)!==canonicalPin(pin))stale('box');};
+    const ensure=async()=>{const current=await this.#artifact(id,revision),p=await this.#read('box',()=>this.#records.artifactPin(this.#scope,id,revision));if(stableArtifact(current)!==stableArtifact(canonical)||!p||canonicalPin(p)!==canonicalPin(pin))stale('box');};
     const c=this.#connectors.box!;
     const adapter=new BoxArchive(c.gateway,{scope:this.#scope,folderId:c.folderId,authorize:this.#gate(a,['archive-download'],ensure)});
-    const bytes=await adapter.download(pin.privateBox);await ensure();
+    await this.#claim(a);
+    const bytes=await adapter.download(pin.privateBox);await this.#allow(a,'deliver');await ensure();
     return {bytes,evidence:this.#evidence(a,[{id,revision,approvalId:canonical.approvalId,sha256:canonical.sha256}],{pinId:pin.pinId,bytes:bytes.length,digestVerified:true})};
   }
   async #memory(kind:MemoryKind,id:string):Promise<CanonicalMemory|null>{
-    const r=await this.#records.memory(this.#scope,kind,id);
+    const r=await this.#read('pinecone',()=>this.#records.memory(this.#scope,kind,id));
     if(!r)return null;
     this.#scopeCheck(r,'pinecone');if(r.kind!==kind||r.sourceId!==id)restricted('pinecone');
     rev(r.revision,'pinecone');boundedId(r.approvalId,'pinecone','approval');
@@ -284,8 +303,9 @@ export class SponsorWorkflows {
     for(const k of keys){const r=await this.#memory(k.kind,k.sourceId);if(!r||r.revision!==k.expectedRevision)stale('pinecone');approved(r.status,'pinecone');canonical.push(r);}
     const ensure=async()=>{for(const r of canonical){const c=await this.#memory(r.kind,r.sourceId);if(!c||stableMemory(c)!==stableMemory(r))stale('pinecone');}};
     const c=this.#connectors.pinecone!,adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-upsert'],ensure)});
+    await this.#claim(a);
     const receipt=await adapter.upsert(canonical.map(r=>({kind:r.kind,sourceId:r.sourceId,revision:r.revision,title:r.title,body:r.body,approved:true})));
-    await ensure();
+    await this.#allow(a,'deliver');await ensure();
     return {evidence:this.#evidence(a,canonical.map(r=>({id:r.sourceId,revision:r.revision,approvalId:r.approvalId})),{upsertedCount:receipt.upsertedCount,freshness:receipt.freshness})};
   }
   /** Provider rankings are hints. Release canonical approved bodies only after
@@ -296,6 +316,7 @@ export class SponsorWorkflows {
     if(!Number.isSafeInteger(topK)||topK<1||topK>20)invalid('pinecone','Invalid search count.');
     const a=await this.#admit(ctx,'pinecone','search-approved-memory',[],[sha(query),topK,kind]);
     const c=this.#connectors.pinecone!,adapter=new PineconeMemory(c.gateway,{scope:this.#scope,indexName:c.indexName,authorize:this.#gate(a,['memory-search'],()=>{})});
+    await this.#claim(a);
     const proposed=await adapter.search(query,{topK,kind});
     const hits:(CanonicalMemory&{score:number})[]=[];const seen=new Set<string>();
     for(const hit of proposed){
@@ -304,13 +325,13 @@ export class SponsorWorkflows {
       if(!r||r.status!=='approved'||r.revision!==hit.revision||r.title!==hit.title||r.body!==hit.body||seen.has(key))continue;
       seen.add(key);hits.push({...r,score:hit.score});
     }
+    await this.#allow(Object.freeze({...a,resourceIds:Object.freeze(hits.map(h=>h.sourceId))}),'deliver');
     // Recheck immediately before delivery, including while other lookups were pending.
     for(let i=hits.length-1;i>=0;i--){const h=hits[i]!,r=await this.#memory(h.kind,h.sourceId);if(!r||stableMemory(r)!==stableMemory(h))hits.splice(i,1);}
-    await this.#allow(a,'admit');
     return {hits,evidence:this.#evidence(a,hits.map(h=>({id:h.sourceId,revision:h.revision,approvalId:h.approvalId})),{candidateCount:proposed.length,acceptedCount:hits.length,rejectedCount:proposed.length-hits.length,canonicalReadback:true})};
   }
   async #consent(cid:string,purpose:SpeechConsent['purpose'],resourceId:string,revision:number,digest:string,subjectId:string){
-    const c=await this.#records.consent(this.#scope,boundedId(cid,'deepgram','consent'));
+    const c=await this.#read('deepgram',()=>this.#records.consent(this.#scope,boundedId(cid,'deepgram','consent')));
     if(!c)throw new IntegrationError('deepgram','approval_required','Required speaker or listener consent is missing.');
     this.#scopeCheck(c,'deepgram');
     if(c.consentId!==cid||c.subjectId!==subjectId||c.resourceId!==resourceId||c.revision!==revision||c.sha256!==digest||c.purpose!==purpose||c.status!=='granted')
@@ -318,8 +339,8 @@ export class SponsorWorkflows {
     if(!Number.isFinite(Date.parse(c.expiresAt))||Date.parse(c.expiresAt)<=this.#now())throw new IntegrationError('deepgram','expired','Speech consent expired.');
   }
   async #utterance(id:string,a:Admission):Promise<CanonicalUtterance>{
-    const r=await this.#records.utterance(this.#scope,id);if(!r)throw new IntegrationError('deepgram','unavailable','Recorded utterance is unavailable.');
-    this.#scopeCheck(r,'deepgram');if(r.utteranceId!==id||r.actorId!==a.actorId)restricted('deepgram');
+    const raw=await this.#read('deepgram',()=>this.#records.utterance(this.#scope,id));if(!raw)throw new IntegrationError('deepgram','unavailable','Recorded utterance is unavailable.');
+    const r=structuredClone(raw);this.#scopeCheck(r,'deepgram');if(r.utteranceId!==id||r.actorId!==a.actorId)restricted('deepgram');
     rev(r.revision,'deepgram');hash(r.sha256,'deepgram');size(r.size,'deepgram',this.#caps.audioBytes);size(r.durationMs,'deepgram',this.#caps.audioMs);
     if(!Array.isArray(r.participantIds)||r.participantIds.length<1||r.participantIds.length>8||!r.participantIds.includes(r.actorId)||new Set(r.participantIds).size!==r.participantIds.length||
       !Array.isArray(r.consentIds)||r.consentIds.length!==r.participantIds.length||new Set(r.consentIds).size!==r.consentIds.length)invalid('deepgram','Every known participant requires distinct bound consent.');
@@ -330,24 +351,25 @@ export class SponsorWorkflows {
     const id=boundedId(input.utteranceId,'deepgram','utterance'),revision=rev(input.expectedRevision,'deepgram');
     if(!(input.bytes instanceof Uint8Array))invalid('deepgram','Expected recorded bytes.');
     size(input.bytes.length,'deepgram',this.#caps.audioBytes);const bytes=Buffer.from(input.bytes),digest=sha(bytes);
-    const a=await this.#admit(ctx,'deepgram','transcribe-utterance',[id],[id,revision,digest]);
+    const a=await this.#admit(ctx,'deepgram','transcribe-utterance',[id],[id,revision,digest],revision);
     const r=await this.#utterance(id,a);if(r.revision!==revision)stale('deepgram');
     if(r.sha256!==digest||r.size!==bytes.length)throw new IntegrationError('deepgram','integrity','Recorded bytes differ from consented content.');
     const ensure=async()=>{if(stableUtterance(await this.#utterance(id,a))!==stableUtterance(r))stale('deepgram');};
     const c=this.#connectors.deepgram!,adapter=new DeepgramSpeech(c.gateway,{...c,scope:this.#scope,authorize:this.#gate(a,['transcribe-recorded'],ensure,{audioMs:r.durationMs})});
+    await this.#claim(a);
     const t=await adapter.transcribe({bytes,mimeType:r.mimeType,diarize:r.participantIds.length>1});
     if(t.words.length>5000||Buffer.byteLength(t.transcript)>32_000||t.words.some(w=>w.end*1000>r.durationMs+1000||Buffer.byteLength(w.word)>256||
       (w.punctuatedWord!==undefined&&Buffer.byteLength(w.punctuatedWord)>256)))throw new IntegrationError('deepgram','invalid_response','Transcript timing/content exceeds the validated recording envelope.');
     const labels=new Set(t.words.flatMap(w=>w.speaker===undefined?[]:[w.channel+':'+w.speaker]));
     if(labels.size>r.participantIds.length)throw new IntegrationError('deepgram','integrity','Unresolved additional acoustic speakers; no transcript released.');
-    await ensure();
-    const transcript:CanonicalTimedTranscript={...this.#scope,utteranceId:id,revision,actorId:a.actorId,sha256:digest,consentIds:[...r.consentIds],transcript:t.transcript,words:t.words,mode:t.mode,speakerLabels:'unverified-acoustic-labels'};
-    return {transcript,evidence:this.#evidence(a,[{id,revision,sha256:digest}],{wordCount:t.words.length,durationMs:r.durationMs,consentCount:r.consentIds.length,mode:t.mode,speakerIdentityVerified:false})};
+    await this.#allow(a,'deliver');await ensure();
+    const transcript:CanonicalTimedTranscript={...this.#scope,utteranceId:id,revision,actorId:a.actorId,sha256:digest,consentIds:[...r.consentIds],transcript:t.transcript,words:t.words,mode:t.mode,sourceMode:this.#mode,durationMs:r.durationMs,speakerLabels:'unverified-acoustic-labels'};
+    return {transcript,evidence:this.#evidence(a,[{id,revision,sha256:digest}],{wordCount:t.words.length,durationMs:r.durationMs,consentCount:r.consentIds.length,mode:t.mode,speakerIdentityVerified:false,...(t.requestId&&t.requestId.length<=256?{providerRequestHash:sha(t.requestId)}:{})})};
   }
   async #reply(id:string,a:Admission):Promise<CanonicalReply>{
-    const r=await this.#records.reply(this.#scope,id);
-    if(!r)throw new IntegrationError('deepgram','unavailable','Approved speech reply is unavailable.');
-    this.#scopeCheck(r,'deepgram');if(r.replyId!==id||r.actorId!==a.actorId)restricted('deepgram');
+    const raw=await this.#read('deepgram',()=>this.#records.reply(this.#scope,id));
+    if(!raw)throw new IntegrationError('deepgram','unavailable','Approved speech reply is unavailable.');
+    const r=structuredClone(raw);this.#scopeCheck(r,'deepgram');if(r.replyId!==id||r.actorId!==a.actorId)restricted('deepgram');
     rev(r.revision,'deepgram');approved(r.status,'deepgram');boundedId(r.approvalId,'deepgram','approval');
     boundedText(r.text,'deepgram',8000,'reply');if([...r.text].length>this.#caps.speechChars)throw new IntegrationError('deepgram','too_large','Approved reply exceeds speech cap.');
     await this.#consent(r.consentId,'buffered-speech-reply',id,r.revision,sha(r.text),a.actorId);
@@ -355,11 +377,12 @@ export class SponsorWorkflows {
   }
   async speakReply(ctx:SponsorContext,input:{replyId:string;expectedRevision:number}):Promise<{audio:Buffer;mimeType:'audio/wav';evidence:SponsorEvidence}>{
     const id=boundedId(input.replyId,'deepgram','reply'),revision=rev(input.expectedRevision,'deepgram');
-    const a=await this.#admit(ctx,'deepgram','speak-reply',[id],[id,revision]);
+    const a=await this.#admit(ctx,'deepgram','speak-reply',[id],[id,revision],revision);
     const r=await this.#reply(id,a);if(r.revision!==revision)stale('deepgram');
     const ensure=async()=>{if(stableReply(await this.#reply(id,a))!==stableReply(r))stale('deepgram');};
     const c=this.#connectors.deepgram!,adapter=new DeepgramSpeech(c.gateway,{...c,scope:this.#scope,authorize:this.#gate(a,['synthesize-speech'],ensure,{speechChars:[...r.text].length})});
-    const result=await adapter.speak(r.text);await ensure();
+    await this.#claim(a);
+    const result=await adapter.speak(r.text);await this.#allow(a,'deliver');await ensure();
     return {audio:result.bytes,mimeType:result.mimeType,evidence:this.#evidence(a,[{id,revision,approvalId:r.approvalId,sha256:sha(r.text)}],{audioSha256:sha(result.bytes),audioBytes:result.bytes.length,characters:[...r.text].length,mode:result.mode})};
   }
 }

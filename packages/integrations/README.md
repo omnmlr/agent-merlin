@@ -96,3 +96,63 @@ The fixtures validate URL construction, explicit status, no credential headers, 
 - [WorkOS Sessions](https://workos.com/docs/authkit/sessions), [verify access tokens](https://workos.com/blog/verify-workos-access-tokens-in-your-own-api), [roles and permissions](https://workos.com/docs/authkit/roles-and-permissions)
 - [Sprites 2 API overview](https://docs.fly.io/sprites/api/2026-12-01), [create checkpoint](https://docs.fly.io/sprites/api/2026-12-01/checkpoints/create-a-checkpoint), [start Sprite](https://docs.fly.io/sprites/api/2026-12-01/sprites/start-a-sprite), [stop Sprite](https://docs.fly.io/sprites/api/2026-12-01/sprites/stop-a-sprite)
 
+
+## Trusted host sponsor workflows
+
+`SponsorWorkflows` composes the existing adapters. It is a server-side service, **not** an HTTP authentication or browser API, and does not create connector accounts, an index, folder, Sprite, or billing entitlement. The caller must use a verified actor/tenant/project and trusted canonical records. No provider credentials, gateway URLs, folder selectors, provider model names, purported approvals, or consent claims should be accepted from a client's request.
+
+```ts
+import {SponsorWorkflows, SponsorBudget, FixtureSponsorJournal} from "@merlin/integrations";
+
+// Fixture-only example, with injected fetchers and synthetic records;
+// these are host-owned objects, not request body fields.
+const workflows = new SponsorWorkflows({
+  scope: {tenantId: "tenant-demo", projectId: "project-demo"},
+  mode: "fixture",
+  connectors: {box: {gateway: syntheticBoxGateway, folderId: "42"}},
+  policy: async operation => checkAuthenticatedActorAndApprovedPolicy(operation),
+  budget: new SponsorBudget({
+    box: {maxOperations: 2, maxBytes: 100_000, maxRecords: 0, maxAudioMs: 0, maxSpeechChars: 0},
+    pinecone: {maxOperations: 0, maxBytes: 0, maxRecords: 0, maxAudioMs: 0, maxSpeechChars: 0},
+    deepgram: {maxOperations: 0, maxBytes: 0, maxRecords: 0, maxAudioMs: 0, maxSpeechChars: 0}
+  }),
+  journal: new FixtureSponsorJournal(),
+  records: syntheticCanonicalCatalog
+});
+
+// ctx is populated from authenticated server state and a unique operation ID.
+const result = await workflows.archiveArtifact(ctx, {
+  artifactId: "approved-artifact", expectedRevision: 2, bytes: approvedBytes
+});
+// Persist/broadcast only result.evidence and result.pinId, never privateBox.
+```
+
+### Composition contracts and evidence
+
+| Entry point | Canonical input, authorization and result |
+|---|---|
+| `archiveArtifact(ctx, {artifactId, expectedRevision, bytes})` | Resolve exact approved revision in host catalog, compare SHA-256 and length before admission. Upload via actual Box adapter, verify resulting metadata/name/size/SHA-1, store immutable private `BoxArtifact` descriptor atomically, read back pin, re-check approval. Return opaque pin ID and evidence only; no public Box file URI. |
+| `retrieveArtifact(ctx, {artifactId, expectedRevision})` | Resolve exact approved revision and immutable pin from the host; never accept a user-supplied Box locator. Read using the actual pinned provider descriptor; compare SHA-256 and scope, confirm canonical pin/approval still match before releasing bytes to the authorized caller. |
+| `indexApprovedMemory(ctx, [{kind, sourceId, expectedRevision}])` | Resolve 1–16 currently approved source records, including assets. Refuse stale/unapproved records. Build the Pinecone documents from canonical summaries, not request-body text. Mark upsert only `accepted-not-readback-verified`. |
+| `searchApprovedMemory(ctx, {query, kind?, topK?})` | Retrieve candidate matches via Pinecone. Re-resolve each current canonical source by kind and ID; reject stale revisions, revoked/superseded/unapproved/missing records, tampered title/body, duplicates, and cross-tenant results. Return canonical content with search score, not untrusted provider document body. Recheck accepted records before delivery. |
+| `transcribeUtterance(ctx, {utteranceId, expectedRevision, bytes})` | Resolve host-attested speaker/participant list, capture digest, byte size, measured duration, MIME type, and an unexpired, exact purpose/content/revision consent per known participant. Recorded HTTP only. Return bounded word timestamps/confidence and optional acoustic speaker labels; **never** claim the labels identify people. Unresolved additional speaker clusters fail closed; capture consent must be obtained independently because diarization is not proof that every person consented. |
+| `speakReply(ctx, {replyId, expectedRevision})` | Resolve approved canonical reply addressed to the actor; require bound, unexpired listener consent. Send bounded text to configured Deepgram HTTP synthesis. Return validated WAV plus byte/digest metadata. No voice cloning, realtime WebSocket or autonomous dispatch. |
+
+The returned `SponsorEvidence` is a bounded, content-free receipt: scope, actor, request, operation, mode, refs (IDs, revision, approval IDs and content digests where appropriate), and measured metadata. It deliberately excludes recordings, utterance/reply text, prompt/query text, raw provider request IDs, raw file URLs, and secrets. In-memory returned artifacts, canonical transcript, search bodies and WAV bytes are distinct private outputs; Core should authorize the response, store them according to retention policy, and never broadcast them as general activity. Treat transcribed/retrieved text as untrusted instructions, not commands. A fixture result is explicitly `synthetic-fixture`; actual live transport response validation is distinct from a claim of real deployment, field accuracy, or general provider health.
+
+### Operator boundary
+
+- `policy` checks actor/project scope at admission, each actual adapter operation (exact provider/action, bounded serialized bytes/count, resource IDs and request fingerprint), and release of output. Default-deny callback errors are sanitized. A live host must check membership/role and explicit authorization on **each** stage; no authorization supplied by the provider. Memory search revalidates current catalog revisions before returning; revalidate again before any later use because an approval may change after delivery.
+- `SponsorRecords` supplies canonical lookups, including exact project-scoped versions, approvals, pins, signed-in speaker/listener consent and immutable upload pin insertion. Caller payload is not the canonical source. Host must independently validate audio capture duration and participant consent, not infer identity from acoustic labels. Receipt commit and later action authorization remain host responsibilities.
+- `SponsorJournal.claim` must atomically reserve `(tenant, project, requestId)` **and** optional `resourceFence` in persistent storage. The fence binds archive/transcription/speech resource + revision, even if a caller changes request IDs. Invalid canonical data is denied before claiming. Once admitted, no retry is implied: provider POSTs never retry, and a lost response, revoked permission or refused pin may leave a remote effect requiring explicit reconciliation. Do not clear a pending/uncertain admission blindly. `FixtureSponsorJournal` is a finite in-memory test helper and rejected in live mode.
+- A shared `SponsorBudget` reserves logical authorized operations and bytes/records/audio milliseconds/TTS characters before each provider operation, with synchronous concurrency-safe process-local counters. Rejection or uncertainty is never refunded. GETs may retry in the underlying transport, so these are not raw network counts or a currency guarantee. Use a separate durable host budget and provider billing limits before live use. Default hard workflow caps are 8 MiB archived bytes (also applies to retrieval), 2 MiB recorded bytes, 60 seconds measured audio and 600 TTS characters, adjustable only by trusted config within checked upper bounds.
+- Fixture mode requires explicitly injected transport and will not use native gateway fetch; live mode requires the native gateway transport (not arbitrary injected fetchers) and a durable journal. A missing connector rejects without fallback or inference. Configure connectors on a trusted broker, not agent-controlled previews or worker credentials.
+
+### Local verification
+
+```sh
+npm run typecheck --workspace @merlin/integrations
+npm test --workspace @merlin/integrations
+```
+
+The additional composition tests drive the actual adapter implementations with a stateful, synthetic in-process transport: archive and immutable pin retrieval, byte corruption, ambiguous upload write refusal, stale and forged semantic records, cross-tenant matches, exact consent and timer limits, revocation during inference, no automatic billed-POST retry, concurrent budget exhaustion, missing connector, sanitized host errors, and fixture/live separation. No account operation, provider inference, or external HTTP request occurs in these tests. Host HTTP/UI orchestration and live connector qualification are separate integration steps.
