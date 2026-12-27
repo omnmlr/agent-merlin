@@ -42,10 +42,28 @@ try{
     surface=(await request(prefix+'/actions',{id:randomUUID(),projectId:studio.id,surfaceId:surface.id,actionId:'fixture.send-message',expectedRevision:surface.revision,input:{message}})).surface;
   }
   web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port,strictPort:true,proxy:{'/api':{target:base,ws:true,changeOrigin:false}}}});
-  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--enable-automation','--disable-background-networking']});
   const errors=[];
   const newPage=async (viewport,touch=false)=>{
     const p=await browser.newPage({viewport,deviceScaleFactor:1,...(touch?{hasTouch:true,isMobile:true}:{})});
+    // Install before navigation/frame creation. No evaluate, screenshot,
+    // wait or extra browser call between inspect-ready and the actual click.
+    await p.addInitScript(()=>{
+      const events=[];window.__selectionTrace=events;
+      const record=x=>{events.push({t:performance.now(),...x});if(events.length>96)events.shift();};
+      const frameInfo=()=>({inspect:document.body?.classList.contains('inspect'),project:document.querySelector('.project-name')?.textContent,drawer:document.querySelector('.app-shell')?.dataset.drawer,w:innerWidth,h:innerHeight});
+      for(const type of ['pointermove','pointerdown','pointerup','click','touchstart','touchend'])window.addEventListener(type,e=>{
+        const hit=e.target?.closest?.('[data-object]'),r=hit?.getBoundingClientRect();
+        record({type,target:e.target?.tagName,objectId:hit?.dataset.object,x:e.clientX,y:e.clientY,objectBox:r?.toJSON(),...frameInfo()});
+      },true);
+      window.addEventListener('message',e=>{
+        const d=e.data;
+        if(['ready','render','fixture.rendered','fixture.choices-result','fixture.pick-result','select','ink-select','ink-cancel'].includes(d?.type)){
+          record({type:d.type,objectId:d.payload?.objectId,revision:d.payload?.revision,mode:d.payload?.mode,selected:d.payload?.selected,sourceFrame:e.source===document.querySelector('iframe')?.contentWindow,origin:e.origin==='null'?'opaque':e.origin===location.origin?'local':'other',...frameInfo()});
+        }
+      });
+      for(const type of ['scroll','resize'])window.addEventListener(type,()=>record({type,...frameInfo()}),true);
+    });
     p.setDefaultTimeout(15000);
     p.on('pageerror',e=>errors.push(e.message));
     await p.route('**/*',r=>{const u=new URL(r.request().url());return u.origin===url||['data:','blob:','about:'].includes(u.protocol)?r.continue():r.abort();});
@@ -207,6 +225,31 @@ try{
     }
   }
 
+  // Snapshot only after failure; all observed data belongs to the synthetic fixture.
+  const selectionDiagnostic=async(page,frame)=>({
+    host:await page.evaluate(()=>({project:document.querySelector('.project-name')?.textContent,stage:document.querySelector('.canvas-stage')?.getBoundingClientRect().toJSON(),frame:document.querySelector('iframe')?.getBoundingClientRect().toJSON(),drawer:document.querySelector('.app-shell')?.dataset.drawer,events:window.__selectionTrace})),
+    frame:await frame.locator('body').evaluate(()=>{const c=document.querySelector('[data-object="hero.cta"]'),r=c?.getBoundingClientRect();return{inspect:document.body.classList.contains('inspect'),box:r?.toJSON(),hit:r?document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.tagName:null,selected:c?.dataset.merlinSelected,armed:document.querySelector('.ink-layer')?.classList.contains('armed'),viewport:{w:innerWidth,h:innerHeight},events:window.__selectionTrace};})
+  });
+  // A real movement witness is not a click retry: wait until Chromium has
+  // actually routed the pointer into the controlled frame and registered CTA.
+  // Bound the attempt count and fail with trace if there is no input route.
+  const actualRoute=async(page,frame,cta,kind='mouse')=>{
+    const cdp=kind==='touch'?await page.context().newCDPSession(page):null;
+    try{
+      for(let attempt=0;attempt<5;attempt++){
+        const box=await cta.boundingBox();assert(box);
+        if(cdp){
+          const p={x:box.x+box.width/2+(attempt%2?5:-5),y:box.y+box.height/2};
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p]});
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+        }else await cta.hover({position:{x:Math.round(box.width/2)+(attempt%2?5:-5),y:Math.round(box.height/2)}});
+        const seen=await frame.locator('body').evaluate(eventName=>window.__selectionTrace.some(e=>e.type===eventName&&e.objectId==='hero.cta'),kind==='touch'?'touchstart':'pointermove');
+        if(seen)return;
+      }
+      console.error('Input route diagnostic',JSON.stringify(await selectionDiagnostic(page,frame)));
+      assert.fail('No actual '+kind+' input route to the registered fixture CTA');
+    }finally{await cdp?.detach();}
+  };
   const website=await newPage({width:1600,height:1000});
   await website.goto(url+'?fixture=1');
   await website.getByRole('button',{name:'Connection settings: Local fixture'}).waitFor();
@@ -216,9 +259,10 @@ try{
   // retry or fabricated click), then require the exact committed selection.
   await websiteFrame.locator('body.inspect').waitFor({state:'attached'});
   const cta=websiteFrame.getByRole('button',{name:'Explore collection',exact:true});
+  await actualRoute(website,websiteFrame,cta);
   await cta.click();
   const inspector=website.getByRole('complementary',{name:'Selected object inspector'});
-  await inspector.waitFor();
+  try{await inspector.waitFor();}catch(error){console.error('Desktop selection diagnostic',JSON.stringify(await selectionDiagnostic(website,websiteFrame)));throw error;}
   assert.match(await inspector.innerText(),/hero\.cta\s*·\s*r0/);
   await websiteFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
   await pause(500);
@@ -242,9 +286,11 @@ try{
   await phone.getByRole('button',{name:'Open interactive example'}).click();
   const phoneFrame=phone.frameLocator('iframe[title="Website preview — isolated preview"]');
   await phoneFrame.locator('body.inspect').waitFor({state:'attached'});
-  await phoneFrame.getByRole('button',{name:'Explore collection',exact:true}).click();
+  const phoneCta=phoneFrame.getByRole('button',{name:'Explore collection',exact:true});
+  await actualRoute(phone,phoneFrame,phoneCta);
+  await phoneCta.click();
   const sheet=phone.getByRole('complementary',{name:'Selected object inspector'});
-  await sheet.waitFor();
+  try{await sheet.waitFor();}catch(error){console.error('Mobile selection diagnostic',JSON.stringify(await selectionDiagnostic(phone,phoneFrame)));throw error;}
   assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
   await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
   await pause(450);
@@ -252,6 +298,35 @@ try{
   const mobileBox=await sheet.boundingBox(),composeBox=await phone.locator('.presence-dock').boundingBox();
   assert(mobileBox&&composeBox&&mobileBox.x>=0&&mobileBox.x+mobileBox.width<=390&&mobileBox.y>=composeBox.y+composeBox.height-3);
   await phone.screenshot({path:join(out,'merlin-05-aurora-mobile.png')});
+  const reopenPhoneFixture=async()=>{
+    await phone.locator('.project-button').click();await phone.getByRole('menuitem',{name:'Untitled workspace'}).click();
+    await phone.getByRole('heading',{name:'Empty canvas'}).waitFor();
+    await phone.getByRole('button',{name:'Open interactive example'}).click();
+    await phoneFrame.locator('body.inspect').waitFor({state:'attached'});
+    await phone.locator('.fixture-ink-wrap[data-preview-dom-ready="true"]').waitFor({state:'attached'});
+    return phoneFrame.getByRole('button',{name:'Explore collection',exact:true});
+  };
+  // Separate natural touch case on a fresh opaque frame. The witness is a
+  // cancelled, nonmutating real touch, not a synthetic DOM click.
+  const touchCta=await reopenPhoneFixture();
+  await actualRoute(phone,phoneFrame,touchCta,'touch');
+  assert.equal(await sheet.count(),0);
+  await touchCta.tap();
+  try{await sheet.waitFor();}catch(error){console.error('Mobile natural touch selection diagnostic',JSON.stringify(await selectionDiagnostic(phone,phoneFrame)));throw error;}
+  assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
+  await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
+  // Independent explicit fallback: opening the list is not selection.
+  await reopenPhoneFixture();
+  const choose=phone.getByRole('button',{name:'Choose object',exact:true});
+  await choose.click();
+  const choices=phone.getByRole('group',{name:'Visible preview objects'});
+  const named=choices.getByRole('button',{name:'Explore collection button',exact:true});
+  await named.waitFor();assert.equal(await sheet.count(),0);
+  await named.click();
+  await sheet.waitFor();assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
+  await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
+  assert.equal(await choices.count(),0);
+  console.log('PASS actual natural touch tap and explicit visible named-object selection without synthetic click');
   assert.deepEqual(errors,[]);
   console.log('PASS actual focal desktop canvas, responsive pointer+touch trails fade to black, contextual mobile sheet, no overflow or browser errors');
 }finally{
