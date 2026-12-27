@@ -9,6 +9,7 @@ import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOpera
 import type { AgentEvent } from '@agent-merlin/agent-adapters';
 import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
 import { initSponsorSchema,SponsorState } from './sponsor-state.ts';
+import { initOwnerDesignSchema,OwnerDesignState } from './owner-design-state.ts';
 import { MANAGED_PREVIEW_SURFACE_ID,MANAGED_PREVIEW_ENTRYPOINT,MANAGED_PREVIEW_HTML_MAX_BYTES } from './preview-contract.ts';
 import type { ManagedPreviewLineage,ManagedPreviewReceipt,StoredManagedPreview } from './preview-contract.ts';
 import { PREVIEW_LIMITS } from '@merlin/workspace-preview';
@@ -49,6 +50,7 @@ const legalTransitions: Record<SessionStatus, readonly SessionStatus[]> = {
 export class CoreStore {
   private readonly db: DatabaseSync;
   readonly sponsorState:SponsorState;
+  readonly ownerDesignState:OwnerDesignState;
   private readonly listeners = new Set<(event: Event) => void>();
   private deliveryQueue: Event[] = [];
   private delivering = false;
@@ -58,7 +60,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>8){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>9){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -192,10 +194,19 @@ export class CoreStore {
           request_id TEXT NOT NULL, actor_id TEXT NOT NULL, request_fingerprint TEXT NOT NULL, binding_sha256 TEXT NOT NULL, receipt_sha256 TEXT, data TEXT NOT NULL,
           PRIMARY KEY(project_id,kind,request_id)
         );
-        PRAGMA user_version = 8; COMMIT;
       `);
+      initOwnerDesignSchema(this.db);
+      this.db.exec('PRAGMA user_version = 9; COMMIT;');
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
     this.sponsorState=new SponsorState(this.db,this);
+    this.ownerDesignState=new OwnerDesignState(this.db,{
+      project:id=>this.getProject(id),scope:id=>this.projectScope(id),owner:(id,subject)=>{this.requireRole(id,subject,['owner']);},
+      surface:(id,sid)=>this.getSurface(id,sid),requirements:(id,subject)=>this.getView(id,subject).requirements,
+      write:fn=>this.write(fn),publish:(s,previous,events)=>{
+        this.saveSurface(s,previous);
+        this.append(s.projectId,'system',previous===null?'surface.created':'surface.updated',{surface:jsonObject(s)},events);
+      }
+    });
   }
   close(): void { this.listeners.clear(); this.db.close(); }
   subscribe(listener: (event:Event)=>void): ()=>void {

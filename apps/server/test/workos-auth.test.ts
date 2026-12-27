@@ -33,7 +33,7 @@ const responseList=(data:unknown[],after:string|null=null)=>Response.json({objec
 const hashed=(value:string)=>createHash('sha256').update(value).digest('base64url');
 const getCookie=(r:Response,name:string)=>r.headers.getSetCookie().find(v=>v.startsWith(name+'='))?.split(';')[0]??'';
 
-async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
+async function openFixture(dbPath=':memory:',stagingWebDirectory?:string,designChromium?:string){
   let time=Date.parse('2026-12-27T06:00:00.000Z');
   const seconds=()=>Math.floor(time/1000);
   const alpha:Identity={user:userA,org:orgA,sid:'session_alpha_a',role:'merlin-owner',status:'active'};
@@ -44,6 +44,7 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
   let exchangeIdentity=alpha;
   let expectedChallenge:string|undefined;
   let outage=false,brokenList=false,exchanges=0,providerChecks=0,jwksRequests=0,revokes=0;
+  let onMembership:(()=>void)|undefined;
   async function mint(identity:Identity,overrides:Partial<JWTPayload>&Record<string,unknown>={},badSignature=false){
     const payload:JWTPayload={iss:issuer,client_id:clientId,sub:identity.user,sid:identity.sid,org_id:identity.org,role:identity.role,iat:seconds(),exp:seconds()+240,...overrides};
     return new SignJWT(payload).setProtectedHeader({alg:'RS256',kid:'mock-key'}).sign(badSignature?wrongKey.privateKey:keyPair.privateKey);
@@ -77,6 +78,7 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
       return responseList(rows);
     }
     if(url.pathname==='/user_management/organization_memberships'){
+      onMembership?.();
       const rows=identities.filter(x=>x.user===url.searchParams.get('user_id')&&x.org===url.searchParams.get('organization_id')).map(x=>({object:'organization_membership',organization_id:x.org,user_id:x.user,status:x.status==='inactive'?'inactive':'active',role:{slug:x.role}}));
       return responseList(rows);
     }
@@ -84,7 +86,7 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
   };
   const auth=createWorkOSStagingAuthenticator(cfg,{fetch:providerFetch,now:()=>new Date(time)});
   const store=new CoreStore(dbPath);
-  const core=createCoreServer({store,auth,stagingWebDirectory});
+  const core=createCoreServer({store,auth,stagingWebDirectory,...(designChromium?{ownerDesign:{mode:'workos-staging-structured' as const,chromiumPath:designChromium}}:{})});
   core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
   const address=core.server.address();assert(address&&typeof address==='object');
   const port=address.port;const base='http://127.0.0.1:'+port;
@@ -140,6 +142,7 @@ async function openFixture(dbPath=':memory:',stagingWebDirectory?:string){
   return {auth,store,core,base,alpha,beta,editor,mint,raw,req,startLogin,callback,login,principal,project,close,
     setClock:(delta:number)=>{time+=delta;},setOutage:(v:boolean)=>{outage=v;},setBrokenList:(v:boolean)=>{brokenList=v;},
     setExchangeToken:(v:string|undefined)=>{exchangeToken=v;},setExchangeIdentity:(v:Identity)=>{exchangeIdentity=v;},
+    setMembershipHook:(hook:(()=>void)|undefined)=>{onMembership=hook;},
     counts:()=>({exchanges,providerChecks,jwksRequests,revokes})};
 }
 const projectPath=(id:string,suffix='')=>'/api/projects/'+id+suffix;
@@ -440,4 +443,147 @@ test('staging static startup denies fixture auth, nonstage build, unpinned/tampe
       assert.throws(()=>createCoreServer({store,auth,stagingWebDirectory:good}),/Unexpected staging output/);
     }finally{store.close();}
   }finally{await Promise.all(roots.map(root=>rm(root,{recursive:true,force:true})));}
+});
+
+test('Owner structured design is disabled by default and exact owner-only typed creation cannot inject executable markup or actions',async()=>{
+  const disabled=await openFixture();
+  try{
+    const a=await disabled.login(),p=await disabled.project(a);
+    assert.deepEqual((await disabled.req(projectPath(p,'/design'),a)).data,{enabled:false,mode:'disabled'});
+    assert.equal((await disabled.req(projectPath(p,'/design'),a,{})).status,503);
+  }finally{await disabled.close();}
+  // The config refers to a regular executable; no browser operation occurs in
+  // this ordinary admission test. Actual independent Chromium is tested below.
+  const rejectedStore=new CoreStore(':memory:');
+  try{
+    const {createFixtureAuthenticator}=await import('../src/auth.ts');
+    const local=createFixtureAuthenticator([{id:'fixture-owner',token:'synthetic-owner-local-test'}]);
+    assert.throws(()=>createCoreServer({store:rejectedStore,auth:local,ownerDesign:{mode:'workos-staging-structured',chromiumPath:process.execPath}}),/WorkOS staging/);
+  }finally{rejectedStore.close();}
+  const stage=await mkdtemp(join(tmpdir(),'merlin-design-stage-'));await stagingBuild(stage);
+  const x=await openFixture(':memory:',stage,process.execPath);
+  try{
+    const a=await x.login(),b=await x.login(x.beta),editor=await x.login(x.editor),p=await x.project(a),base=projectPath(p,'/design');
+    const initial=await x.req(base,a);assert.equal(initial.status,200);assert.equal(initial.data.design,null);
+    const payload={requestId:'design-create',expectedProjectRevision:0,heading:'Owner catalogue',buttonText:'Explore collection',width:148,height:44};
+    for(const bad of [{...payload,html:'<script>irrelevant</script>'},{...payload,heading:'<script>irrelevant</script>'},{...payload,width:0},{...payload,width:148.5},{...payload,expectedProjectRevision:99},{...payload,actionId:'unknown'}])
+      assert((await x.req(base,a,bad)).status>=400);
+    assert.equal((await x.req(base,null,payload)).status,401);
+    assert.equal((await x.req(base,b,payload)).status,404);
+    assert.equal((await x.raw(base,{method:'POST',headers:{cookie:a,'content-type':'application/json',origin:'https://incorrect.invalid'},body:JSON.stringify(payload)})).status,403);
+    const created=await x.req(base,a,payload);assert.equal(created.status,201,JSON.stringify(created.data));
+    const state=created.data.state;
+    assert.equal(state.document.heading,payload.heading);assert.equal(state.document.width,148);assert.equal(state.pin.surfaceRevision,0);assert.equal(state.project.revision,1);
+    assert.equal(state.pin.artifact.kind,'browser-bundle');assert.match(state.pin.artifact.sha256,/^[a-f0-9]{64}$/);
+    assert.deepEqual(state.surface.actions,[]);
+    assert.equal(state.surface.state.renderedMeasurements,false);
+    const replay=await x.req(base,a,payload);assert.equal(replay.status,200);assert.equal(replay.data.replayed,true);assert.deepEqual(replay.data.state,state);
+    assert.equal((await x.req(base,a,{...payload,width:216})).status,409);
+    assert.equal((await x.req(base,a,{...payload,requestId:'different-create'})).status,409);
+    assert.equal((await x.req(projectPath(p,'/events'),a,{type:'design.owner-approved',payload:{decision:'approve'}})).status,400);
+    assert.notEqual((await x.req(projectPath(p,'/actions'),a,{id:'bypass',projectId:p,surfaceId:state.surface.id,actionId:'design.apply',expectedRevision:0,input:{width:216}})).status,200);
+    const other=await x.principal(editor),grant=await x.req(projectPath(p,'/members'),a,{subjectId:other.id,role:'collaborator'});assert.equal(grant.status,200);
+    assert.equal((await x.req(base,editor)).status,403);
+    assert.equal((await x.req(base+'/proposals',editor,{...payload,objectId:'cta'})).status,403);
+    assert.equal((await x.req(base,b)).status,404);
+    const view=await x.req(projectPath(p),a);
+    assert.equal(view.data.surfaces.length,1);assert.deepEqual(view.data.surfaces[0].artifact,state.pin.artifact);
+    assert.equal(view.data.events.filter((e:any)=>e.type==='surface.created').length,1);
+    x.alpha.role='merlin-reader';assert.equal((await x.req(base,a)).status,403);
+    x.alpha.role='merlin-owner';x.alpha.status='revoked';assert.equal((await x.req(base,a)).status,401);
+  }finally{await x.close();await rm(stage,{recursive:true,force:true});}
+});
+
+if(process.env.MERLIN_OWNER_DESIGN_TEST_CHROMIUM)test('Owner structured design browser: actual measured proposal, exact atomic owner approval, restart receipt and independent verification',async()=>{
+  const browser=process.env.MERLIN_OWNER_DESIGN_TEST_CHROMIUM!;
+  const dir=await mkdtemp(join(tmpdir(),'merlin-owner-design-')),db=join(dir,'state.sqlite');
+  const staging=join(dir,'web');await mkdir(staging);await stagingBuild(staging);
+  let x=await openFixture(db,staging,browser);
+  let closed=false;
+  try{
+    let a=await x.login(),b=await x.login(x.beta);
+    const p=await x.project(a,'My actual owner-created structured design'),base=projectPath(p,'/design');
+    const init={requestId:'create-actual',expectedProjectRevision:0,heading:'Explore collections',buttonText:'Explore collection',width:148,height:44};
+    const made=await x.req(base,a,init);assert.equal(made.status,201,JSON.stringify(made.data));
+    let state=made.data.state;
+    const direction=(requestId:string,text:string,selected=state)=>({requestId,expectedProjectRevision:selected.pin.projectRevision,expectedSurfaceRevision:selected.pin.surfaceRevision,artifactSha256:selected.pin.artifact.sha256,objectId:'cta',instruction:text});
+    const invalid=await x.req(base+'/proposals',a,{...direction('invalid','Set width to 180px and keep height'),objectId:'arbitrary'});
+    assert.equal(invalid.status,400);
+    assert.equal((await x.req(base+'/proposals',b,direction('foreign','Set width to 180px and keep height'))).status,404);
+    const unsupported=await x.req(base+'/proposals',a,direction('unsupported','Make the button red'));
+    assert.equal(unsupported.status,201,JSON.stringify(unsupported.data));assert.notEqual(unsupported.data.plan.status,'proposed');
+    // Revoke current provider authority precisely at post-browser recheck;
+    // no durable proposal survives this lost session/role.
+    let checks=0;
+    x.setMembershipHook(()=>{if(++checks===3)x.alpha.role='merlin-reader';});
+    const lost=await x.req(base+'/proposals',a,direction('revoked-during-capture','Set width to 190px and keep height'));
+    x.setMembershipHook(undefined);x.alpha.role='merlin-owner';
+    assert.equal(lost.status,403,JSON.stringify(lost.data));assert.equal(checks,3);
+    assert.equal((await x.req(base+'/proposals/requests/revoked-during-capture',a)).data.status,'unknown');
+    assert.equal((await x.req(base,a)).data.design.pin.projectRevision,state.pin.projectRevision);
+    const firstInput=direction('measure-original','Set width to 180px and keep height');
+    const first=await x.req(base+'/proposals',a,firstInput);assert.equal(first.status,201,JSON.stringify(first.data));assert.equal(first.data.plan.status,'proposed',JSON.stringify(first.data.plan));
+    const prop=first.data.plan.proposal;
+    assert.equal(prop.effect,'not-authorized-or-executed');assert.deepEqual(prop.change,{property:'width',before:148,after:180});
+    assert.equal(first.data.selection.properties.width,148);assert.equal(first.data.selection.properties.height,44);
+    assert(prop.preserves.some((c:any)=>c.property==='height'&&c.expected===44));
+    assert.equal((await x.req(base,a)).data.design.pin.projectRevision,state.pin.projectRevision);
+    const previous=await x.req(base+'/proposals/requests/measure-original',a);assert.deepEqual(previous.data.plan,first.data.plan);assert.equal(previous.data.replayed,true);
+    const same=await x.req(base+'/proposals',a,firstInput);assert.equal(same.status,200);assert.deepEqual(same.data.plan,first.data.plan);
+    assert.equal((await x.req(base+'/proposals',a,{...firstInput,instruction:'Set width to 220px and keep height'})).status,409);
+    const sibling=await x.req(base+'/proposals',a,direction('measure-sibling','Set width to 210px and keep height'));assert.equal(sibling.data.plan.status,'proposed',JSON.stringify(sibling.data));
+    const approve=base+'/proposals/'+prop.proposalDigest+'/approve',decision={requestId:'owner-approve-width',selectionDigest:prop.selectionDigest,decision:'approve'};
+    assert.equal((await x.req(approve,a,{...decision,selectionDigest:'a'.repeat(64)})).status,409);
+    assert.equal((await x.req(approve,a,{...decision,decision:'auto'})).status,400);
+    assert.equal((await x.req(approve,a,{...decision,review:{fake:true}})).status,400);
+    x.alpha.role='merlin-reader';assert.equal((await x.req(approve,a,decision)).status,403);x.alpha.role='merlin-owner';
+    const results=await Promise.all([x.req(approve,a,decision),x.req(approve,a,decision)]);
+    assert.deepEqual(results.map(r=>r.status).sort(),[200,201],JSON.stringify(results));
+    const receipt=results[0]!.data.receipt;assert.deepEqual(receipt,results[1]!.data.receipt);
+    const initialArtifactPath=base+'/artifacts/0/'+receipt.before.artifact.sha256;
+    const originalBytes=await x.req(initialArtifactPath,a);assert.equal(originalBytes.status,200);
+    const oldHtml=Buffer.from(originalBytes.data.contentBase64,'base64');
+    assert.equal(createHash('sha256').update(oldHtml).digest('hex'),originalBytes.data.rawHtmlSha256);
+    assert(!oldHtml.toString('utf8').includes('<script'));assert.equal(originalBytes.data.document.width,148);
+    assert.equal((await x.req(initialArtifactPath,b)).status,404);
+
+    assert.equal(receipt.schema,'merlin.owner-design-receipt/v1');assert.equal(receipt.status,'applied');assert.equal(receipt.after.surfaceRevision,1);
+    assert.equal(receipt.after.projectRevision,receipt.before.projectRevision+1);assert.equal(receipt.before.artifact.sha256,state.pin.artifact.sha256);
+    assert.notEqual(receipt.after.artifact.sha256,receipt.before.artifact.sha256);assert.equal(receipt.after.artifact.id,receipt.before.artifact.id);
+    assert.equal((await x.req(approve,a,{...decision,requestId:'double-effect'})).status,409);
+    const stale=sibling.data.plan.proposal;assert.equal((await x.req(base+'/proposals/'+stale.proposalDigest+'/approve',a,{requestId:'stale-approve',selectionDigest:stale.selectionDigest,decision:'approve'})).status,409);
+    // Lost response reconciliation is a read-only exact request + known
+    // proposal/selection lookup; no new approval dispatch.
+    const history=base+'/receipts/'+decision.requestId+'?proposalDigest='+prop.proposalDigest+'&selectionDigest='+prop.selectionDigest;
+    assert.deepEqual((await x.req(history,a)).data.receipt,receipt);
+    const unknown=await x.req(history.replace(prop.selectionDigest,'a'.repeat(64)),a);assert.equal(unknown.data.status,'unknown');assert.equal(unknown.data.receipt,undefined);
+    assert.equal((await x.req(history,b)).status,404);
+    const view=await x.req(projectPath(p),a);assert.equal(view.data.events.filter((e:any)=>e.type==='surface.updated').length,1);
+    assert(!JSON.stringify(view.data.events).includes(firstInput.instruction));
+    assert(!JSON.stringify(view.data.events).includes(prop.selectionDigest));
+    const verifyPath=base+'/receipts/'+decision.requestId+'/verify';
+    let verified=await x.req(verifyPath,a,{reviewDigest:receipt.reviewDigest});
+    assert.equal(verified.status,200,JSON.stringify(verified.data));assert.equal(verified.data.status,'verified',JSON.stringify(verified.data));
+    assert.equal(verified.data.report.status,'passed');assert.deepEqual(verified.data.report.trace,[]);
+    assert(verified.data.report.checks.some((c:any)=>c.property==='width'&&c.actual===180&&c.passed));
+    assert(verified.data.report.checks.some((c:any)=>c.property==='height'&&c.actual===44&&c.passed));
+
+    // Restart the actual persistent store, reauthenticate through the same
+    // signed mock WorkOS flow and verify canonical immutable bytes again.
+    await x.close();closed=true;x=await openFixture(db,staging,browser);closed=false;
+    a=await x.login();b=await x.login(x.beta);
+    assert.deepEqual((await x.req(history,a)).data.receipt,receipt);
+    state=(await x.req(base,a)).data.design;assert.equal(state.document.width,180);assert.equal(state.document.height,44);assert.deepEqual(state.pin,receipt.after);
+    verified=await x.req(verifyPath,a,{reviewDigest:receipt.reviewDigest});assert.equal(verified.data.status,'verified',JSON.stringify(verified.data));
+    const second=await x.req(base+'/proposals',a,direction('measure-height','Set height to 72px and keep width'));assert.equal(second.data.plan.status,'proposed',JSON.stringify(second.data));
+    const hp=second.data.plan.proposal,r2=await x.req(base+'/proposals/'+hp.proposalDigest+'/approve',a,{requestId:'owner-approve-height',selectionDigest:hp.selectionDigest,decision:'approve'});
+    assert.equal(r2.status,201,JSON.stringify(r2.data));
+    const changed=(await x.req(base,a)).data.design;assert.equal(changed.document.width,180);assert.equal(changed.document.height,72);
+    assert.equal((await x.req(base+'/receipts/owner-approve-height/verify',a,{reviewDigest:r2.data.receipt.reviewDigest})).data.status,'verified');
+    assert.deepEqual((await x.req(history,a)).data.receipt,receipt);
+    const historicArtifact=await x.req(initialArtifactPath,a);assert.deepEqual(historicArtifact.data,originalBytes.data);
+    assert.equal((await x.req(base+'/artifacts/0/'+'a'.repeat(64),a)).status,404);
+    assert.equal((await x.req(verifyPath,a,{reviewDigest:receipt.reviewDigest})).data.status,'blocked');
+    x.alpha.status='revoked';assert.equal((await x.req(history,a)).status,401);assert.equal((await x.req(base,a)).status,401);
+  }finally{if(!closed)await x.close();await rm(dir,{recursive:true,force:true});}
 });

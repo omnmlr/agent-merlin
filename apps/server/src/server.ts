@@ -21,6 +21,8 @@ import type { Authenticator, Event, Principal, RegisteredAction, Role, Surface }
 import { parseOperationLookup } from './fixture-operation-receipt.ts';
 import { FixtureIntelligenceHost } from './intelligence-fixture-host.ts';
 import { StagingWeb } from './staging-web.ts';
+import { OwnerDesignHost } from './owner-design-host.ts';
+import type { OwnerDesignHostConfig } from './owner-design-host.ts';
 import type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
 
 export interface CoreServerOptions {
@@ -40,6 +42,8 @@ export interface CoreServerOptions {
   intelligenceFixture?:FixtureIntelligenceConfig;
   /** Trusted, dedicated staging-only build directory. Default disabled. */
   stagingWebDirectory?:string;
+  /** Closed structured document, explicit verified owner-only staging mode. */
+  ownerDesign?:OwnerDesignHostConfig;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -118,6 +122,10 @@ export function createCoreServer(options:CoreServerOptions) {
   if(options.stagingWebDirectory&&(options.managedAgents||options.previewHost||options.intentEvidence||options.intelligenceFixture||options.actions?.size))throw new Error('Private staging web hosts no managed/executable artifact or fixture authority');
   const stagingWeb=options.stagingWebDirectory?new StagingWeb(auth,options.stagingWebDirectory):null;
   if(options.intelligenceFixture&&(options.managedAgents||options.sponsorHost||options.previewHost||options.intentEvidence||options.actions?.size))throw new Error('Intelligence fixture requires a separate counter-only Core instance');
+  if(options.ownerDesign&&!options.stagingWebDirectory)throw new Error('Owner structured design requires dedicated WorkOS staging web');
+  if(options.ownerDesign&&(options.managedAgents||options.previewHost||options.intentEvidence||options.intelligenceFixture||options.actions?.size))
+    throw new Error('Owner structured design cannot coexist with executable/fixture/custom action authority');
+  const design=options.ownerDesign?new OwnerDesignHost(store,auth,options.ownerDesign):null;
   const fixtureMode=auth.mode==='local-fixture';
   const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
   const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
@@ -343,6 +351,22 @@ export function createCoreServer(options:CoreServerOptions) {
         requireProjectRole(projectId,who,['owner']);
         const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
+      }
+      if(parts[4]==='design'){
+        requireProjectRole(projectId,who,['owner']);
+        if(!design){
+          if(req.method==='GET'&&parts.length===5&&!url.search){responseJSON(res,200,{enabled:false,mode:'disabled'});return;}
+          fail(503,'owner_design_disabled','Owner structured design is disabled');
+        }
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        const raw=req.method==='POST'?await bodyOnce(4096):null;
+        if(raw&&Buffer.byteLength(JSON.stringify(raw),'utf8')>4096)fail(413,'payload_too_large','Structured design requests are limited to 4 KiB');
+        const result=await design.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),raw,url.searchParams,reauthorize);
+        responseJSON(res,result.status,result.body);return;
       }
       if(parts[4]==='intelligence'){
         requireProjectRole(projectId,who,['owner']);
