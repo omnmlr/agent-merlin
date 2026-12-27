@@ -1,0 +1,141 @@
+import { useEffect, useMemo, useRef } from 'react';
+import type { Data, Surface, Selection } from './types';
+import { asData, stringOf } from './types';
+
+export type PreviewMode = 'inspect' | 'interact';
+
+// Original, self-contained synthetic website fixture. No external resources or user data.
+function fixtureDocument(channel: string) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${channel}'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <style>
+    *{box-sizing:border-box}html{color-scheme:light}body{margin:0;background:#f4f1e9;color:#17251e;font-family:Arial,Helvetica,sans-serif;font-size:14px}button{font:inherit;cursor:pointer;color:inherit}button:focus-visible,[tabindex]:focus-visible{outline:3px solid #ae7138;outline-offset:3px}
+    header{display:flex;align-items:center;justify-content:space-between;padding:23px 32px;border-bottom:1px solid #d8d9cb;gap:16px}.wordmark{font-weight:900;letter-spacing:-.075em;font-size:28px;white-space:nowrap}.menu{display:flex;gap:18px;align-items:center}.menu button,.bag{border:0;background:transparent;padding:8px 0;font-size:12px}.menu button.active{border-bottom:1px solid #375849}.bag{white-space:nowrap;font-variant-numeric:tabular-nums}.eyebrow{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#536859;font-weight:800}
+    .hero{display:grid;grid-template-columns:1fr 1.02fr;gap:20px;padding:28px 32px 22px;align-items:center;min-height:336px}
+    h1{font-family:Georgia,'Times New Roman',serif;font-size:clamp(38px,6vw,70px);letter-spacing:-.075em;line-height:.96;font-weight:400;margin:18px 0 14px;color:#17251e}h1 em{font-weight:400}p{color:#506256;line-height:1.7;margin:0 0 22px;font-size:13px;max-width:250px}.cta{border:0;background:#153b32;color:#fff;font-size:12px;font-weight:700;padding:14px 19px;display:inline-flex;align-items:center;justify-content:center;gap:20px;border-radius:7px;min-height:42px}.cta span{font-size:16px;font-weight:400}
+    .product{height:284px;border-radius:14px;background:#d8dfcb;position:relative;display:grid;place-items:center;overflow:hidden;isolation:isolate}.product:before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 62% 32%,#fff9 0%,#e9efdd00 54%),linear-gradient(144deg,#fff0 60%,#18251911 60%);z-index:-2}.shadow{width:70%;height:22%;position:absolute;bottom:12%;background:#293b2b40;filter:blur(15px);transform:rotate(-10deg);border-radius:50%;z-index:-1}
+    .vase{width:42%;height:66%;max-width:153px;position:relative;background:linear-gradient(90deg,#627f61 0%,#879f75 22%,#a8b698 49%,#849b72 76%,#526e57 100%);border-radius:27% 27% 39% 35% / 19% 20% 27% 27%;box-shadow:inset -8px -14px 20px #304b3a25, inset 7px 0 15px #e2e9d040;transform:rotate(-9deg);margin-top:18px}.vase::before{content:"";position:absolute;width:48%;height:20%;left:26%;top:-12%;border-radius:30%;background:linear-gradient(90deg,#527053,#9eb18a 45%,#526e57);box-shadow:inset 0 8px 8px #2c453d42}.vase::after{content:"";position:absolute;width:48%;height:14%;left:26%;top:-15%;border-radius:50%;background:#304f3d;box-shadow:inset 0 -3px 5px #9bb28d80}
+    .product-caption{position:absolute;bottom:14px;left:16px;right:16px;display:flex;justify-content:space-between;font-size:10px;color:#34463b;font-weight:600;letter-spacing:.02em}.tag{position:absolute;top:13px;left:15px;padding:6px 8px;background:#f7f6edb5;border-radius:3px;font-size:9px;font-weight:700}
+    footer{display:flex;align-items:center;justify-content:space-between;border-top:1px solid #d8d9cb;margin:0 32px;padding:16px 0;font-size:10px;color:#54645a}.subpage{min-height:335px;padding:38px 32px}.subpage h1{max-width:600px}.catalog{display:grid;grid-template-columns:1fr 1fr;gap:16px}.catalog-card{padding:20px;background:#e0e4d5;border-radius:12px;display:flex;flex-direction:column;min-height:130px;justify-content:space-between}.catalog-card button{align-self:start}.small{color:#506256;font-size:11px}.hidden{display:none!important}
+    [data-merlin-selected=true]{outline:2px solid #bd7c47!important;outline-offset:4px;position:relative;z-index:2}.inspect [data-object]{cursor:crosshair}.inspect [data-object]:hover{outline:1px solid #bd7c47;outline-offset:3px}
+    @media(max-width:500px){header{padding:18px 18px;gap:7px}.menu{gap:10px}.menu button,.bag{font-size:11px}.wordmark{font-size:24px}.hero{grid-template-columns:1fr;padding:24px 18px;gap:24px}.hero p{max-width:none}.product{height:220px}h1{font-size:46px}.vase{max-width:125px}footer{margin:0 18px}.subpage{padding:30px 18px}.catalog{grid-template-columns:1fr}}
+  </style></head><body>
+  <header><span class="wordmark">forme.</span><nav class="menu" aria-label="Shop navigation"><button data-page="home">Home</button><button data-page="collection">Collection</button><button data-page="about">About</button></nav><button class="bag" data-action="reset" aria-label="Empty bag">Bag&nbsp;<span id="count">0</span></button></header>
+  <main>
+    <section class="hero" data-screen="home"><div><span class="eyebrow">Designed to stay</span><h1 tabindex="0" data-object="hero.heading">Objects for<br><em>slow living.</em></h1><p>Thoughtful forms, honest materials and a little more stillness in the everyday.</p><button class="cta" data-object="hero.cta" data-page="collection">Explore collection <span>↗</span></button></div><div class="product" tabindex="0" aria-label="Fictional ceramic vessel product image" data-object="hero.card"><div class="tag">01 / STUDIO</div><div class="shadow"></div><div class="vase"></div><div class="product-caption"><span>The Grove Vessel</span><span>Material study</span></div></div></section>
+    <section class="subpage hidden" data-screen="collection"><span class="eyebrow">Objects / Collection</span><h1>Considered essentials.</h1><div class="catalog"><div class="catalog-card"><div><strong>The Grove Vessel</strong><p class="small">Fictional object · $48</p></div><button class="cta" data-action="add">Add to bag <span>+</span></button></div><div class="catalog-card"><div><strong>The Studio Bowl</strong><p class="small">Fictional object · $32</p></div><button class="cta" data-action="add">Add to bag <span>+</span></button></div></div></section>
+    <section class="subpage hidden" data-screen="about"><span class="eyebrow">Our studio</span><h1>Make less.<br>Keep better.</h1><p>Forme is a fictional design shop used to demonstrate an interactive canvas. All actions are local and no checkout or purchase exists.</p><button class="cta" data-page="home">Back to home <span>↗</span></button></section>
+  </main><footer><span>01 — The everyday, considered.</span><span>FORME / STUDY</span></footer>
+  <script nonce="${channel}">
+    (() => {
+      const channel = '${channel}'; let mode = 'inspect'; let selected = '';
+      const known = new Set(['hero.cta','hero.heading','hero.card']);
+      const post = (type,payload={}) => parent.postMessage({merlin:channel,type,payload},'*');
+      const select = object => {
+        const key = object.getAttribute('data-object');
+        if(!known.has(key)) return;
+        const css=getComputedStyle(object);
+        post('select',{objectId:key,properties:{label:object.getAttribute('aria-label')||object.innerText.trim().slice(0,120),color:key==='hero.heading'?css.color:css.backgroundColor,radius:parseFloat(css.borderRadius)||0,role:object.tagName.toLowerCase()}});
+      };
+      document.addEventListener('click',event=>{
+        const object=event.target.closest('[data-object]');
+        if(mode==='inspect'&&object){event.preventDefault();select(object);return;}
+        const button=event.target.closest('button');
+        if(!button)return;event.preventDefault();
+        if(button.dataset.page)post('action',{actionId:'preview.navigate',input:{page:button.dataset.page}});
+        if(button.dataset.action==='add')post('action',{actionId:'preview.add',input:{}});
+        if(button.dataset.action==='reset')post('action',{actionId:'preview.reset',input:{}});
+      });
+      document.addEventListener('keydown',event=>{
+        if(mode==='inspect'&&(event.key==='Enter'||event.key===' ')&&event.target.matches('[data-object]')){event.preventDefault();select(event.target);}
+      });
+      window.addEventListener('message',event=>{
+        if(event.source!==parent||event.data?.merlin!==channel||event.data?.type!=='render')return;
+        const data=event.data.payload||{};
+        mode=data.mode==='interact'?'interact':'inspect';selected=known.has(data.selected)?data.selected:'';
+        document.body.classList.toggle('inspect',mode==='inspect');
+        const screen=['home','collection','about'].includes(data.screen)?data.screen:'home';
+        document.querySelectorAll('[data-screen]').forEach(el=>el.classList.toggle('hidden',el.dataset.screen!==screen));
+        document.querySelectorAll('.menu [data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===screen));
+        document.querySelector('#count').textContent=String(Math.max(0,Math.min(99,Number(data.count)||0)));
+        document.querySelectorAll('[data-object]').forEach(el=>{
+          const key=el.dataset.object;
+          const style=data.styles?.[key]||{};
+          const color=typeof style.color==='string'&&/^#[a-f0-9]{6}$/i.test(style.color)?style.color:'';
+          if(color){if(key==='hero.heading')el.style.color=color;else el.style.backgroundColor=color;}
+          if(typeof style.radius==='number'&&Number.isFinite(style.radius))el.style.borderRadius=Math.max(0,Math.min(60,style.radius))+'px';
+          el.dataset.merlinSelected=String(key===selected);
+        });
+      });
+      post('ready');
+    })();
+  </script></body></html>`;
+}
+
+export function trustedPreviewPath(uri: string): string | undefined {
+  // Only the same-origin, explicitly designated preview/artifact routes are
+  // embeddable. An opaque-origin sandbox denies auth/storage access.
+  if (!uri.startsWith('/') || uri.startsWith('//')) return;
+  try {
+    const url = new URL(uri, 'https://merlin.invalid');
+    if (url.origin !== 'https://merlin.invalid' || !/^\/(api\/artifacts|preview)\//.test(url.pathname) || url.search || url.hash) return;
+    return url.pathname;
+  } catch { return; }
+}
+
+function safeProperties(raw: unknown): Data {
+  const source = asData(raw);
+  const entries = Object.entries(source).slice(0,32).filter(([key,value]) =>
+    /^[A-Za-z0-9._-]{1,64}$/.test(key) && (typeof value === 'string' && value.length<512 || typeof value==='number'&&Number.isFinite(value) || typeof value==='boolean' || value===null));
+  return Object.fromEntries(entries);
+}
+export function PreviewFrame({surface,mode,selection,onSelect,onAction,localFixture=false}:{
+  surface:Surface; mode:PreviewMode; selection:Selection|null; onSelect:(selection:Selection)=>void;
+  onAction:(surface:Surface,actionId:string,input:Data)=>void; localFixture?:boolean;
+}) {
+  const iframe = useRef<HTMLIFrameElement>(null);
+  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.id]);
+  const document = useMemo(()=>localFixture ? fixtureDocument(channel) : undefined,[channel,localFixture]);
+  const path = surface.artifact ? trustedPreviewPath(surface.artifact.uri) : undefined;
+  const sync = () => {
+    const frame = iframe.current?.contentWindow;
+    if (!frame) return;
+    if (localFixture) {
+      frame.postMessage({merlin:channel,type:'render',payload:{
+        mode,selected:selection?.surfaceId===surface.id?selection.objectId:'',
+        screen:surface.state.screen,count:surface.state.count,styles:surface.state.styles,
+      }},'*');
+    } else {
+      // An explicitly registered preview can implement the same nonce-bound bridge.
+      // Non-bridged previews still work as isolated, interactive sites.
+      frame.postMessage({merlin:channel,type:'host.initialize',payload:{mode,surfaceId:surface.id,revision:surface.revision}},'*');
+    }
+  };
+  useEffect(()=>{
+    const listen=(event:MessageEvent)=>{
+      if(event.source!==iframe.current?.contentWindow || event.origin!=='null') return;
+      const data=asData(event.data);
+      if(data.merlin!==channel || typeof data.type!=='string')return;
+      if(data.type==='ready'){sync();return;}
+      const payload=asData(data.payload);
+      if(data.type==='select'&&mode==='inspect'){
+        const objectId=stringOf(payload.objectId);
+        if(!/^[A-Za-z0-9._:-]{1,128}$/.test(objectId))return;
+        onSelect({projectId:surface.projectId,surfaceId:surface.id,objectId,surfaceRevision:surface.revision,properties:safeProperties(payload.properties)});
+      }
+      // Generated live previews never request arbitrary mutating actions. The
+      // known local fixture's action allowlist is the only auto-action bridge.
+      if(localFixture&&data.type==='action'){
+        const actionId=stringOf(payload.actionId);
+        if(!['preview.navigate','preview.add','preview.reset'].includes(actionId)||!surface.actions.some(a=>a.id===actionId))return;
+        const input=asData(payload.input);
+        if(actionId==='preview.navigate'&&!['home','collection','about'].includes(stringOf(input.page)))return;
+        onAction(surface,actionId,actionId==='preview.navigate'?{page:input.page}:{});
+      }
+    };
+    window.addEventListener('message',listen); sync();
+    return()=>window.removeEventListener('message',listen);
+  },[surface,mode,selection,channel,localFixture,onSelect,onAction]);
+  if(!document&&!path) return <div className="empty-surface"><span className="tiny-label">Preview unavailable</span><h3>Waiting for a trusted artifact.</h3><p>This surface needs an isolated, same-origin preview endpoint. No external URL is automatically opened.</p></div>;
+  return <iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
+}

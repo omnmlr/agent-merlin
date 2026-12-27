@@ -1,0 +1,337 @@
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
+import { CoreError, fail } from './errors.ts';
+import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
+import { CoreStore } from './store.ts';
+import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
+import type { Authenticator, Event, Principal, RegisteredAction, Surface } from './types.ts';
+
+export interface CoreServerOptions {
+  store:CoreStore;
+  auth:Authenticator;
+  actions?:ReadonlyMap<string,RegisteredAction>;
+  allowedOrigins?:readonly string[];
+}
+
+const ALL_ROLES=['owner','collaborator','viewer'] as const;
+const STREAM_BUFFER_LIMIT=2*1024*1024;
+const KEEPALIVE_MS=20_000;
+
+function responseJSON(res:ServerResponse,status:number,body:unknown):void {
+  if(res.headersSent) { res.end(); return; }
+  res.statusCode=status;res.setHeader('Content-Type','application/json; charset=utf-8');
+  res.setHeader('Cache-Control','no-store');
+  res.end(JSON.stringify(body));
+}
+function errorBody(err:unknown):{status:number;body:unknown} {
+  if(err instanceof CoreError) return {status:err.status,body:{error:{code:err.code,message:err.message,...(err.details?{details:err.details}:{})}}};
+  return {status:500,body:{error:{code:'internal_error',message:'The Core operation failed'}}};
+}
+function errorResponse(res:ServerResponse,err:unknown):void {
+  if(res.headersSent){res.end();return;}
+  const x=errorBody(err);responseJSON(res,x.status,x.body);
+}
+function secureHeaders(res:ServerResponse):void {
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Cache-Control','no-store');
+}
+function singleHeader(value:string|string[]|undefined):string|undefined {return typeof value==='string'?value:undefined;}
+function parseTarget(raw:string|undefined):URL {
+  if(!raw?.startsWith('/')||raw.startsWith('//')) fail(400,'invalid_path','Request target is invalid');
+  try { return new URL(raw,'http://merlin.local'); } catch{fail(400,'invalid_path','Request target is invalid');}
+}
+function decodePath(part:string):string {
+  try { return decodeURIComponent(part); } catch { fail(400,'invalid_path','Request path has invalid encoding'); }
+}
+function unsignedParam(raw:string|null|undefined,fallback:number,label='after'):number {
+  if(raw===null||raw===undefined) return fallback;
+  if(!/^(?:0|[1-9][0-9]{0,15})$/.test(raw)) fail(400,'invalid_cursor',label+' must be a nonnegative safe integer');
+  return revision(Number(raw),label);
+}
+async function readBody(req:IncomingMessage):Promise<Record<string,unknown>> {
+  const type=singleHeader(req.headers['content-type'])?.split(';')[0]?.trim().toLowerCase();
+  if(type!=='application/json') fail(415,'unsupported_media_type','Use application/json');
+  const len=singleHeader(req.headers['content-length']);
+  if(len&&Number(len)>MAX_BODY_BYTES){req.resume();fail(413,'payload_too_large','Request exceeds byte limit');}
+  const bytes=await new Promise<Buffer>((resolve,reject)=>{
+    const chunks:Buffer[]=[];let size=0;let settled=false;
+    const cleanup=()=>{req.off('data',onData);req.off('end',onEnd);req.off('error',onError);req.off('aborted',onAborted);};
+    function onData(data:Buffer|string){
+      if(settled)return;
+      const chunk=Buffer.isBuffer(data)?data:Buffer.from(data);
+      size+=chunk.length;
+      if(size>MAX_BODY_BYTES){
+        settled=true;cleanup();req.resume();
+        reject(new CoreError(413,'payload_too_large','Request exceeds byte limit'));return;
+      }
+      chunks.push(chunk);
+    }
+    function onEnd(){if(settled)return;settled=true;cleanup();resolve(Buffer.concat(chunks));}
+    function onError(err:Error){if(settled)return;settled=true;cleanup();reject(err);}
+    function onAborted(){onError(new CoreError(400,'request_aborted','Request was aborted'));}
+    req.on('data',onData);req.once('end',onEnd);req.once('error',onError);req.once('aborted',onAborted);
+  });
+  try{return asObject(JSON.parse(bytes.toString('utf8')));}
+  catch(err){if(err instanceof CoreError)throw err;fail(400,'invalid_json','Request body is not valid JSON');}
+}
+
+export function createCoreServer(options:CoreServerOptions) {
+  const {store,auth}=options;
+  const fixtureMode=auth.mode==='local-fixture';
+  const registry=new Map<string,RegisteredAction>();
+  if(fixtureMode) for(const [key,handler] of counterFixtureActions) registry.set(key,handler);
+  for(const [key,handler] of options.actions??[]) {
+    if(registry.has(key)) throw new Error('Duplicate server action ID: '+key);
+    id(key,'action ID');
+    if(!fixtureMode&&key.startsWith('fixture.')) throw new Error('Fixture handlers cannot be registered in external authentication mode');
+    registry.set(key,handler);
+  }
+  const origins=new Set(options.allowedOrigins??(fixtureMode?['http://localhost:5173','http://127.0.0.1:5173']:[]));
+  for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
+  const liveClosers=new Set<()=>void>();
+  const wss=new WebSocketServer({noServer:true,maxPayload:16*1024,handleProtocols:protocols=>protocols.has('merlin.v0')?'merlin.v0':false});
+
+  function allowedOrigin(req:IncomingMessage):boolean {
+    const origin=singleHeader(req.headers.origin);
+    if(origin===undefined)return req.headers.origin===undefined;
+    if(origins.has(origin))return true;
+    // The standalone local fixture serves no external traffic. Accept same-host
+    // loopback origins for a local browser without needing to configure ephemeral ports.
+    if(fixtureMode){
+      try{const u=new URL(origin);return ['127.0.0.1','localhost','[::1]'].includes(u.hostname)&&u.host===req.headers.host&&u.origin===origin;}
+      catch{return false;}
+    }
+    return false;
+  }
+  function cors(req:IncomingMessage,res:ServerResponse):void {
+    if(!allowedOrigin(req))fail(403,'origin_denied','Origin is not allowed');
+    if(req.headers.origin){
+      res.setHeader('Access-Control-Allow-Origin',String(req.headers.origin));
+      res.setHeader('Vary','Origin');
+      res.setHeader('Access-Control-Allow-Credentials','true');
+    }
+  }
+  async function authenticate(headers:Readonly<Record<string,string|string[]|undefined>>):Promise<Principal>{
+    const result=await auth.authenticate(headers);
+    if(!result) fail(401,'unauthenticated','Authentication required');
+    id(result.id,'authenticated subject');
+    return result;
+  }
+  function assertRegistered(s:Surface):void {
+    for(const d of s.actions) {
+      const action=registry.get(d.id);
+      if(!action||action.mutates!==d.mutates) fail(400,'unregistered_action','A surface references a missing or incompatible action handler');
+    }
+  }
+  function registerSurface(projectId:string,value:unknown,expectedRevision:number|null=null){
+    const s=parseSurface(value,projectId);assertRegistered(s);return store.putSurface(projectId,s,expectedRevision);
+  }
+  function requireFixture(projectId:string,who:Principal):void{
+    if(!fixtureMode)fail(404,'not_found','Not found');
+    store.requireRole(projectId,who.id,['owner']);
+  }
+  function replay(projectId:string,from:number,send:(event:Event)=>boolean): number|null {
+    let cursor=from;
+    for(;;){
+      const page=store.getEvents(projectId,cursor,500);
+      for(const event of page.events){
+        if(event.seq!==cursor+1||!send(event))return null;
+        cursor=event.seq;
+      }
+      if(!page.hasMore)return cursor;
+    }
+  }
+  function startSSE(req:IncomingMessage,res:ServerResponse,projectId:string,who:Principal,after:number):void {
+    store.requireRole(projectId,who.id,ALL_ROLES);
+    store.getEvents(projectId,after,1); // cursor validation before committing headers
+    res.statusCode=200;res.setHeader('Content-Type','text/event-stream; charset=utf-8');res.setHeader('Cache-Control','no-store');
+    res.setHeader('Connection','keep-alive');res.setHeader('X-Accel-Buffering','no');res.flushHeaders();
+    res.write(': merlin-live-v0\n\n');
+    let closed=false;let unsub:()=>void=()=>{};let heartbeat:ReturnType<typeof setInterval>|undefined;
+    const close=()=>{if(closed)return;closed=true;unsub();if(heartbeat)clearInterval(heartbeat);liveClosers.delete(close);if(!res.writableEnded)res.end();};
+    liveClosers.add(close);res.once('close',close);req.once('aborted',close);
+    const send=(event:Event):boolean=>{
+      if(closed||res.destroyed||res.writableLength>STREAM_BUFFER_LIMIT){close();return false;}
+      const ok=res.write('id: '+event.seq+'\nevent: merlin\ndata: '+JSON.stringify(event)+'\n\n');
+      if(!ok&&res.writableLength>STREAM_BUFFER_LIMIT){close();return false;}
+      return true;
+    };
+    const start=replay(projectId,after,send);
+    if(start===null){close();return;}
+    let cursor=start;
+    // No await between replay and registration: this single-process store emits synchronously after commit.
+    unsub=store.subscribe(event=>{
+      if(event.projectId!==projectId||event.seq<=cursor)return;
+      if(!store.role(projectId,who.id)||event.seq!==cursor+1||!send(event)){close();return;}
+      cursor=event.seq;
+    });
+    heartbeat=setInterval(()=>{if(!closed&&!res.write(': heartbeat\n\n')&&res.writableLength>STREAM_BUFFER_LIMIT)close();},KEEPALIVE_MS);heartbeat.unref();
+  }
+
+  const server:Server=createServer(async(req,res)=>{
+    secureHeaders(res);
+    try{
+      const url=parseTarget(req.url);const path=url.pathname;
+      cors(req,res);
+      if(req.method==='OPTIONS'){
+        res.statusCode=204;res.setHeader('Access-Control-Allow-Methods','GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type, Last-Event-ID');res.end();return;
+      }
+      if(req.method==='GET'&&path==='/health'){responseJSON(res,200,{ok:true,authMode:auth.mode,fixture:fixtureMode});return;}
+      const who=await authenticate(req.headers);
+      if(req.method==='GET'&&path==='/api/whoami'){responseJSON(res,200,{principal:who,authMode:auth.mode});return;}
+      if(path==='/api/projects'){
+        if(req.method==='GET'){responseJSON(res,200,{projects:store.listProjects(who.id)});return;}
+        if(req.method==='POST'){
+          if(!who.canCreateProject)fail(403,'forbidden','This identity cannot create projects');
+          const body=await readBody(req);onlyKeys(body,['title']);
+          responseJSON(res,201,{project:store.createProject(str(body.title,'title',140),who.id)});return;
+        }
+      }
+      const parts=path.split('/');
+      if(parts[1]!=='api'||parts[2]!=='projects'||!parts[3])fail(404,'not_found','Not found');
+      const projectId=id(decodePath(parts[3]),'projectId');
+      store.requireRole(projectId,who.id,ALL_ROLES);
+      if(req.method==='GET'&&parts.length===4){responseJSON(res,200,store.getView(projectId,who.id));return;}
+      if(parts[4]==='events'&&parts.length===5){
+        if(req.method==='GET'){
+          const after=unsignedParam(url.searchParams.get('after'),0);
+          const limit=unsignedParam(url.searchParams.get('limit'),500,'limit');
+          responseJSON(res,200,store.getEvents(projectId,after,limit));return;
+        }
+        if(req.method==='POST'){
+          store.requireRole(projectId,who.id,['owner','collaborator']);
+          const result=store.appendUserEvent(projectId,who.id,await readBody(req));
+          responseJSON(res,result.replayed?200:201,result);return;
+        }
+      }
+      if(req.method==='GET'&&parts[4]==='stream'&&parts.length===5){
+        const after=unsignedParam(url.searchParams.get('after')??singleHeader(req.headers['last-event-id']),0);
+        startSSE(req,res,projectId,who,after);return;
+      }
+      if(req.method==='POST'&&parts[4]==='actions'&&parts.length===5){
+        store.requireRole(projectId,who.id,['owner','collaborator']);
+        responseJSON(res,200,store.executeAction(projectId,who.id,await readBody(req),registry));return;
+      }
+      if(req.method==='POST'&&parts[4]==='requirements'&&parts.length===5){
+        store.requireRole(projectId,who.id,['owner','collaborator']);
+        responseJSON(res,201,store.proposeRequirement(projectId,who.id,await readBody(req)));return;
+      }
+      if(req.method==='POST'&&parts[4]==='requirements'&&parts[5]&&parts[6]==='approve'&&parts.length===7){
+        store.requireRole(projectId,who.id,['owner']);
+        const body=await readBody(req);onlyKeys(body,[]);
+        responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
+      }
+      if(parts[4]==='members'&&parts.length===5){
+        store.requireRole(projectId,who.id,['owner']);
+        if(req.method==='GET'){responseJSON(res,200,{members:store.listMembers(projectId)});return;}
+        if(req.method==='POST'){
+          const body=await readBody(req);onlyKeys(body,['subjectId','role']);
+          const subjectId=id(body.subjectId,'subjectId');
+          if(auth.knownSubject&&!auth.knownSubject(subjectId))fail(400,'unknown_subject','Subject is not configured for this authentication mode');
+          if(body.role!=='collaborator'&&body.role!=='viewer')fail(400,'invalid_role','Only collaborator or viewer may be granted');
+          responseJSON(res,200,{member:store.setMember(projectId,who.id,subjectId,body.role)});return;
+        }
+      }
+      if(parts[4]==='fixture'){
+        requireFixture(projectId,who);
+        if(req.method==='POST'&&parts[5]==='bootstrap'&&parts.length===6){
+          const body=await readBody(req);onlyKeys(body,['surfaceId']);
+          const sid=body.surfaceId===undefined?'local-counter':id(body.surfaceId,'surfaceId');
+          try{
+            const existing=store.getSurface(projectId,sid);
+            if(existing.state.fixture!==true)fail(409,'surface_exists','Surface ID is already in use');
+            responseJSON(res,200,{surface:existing,event:null,replayed:true,fixture:true});return;
+          }catch(err){if(!(err instanceof CoreError)||err.code!=='surface_not_found')throw err;}
+          responseJSON(res,201,{...registerSurface(projectId,makeCounterFixture(projectId,sid)),fixture:true});return;
+        }
+        if(req.method==='POST'&&parts[5]==='surfaces'&&parts.length===6){
+          const body=await readBody(req);
+          const s=parseSurface(body,projectId);
+          if(s.state.fixture!==true||s.actions.some(a=>!a.id.startsWith('fixture.')))fail(400,'fixture_only','Fixture registration requires explicitly labeled fixture state and fixture action IDs');
+          responseJSON(res,201,{...registerSurface(projectId,s),fixture:true});return;
+        }
+        if(req.method==='POST'&&parts[5]==='sessions'&&parts.length===6){
+          const body=await readBody(req);
+          if(typeof body.adapter!=='string'||!body.adapter.startsWith('fixture:'))fail(400,'fixture_only','Fixture session adapter must be identified as fixture:...');
+          responseJSON(res,201,{...store.createSession(projectId,body),fixture:true});return;
+        }
+        if(req.method==='POST'&&parts[5]==='sessions'&&parts[6]&&parts[7]==='status'&&parts.length===8){
+          const sid=id(decodePath(parts[6]),'sessionId');
+          const body=await readBody(req);
+          if(!store.getSession(projectId,sid).adapter.startsWith('fixture:'))fail(403,'fixture_only','Cannot update a real agent session through a fixture endpoint');
+          responseJSON(res,200,{...store.updateSession(projectId,sid,body),fixture:true});return;
+        }
+      }
+      fail(404,'not_found','Not found');
+    }catch(err){errorResponse(res,err);}
+  });
+  server.requestTimeout=20_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
+
+  function rejectUpgrade(socket:Duplex,status:number):void{
+    const reason=status===401?'Unauthorized':status===403?'Forbidden':status===404?'Not Found':status===409?'Conflict':'Bad Request';
+    if(!socket.destroyed)socket.end('HTTP/1.1 '+status+' '+reason+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  }
+  server.on('upgrade',(req:IncomingMessage,socket:Duplex,head:Buffer)=>{
+    socket.pause();
+    void(async()=>{
+      try{
+        const url=parseTarget(req.url);
+        if(url.pathname!=='/api/live')fail(404,'not_found','Not found');
+        if(!allowedOrigin(req))fail(403,'origin_denied','Origin is not allowed');
+        if(url.searchParams.has('token')||url.searchParams.has('access_token'))fail(400,'unsafe_auth','Credentials must not be in URLs');
+        const projectId=id(url.searchParams.get('projectId'),'projectId');
+        const after=unsignedParam(url.searchParams.get('after'),0);
+        const headers={...req.headers};
+        const protocols=singleHeader(headers['sec-websocket-protocol'])?.split(',').map(p=>p.trim())??[];
+        const bearer=protocols.filter(p=>p.startsWith('bearer.'));
+        if(bearer.length){
+          if(bearer.length!==1||headers.authorization||!protocols.includes('merlin.v0'))fail(400,'invalid_auth','Invalid websocket authentication');
+          const encoded=bearer[0]!.slice(7);
+          if(!/^[A-Za-z0-9_-]{1,684}$/.test(encoded))fail(400,'invalid_auth','Invalid websocket authentication');
+          const bytes=Buffer.from(encoded,'base64url');
+          if(bytes.toString('base64url')!==encoded)fail(400,'invalid_auth','Invalid websocket authentication');
+          headers.authorization='Bearer '+bytes.toString('utf8');
+        }
+        const who=await authenticate(headers);
+        store.requireRole(projectId,who.id,ALL_ROLES);
+        store.getEvents(projectId,after,1);
+        wss.handleUpgrade(req,socket,head,(ws)=>{
+          let closed=false;let unsub:()=>void=()=>{};let heartbeat:ReturnType<typeof setInterval>|undefined;
+          const close=()=>{if(closed)return;closed=true;unsub();if(heartbeat)clearInterval(heartbeat);liveClosers.delete(close);if(ws.readyState===WebSocket.OPEN)ws.close(1000,'Stream closed');};
+          liveClosers.add(close);ws.once('close',close);ws.once('error',close);
+          ws.on('message',()=>ws.close(1008,'Use authenticated HTTP actions'));
+          let alive=true;ws.on('pong',()=>{alive=true;});
+          const send=(event:Event):boolean=>{
+            if(closed||ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>STREAM_BUFFER_LIMIT){close();return false;}
+            ws.send(JSON.stringify(event),err=>{if(err)close();});
+            return true;
+          };
+          const start=replay(projectId,after,send);
+          if(start===null){close();return;}
+          let cursor=start;
+          unsub=store.subscribe(event=>{
+            if(event.projectId!==projectId||event.seq<=cursor)return;
+            if(!store.role(projectId,who.id)||event.seq!==cursor+1||!send(event)){close();return;}
+            cursor=event.seq;
+          });
+          heartbeat=setInterval(()=>{if(!alive){ws.terminate();close();return;}alive=false;ws.ping();},KEEPALIVE_MS);heartbeat.unref();
+        });
+      }catch(err){rejectUpgrade(socket,err instanceof CoreError?err.status:400);}
+      finally{if(!socket.destroyed)socket.resume();}
+    })();
+  });
+
+  return {
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,
+    async stop():Promise<void>{
+      for(const close of [...liveClosers])close();
+      for(const ws of wss.clients)ws.terminate();
+      await new Promise<void>((resolve)=>wss.close(()=>resolve()));
+      await new Promise<void>((resolve,reject)=>server.close(err=>err&&server.listening?reject(err):resolve()));
+    }
+  };
+}

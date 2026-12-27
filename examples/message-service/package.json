@@ -1,0 +1,22 @@
+{
+  "name": "@merlin/demo-message-service",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./service": "./src/message-service.ts"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/http.ts",
+    "inspect": "node --experimental-strip-types src/inspect.ts",
+    "regression": "node --experimental-strip-types src/inspect.ts --assert",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  }
+}
