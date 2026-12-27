@@ -31,6 +31,33 @@ the public fixture build. The single Try Merlin CTA goes to
 not the complete public fixture bundle. Do not publish the landing-only
 directory as a complete site.
 
+## Public release inventory preflight
+
+The composite build now checks an exact positive inventory before copying the
+workspace and verifies the resulting tree has identical bytes. A missing
+reviewed asset, unexpected file/chunk/directory, nonregular/link entry, staging
+index marker, or oversized output stops the build. Deliberate new public assets
+(e.g. the future demo video) require a reviewed inventory change. The bound is
+intentionally small for this static fixture, not a live artifact quota.
+
+After a successful build and the browser qualification below, retain the
+inventory digest next to the exact reviewed source commit in a local operator
+release record. The read-only check is fixed to the public landing dist:
+
+```sh
+node apps/landing/scripts/qualify-public-site.mjs
+# Before transferring the reviewed tree, supply its previously recorded digest:
+node apps/landing/scripts/qualify-public-site.mjs --verify-sha256 REVIEWED_SHA256
+```
+
+The manifest is printed to the operator, not written inside the hosted site.
+Only the permitted regular files are hashed. This is an accidental-extra-file
+and byte-drift guard on a trusted, completed build; it is not a secrets scanner,
+a signed source attestation, a browser/provider qualification or permission to
+deploy. Keep the independent behavioral tests, approved asset provenance and
+private Core/WorkOS staging boundary. Do not publish a failed or unreviewed
+tree; recheck before any separately authorized transfer.
+
 ## Verify the actual site
 
 ```sh

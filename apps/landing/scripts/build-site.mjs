@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {qualifySeparatePublicBuilds, qualifyPublicSite, assertReviewedDigest} from './qualify-public-site.mjs';
 // Fixed repository paths and an exclusively owned temporary directory. The
 // public fixture build must NEVER replace the ordinary authenticated web dist.
 const repo=fileURLToPath(new URL('../../../',import.meta.url));
@@ -48,7 +49,11 @@ try{
   if(!/\/workspace\/assets\//.test(content))throw new Error('Workspace build does not use the required /workspace/ asset base');
   const destination=join(landing,'workspace');
   if(existsSync(destination))throw new Error('Landing build already contains workspace output; expected clean output');
+  const reviewed=qualifySeparatePublicBuilds(landing,workspace);
   cpSync(workspace,destination,{recursive:true,errorOnExist:true,dereference:false});
+  const assembled=qualifyPublicSite(landing);
+  assertReviewedDigest(assembled,reviewed.treeSha256);
+  console.log('Public fixture inventory: '+assembled.files.length+' files; '+assembled.byteLength+' bytes; SHA-256 '+assembled.treeSha256);
   if(outputDigest(ordinaryWorkspace)!==ordinaryBefore)throw new Error('Composite site build changed the ordinary authenticated web output');
   console.log('Verified: ordinary web dist '+(ordinaryBefore===null?'remains absent':'is byte-identical')+' after public site build.');
   console.log('Static landing + browser-local workspace fixture ready for local verification:',landing);
