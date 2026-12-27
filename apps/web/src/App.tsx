@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpWorkspace, ApiError } from './api';
 import { FixtureWorkspace } from './fixture';
 import { Icon } from './icons';
+import { MerlinBackground } from './Background';
 import { SurfaceCard } from './Surface';
 import type { Position } from './Surface';
 import type { PreviewMode } from './preview';
@@ -334,6 +335,7 @@ export function App(){
       <button className={'icon-button activity-toggle'+(panel==='activity'?' on':'')} aria-label="Show activity" title="Activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity" size={19}/></button></div>
     </header>
     <main className="workspace">
+      <MerlinBackground active={busy}/>
       <div className="stage-context"><div><span className="tiny-label">Workspace</span><span className="context-divider">/</span><span>{isFixture?'Local demonstration':'Shared working environment'}</span></div><div className="stage-context-right">{snapshot?.surfaces.length??0} {(snapshot?.surfaces.length??0)===1?'surface':'surfaces'}<span className="context-divider">·</span><span>{isFixture?'No agent connected':'Core state'}</span></div></div>
       <div className="tool-rail" aria-label="Canvas tools"><button className={'rail-button'+(mode==='inspect'?' on':'')} title="Inspect objects" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>setMode('inspect')}><Icon name="pointer" size={21}/></button><button className={'rail-button'+(mode==='interact'?' on':'')} title="Interact with preview" aria-label="Interact with preview" aria-pressed={mode==='interact'} onClick={()=>{setMode('interact');clearSelection();}}><Icon name="hand" size={21}/></button><span className="rail-divider"/><button className="rail-button" title="Reset surface arrangement" aria-label="Reset surface arrangement" onClick={()=>{reset();setFocused(null);}}><Icon name="grid" size={19}/></button><button className={'rail-button'+(panel==='requirements'?' on':'')} title="Show requirements" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock" size={19}/></button></div>
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">

@@ -49,7 +49,13 @@ code { font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monosp
 .connection-chip.offline .connection-dot{background:#d79b91}
 .icon-button { display:grid;place-items:center;flex-shrink:0;width:32px;height:32px;border-radius:7px;background:transparent;color:#a9b2a7; }
 .icon-button:hover,.icon-button.on { background:#2a3229;color:#e9efe4; }
-.workspace {position:relative;min-width:0;flex:1;min-height:0;background:radial-gradient(ellipse at 48% 32%,#1a201b90 0%,#11141100 68%),radial-gradient(#5b6f5430 .7px,transparent .8px);background-size:100% 100%,24px 24px;}
+.workspace {position:relative;min-width:0;flex:1;min-height:0;background:#000;isolation:isolate;}
+/* Background experiment: strict black between tiny, evenly spaced neutral
+   dots. This CSS-only grid is also the fallback when Canvas is unavailable. */
+.merlin-background {position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:-1;background-color:#000;background-image:radial-gradient(circle,rgba(132,132,132,.25) .70px,transparent .90px);background-size:27px 27px;background-position:center center;}
+.merlin-background[data-renderer="canvas"] {background-image:none;}
+.merlin-background canvas {position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;}
+@media(max-width:599px){.merlin-background{background-size:24px 24px;}}
 .stage-context {position:absolute;top:24px;left:26px;right:26px;display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:11px;color:#9aa699;pointer-events:none}
 .stage-context>div {display:flex;gap:9px;align-items:center;white-space:nowrap}
 .stage-context .tiny-label{color:#b2bdb0}
