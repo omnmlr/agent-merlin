@@ -134,3 +134,12 @@ jobs:
           export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:intent
+
+      - name: Browser QA against pinned local application evidence
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          export MERLIN_WEB_DIST="$PWD/apps/web/dist"
+          npm run test:browser:evidence

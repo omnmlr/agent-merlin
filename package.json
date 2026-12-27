@@ -25,7 +25,8 @@
     "test:browser:core": "npm run test:browser:core --workspace @merlin/web",
     "test:intent:compat": "npm run build --workspace @merlin/intent && node --experimental-strip-types --test tests/intent-compatibility.test.mjs",
     "test:browser:intent": "npm run test:browser --workspace @merlin/intent",
-    "test:browser:managed": "npm run test:browser:managed --workspace @merlin/web"
+    "test:browser:managed": "npm run test:browser:managed --workspace @merlin/web",
+    "test:browser:evidence": "npm run test:browser --workspace @merlin/evidence-runtime"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",
