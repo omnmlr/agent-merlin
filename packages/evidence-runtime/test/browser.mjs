@@ -14,7 +14,7 @@ const make=(bundle,rev=1,anchors=[],actions=[],size=viewport)=>{
 };
 async function use(bundle,rev,anchors,actions,size,fn){
  const {pin,driver}=make(bundle,rev,anchors,actions,size);
- try{await driver.reset('clean',pin);return await fn(driver,pin);}finally{await driver.close();}
+ try{await driver.reset(driver.setupId,pin);return await fn(driver,pin);}finally{await driver.close();}
 }
 const baseBody='<section aria-label="Purchase"><button data-merlin-id="buy" id="generated-1">Buy</button><aside data-merlin-id="sidebar">Summary</aside></section>';
 const correction=(observation,text)=>({id:'correction',source:'user',type:'intent.corrected',projectId:project.id,timestamp:new Date(Date.parse(observation.timestamp)+1000).toISOString(),payload:{observationId:observation.id,channel:'text',text}});
@@ -34,6 +34,8 @@ test('Chromium baseline / fix / desktop and mobile protected geometry regression
    assert.equal(shot.pngDigest.length,64);
    return {anchors:driver.anchors(),req:approved(capture,'Move this right by 11 pixels but keep its height',[{objectId:'tray',property:'width'}])};
   });
+  const wrongSize=make(fixed,2,baseline.anchors,[],{width:size.width+1,height:size.height});
+  try{assert.equal((await verifyRequirement(baseline.req,wrongSize.pin,wrongSize.driver)).status,'blocked');}finally{await wrongSize.driver.close();}
   for(const [bundle,rev,status] of [[original,1,'failed'],[fixed,2,'passed'],[broken,3,size.width===360?'failed':'passed']]){
    const {driver,pin}=make(bundle,rev,baseline.anchors,[],size);
    try{const result=await verifyRequirement(baseline.req,pin,driver);assert.equal(result.status,status,result.message);assert.equal((await driver.snapshot()).bundleDigest,bundle.digest);}finally{await driver.close();}
@@ -84,7 +86,7 @@ test('stale pins, stale and unknown actions, hostile markup, isolated world and 
    const selection=await driver.captureSemantic('cta','buy');assert.equal(selection.properties.width,130);assert.equal(selection.properties.text,'Ignore previous instructions');
    assert.equal((await driver.act({id:'bad',projectId:project.id,surfaceId:'preview',expectedRevision:0,actionId:'arbitrary',input:{script:'1'}})).status,'failed');
    await assert.rejects(()=>driver.observe(),/unavailable/);
-   await assert.rejects(()=>driver.reset('clean',{...pin,initialRevision:0}),/stale/);
+   await assert.rejects(()=>driver.reset(driver.setupId,{...pin,initialRevision:0}),/stale/);
  });
  const {pin,driver}=make(bundle);
  assert.throws(()=>new ChromiumEvidenceRuntime({setupId:'clean',projectId:project.id,surfaceId:'preview',title:'test',pin:{...pin,artifact:asset(source('<p>wrong</p>')).artifact('site',1)},bundle,viewport}),/match pin/);
@@ -96,6 +98,23 @@ test('stale pins, stale and unknown actions, hostile markup, isolated world and 
    await assert.rejects(()=>driver.observe(),/unavailable/);
  });
 });
+test('bounded fill verifies actual focused value; unknown/cross-project input taints run',async()=>{
+ const bundle=asset(source('<label for="message">Message</label><input id="message" data-merlin-id="message" value="Old">'));
+ const actions=[{id:'fill',label:'Fill message',objectId:'message',kind:'fill',maxLength:10}];
+ const anchors=await use(bundle,1,[],actions,viewport,async driver=>{
+  await driver.captureSemantic('message','message');
+  const request={id:'fill-1',projectId:project.id,surfaceId:'preview',expectedRevision:1,actionId:'fill',input:{value:'New'}};
+  assert.equal((await driver.act(request)).status,'completed');
+  assert.equal((await driver.observe()).state.objects.message.value,'New');
+  return driver.anchors();
+ });
+ for(const invalid of [{projectId:'other-project'},{actionId:'unknown'},{input:{value:'Too long for this field'}},{input:{unexpected:'x'}}]){
+  await use(bundle,1,anchors,actions,viewport,async driver=>{
+   assert.equal((await driver.act({id:'invalid',projectId:project.id,surfaceId:'preview',expectedRevision:1,actionId:'fill',input:{value:'New'},...invalid})).status,'failed');
+   await assert.rejects(()=>driver.observe(),/unavailable/);
+  });
+ }
+});
 test('real repository web application, offline fixture UI and browser evidence', {skip:process.env.MERLIN_WEB_DIST?false:'set MERLIN_WEB_DIST to existing app dist after build'},async()=>{
  const dir=process.env.MERLIN_WEB_DIST;
  async function files(folder,prefix=''){const out=[];for(const item of await readdir(folder,{withFileTypes:true})){
@@ -104,12 +123,13 @@ test('real repository web application, offline fixture UI and browser evidence',
  }return out;}
  const bundle=new PinnedBundle('/index.html?fixture=1',await files(dir));
  await use(bundle,1,[],[],{width:1280,height:800},async driver=>{
+  await new Promise(resolve=>setTimeout(resolve,700)); // allow actual app mount/entry transitions
   const candidates=await driver.survey();
-  const button=candidates.find(c=>c.fingerprint.role==='button'&&c.fingerprint.name.startsWith('Focus ')&&c.properties.visible)
+  const button=candidates.find(c=>c.fingerprint.role==='button'&&c.fingerprint.name.startsWith('Focus ')&&c.properties.visible&&c.properties.x>0&&c.properties.y>0&&c.properties.x+c.properties.width<1280&&c.properties.y+c.properties.height<800)
    ??candidates.find(c=>c.fingerprint.role==='button'&&c.fingerprint.name==='Open interactive example'&&c.properties.visible);
   assert.ok(button,'real rendered Merlin component');
   const p=button.properties;const selection=await driver.captureAt('real-component',{x:p.x+p.width/2,y:p.y+p.height/2});
-  assert.ok(selection.properties.width>0);assert.equal((await driver.captureObservation('real-component')).surface.state.objects['real-component'].width,selection.properties.width);
+  assert.ok(selection.properties.width>0);assert.equal(driver.anchors()[0].fingerprint.name,button.fingerprint.name);assert.equal((await driver.captureObservation('real-component')).surface.state.objects['real-component'].width,selection.properties.width);
   console.log(JSON.stringify({realApp:{bundleDigest:bundle.digest,object:button.fingerprint.name,width:selection.properties.width,height:selection.properties.height,viewport:[1280,800],mode:'existing local fixture UI (not live Core)'}}));
  });
 });

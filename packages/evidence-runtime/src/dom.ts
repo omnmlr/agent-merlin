@@ -4,8 +4,8 @@ import type { MeasuredObject } from './identity.js';
  * Accessible-name subset is intentionally conservative (not a full ARIA implementation).
  */
 export function measureDOM(point?:{x:number;y:number}):{objects:MeasuredObject[]; hit:number|null} {
-  const plain=(v:string|null|undefined)=> (v??'').replace(/\s+/g,' ').trim().slice(0,512);
-  const safe=(v:string|null|undefined)=>{const s=plain(v);return /[\u0000-\u001f]|<\/?[a-z][^>]*>|^\s*(?:javascript|vbscript|data):/i.test(s)?null:s;};
+  const plain=(v:string|null|undefined)=> (v??'').replace(/\s+/g,' ').trim();
+  const safe=(v:string|null|undefined)=>{const s=plain(v);return s.length>512||/[\u0000-\u001f]|<\/?[a-z][^>]*>|^\s*(?:javascript|vbscript|data):/i.test(s)?null:s;};
   const norm=(x:string|null)=>x??'';
   const stable=(e:Element)=>{const s=e.getAttribute('data-merlin-id');return s&&/^[A-Za-z0-9][A-Za-z0-9_:.@/-]{0,159}$/.test(s)&&!['constructor','prototype','__proto__'].includes(s)?s:null;};
   const role=(e:Element)=>plain(e.getAttribute('role'))||({BUTTON:'button',A:e.hasAttribute('href')?'link':'',INPUT:({checkbox:'checkbox',radio:'radio',button:'button',submit:'button',range:'slider'}[e.getAttribute('type')??'text']??'textbox'),TEXTAREA:'textbox',SELECT:'combobox',MAIN:'main',NAV:'navigation',ASIDE:'complementary',ARTICLE:'article',SECTION:'region',HEADER:'banner',FOOTER:'contentinfo',FORM:'form',H1:'heading',H2:'heading',H3:'heading',H4:'heading',H5:'heading',H6:'heading',IMG:'img'} as Record<string,string>)[e.tagName]||'';
@@ -51,10 +51,12 @@ export function measureDOM(point?:{x:number;y:number}):{objects:MeasuredObject[]
     const tag=e.tagName.toLowerCase();
     const cssNum=(v:string)=>Number.isFinite(parseFloat(v))?parseFloat(v):null;
     const href=e instanceof HTMLAnchorElement?safe(e.getAttribute('href')):null;
-    const visible=r.width>0&&r.height>0&&s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>0;
+    let effectiveOpacity=1;for(let parent:Element|null=e;parent;parent=parent.parentElement)effectiveOpacity*=Number(getComputedStyle(parent).opacity);
+    const visible=r.width>0&&r.height>0&&s.display!=='none'&&s.visibility==='visible'&&effectiveOpacity>0;
+    const inViewport=visible&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight;
     return {index,fingerprint:{stableId:stable(e),tag,role:role(e),name:label(e),context:context(e),href},
-      properties:{x:r.x,y:r.y,width:r.width,height:r.height,visible,enabled:!e.matches(':disabled,[aria-disabled="true"]'),
-        text:safe(e.textContent),role:role(e),fontSize:cssNum(s.fontSize),fontWeight:cssNum(s.fontWeight),opacity:cssNum(s.opacity),
+      properties:{x:r.x,y:r.y,width:r.width,height:r.height,visible,inViewport,focused:document.activeElement===e,enabled:!e.matches(':disabled,[aria-disabled="true"]'),
+        text:safe(e.textContent),role:role(e),fontSize:cssNum(s.fontSize),fontWeight:cssNum(s.fontWeight),opacity:cssNum(s.opacity),effectiveOpacity,
         color:safe(s.color),backgroundColor:safe(s.backgroundColor),display:s.display,
         paddingTop:cssNum(s.paddingTop),paddingRight:cssNum(s.paddingRight),paddingBottom:cssNum(s.paddingBottom),paddingLeft:cssNum(s.paddingLeft),
         value:e instanceof HTMLInputElement&&['password','file'].includes(e.type)?null:e instanceof HTMLInputElement||e instanceof HTMLTextAreaElement||e instanceof HTMLSelectElement?safe(e.value):null,

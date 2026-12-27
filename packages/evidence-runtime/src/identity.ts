@@ -8,10 +8,10 @@ export type Resolution = {status:'matched';method:'semantic-id'|'correspondence'
 const validId=(s:string)=> /^[A-Za-z0-9][A-Za-z0-9_:.@/-]{0,159}$/.test(s)&&!['constructor','prototype','__proto__'].includes(s);
 export function validateAnchor(anchor:ObjectAnchor):void {
   const f=anchor.fingerprint;
-  if(!validId(anchor.objectId)||!f||typeof f.tag!=='string'||typeof f.role!=='string'||typeof f.name!=='string'
+  if(!validId(anchor.objectId)||!f||typeof f.tag!=='string'||f.tag.length>128||typeof f.role!=='string'||f.role.length>128||typeof f.name!=='string'||f.name.length>512
     ||!Array.isArray(f.context)||f.context.length>16||f.context.some(c=>typeof c!=='string'||c.length>512)
     ||(f.stableId!==null&&(typeof f.stableId!=='string'||!validId(f.stableId)))
-    ||(f.href!==null&&typeof f.href!=='string')) throw Error('Invalid object anchor');
+    ||(f.href!==null&&(typeof f.href!=='string'||f.href.length>512))) throw Error('Invalid object anchor');
 }
 const compatible=(a:Fingerprint,b:Fingerprint)=>a.tag===b.tag&&a.role===b.role;
 const common=(a:string[],b:string[])=>a.filter(x=>b.includes(x));
