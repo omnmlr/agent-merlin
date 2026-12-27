@@ -54,5 +54,5 @@ export class GLEngine implements Engine {
     g.drawArrays(g.TRIANGLES,0,3);g.bindVertexArray(null);
   }
   counts():DrawMetrics{return {...this.#counts};}
-  dispose():void{this.#gl.deleteVertexArray(this.#vao);this.#gl.deleteProgram(this.#program);}
+  dispose():void{this.#gl.deleteVertexArray(this.#vao);this.#gl.deleteProgram(this.#program);if(!this.#gl.isContextLost())this.#gl.getExtension("WEBGL_lose_context")?.loseContext();}
 }

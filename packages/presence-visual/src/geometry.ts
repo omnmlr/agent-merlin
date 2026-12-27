@@ -8,7 +8,7 @@ export interface ShapeState {
   hue:number;chroma:number;attention:number;
 }
 export const STATE:Readonly<Record<PresenceState,ShapeState>>=Object.freeze({
-  idle:Object.freeze({spread:.98,lift:.98,motion:.33,flow:.04,light:.73,warmth:0,level:0,hue:.73,chroma:.35,attention:.55}),
+  idle:Object.freeze({spread:.98,lift:.98,motion:.33,flow:.04,light:.88,warmth:0,level:0,hue:.73,chroma:.35,attention:.55}),
   listening:Object.freeze({spread:1.0,lift:1.02,motion:.58,flow:.095,light:.92,warmth:.02,level:0,hue:.48,chroma:.76,attention:1}),
   working:Object.freeze({spread:1.0,lift:1.0,motion:1,flow:.16,light:1.08,warmth:0,level:0,hue:.68,chroma:1,attention:.88}),
   approval:Object.freeze({spread:.98,lift:1.0,motion:.17,flow:.018,light:.90,warmth:.84,level:0,hue:.11,chroma:.4,attention:.72}),

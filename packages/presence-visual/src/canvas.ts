@@ -13,7 +13,7 @@ export class CanvasEngine implements Engine {
   counts():DrawMetrics{return {meshVertices:0,filamentVertices:0,particles:this.#sparks,drawCalls:0,bufferBytes:0,raySteps:0,interiorSamples:0};}
   draw(time:number,phase:number,shape:ShapeState,_dpr:number):void{
     const ctx=this.#ctx,w=ctx.canvas.width,h=ctx.canvas.height;
-    const scale=Math.min(w,h)/2.25,light=shape.light,compact=this.#layout==='compact';
+    const scale=Math.min(w,h)/(this.#layout==='compact'?2.04:2.25),light=shape.light,compact=this.#layout==='compact';
     const hue=shape.hue*360,shift=shape.chroma*85;
     const color=(offset=0,a=1,l=64)=>'hsla('+((hue+offset+360)%360)+','+(50+shape.chroma*38)+'%,'+l+'%,'+a+')';
     ctx.clearRect(0,0,w,h);ctx.save();
@@ -32,7 +32,7 @@ export class CanvasEngine implements Engine {
     // Refractive crystal body, clipped interior threads.
     ctx.save();ctx.beginPath();ctx.arc(0,.36,.455,0,Math.PI*2);ctx.clip();
     g=ctx.createRadialGradient(-.13,.16,.02,.03,.40,.52);
-    g.addColorStop(0,'#c0e8ff');g.addColorStop(.14,color(-shift*.48,.95,67));g.addColorStop(.40,color(shift*.52,.90,40));
+    g.addColorStop(0,'#c0e8ff');g.addColorStop(.14,color(-shift*.48,.95,76));g.addColorStop(.40,color(shift*.52,.90,52));
     g.addColorStop(.70,'#10142f');g.addColorStop(1,color(0,1,54));
     ctx.fillStyle=g;ctx.fillRect(-.5,-.10,1,1.05);
     ctx.globalCompositeOperation='screen';
@@ -47,7 +47,7 @@ export class CanvasEngine implements Engine {
     ctx.beginPath();ctx.ellipse(-.17,.11,.12,.034,-.36,0,Math.PI*2);ctx.fillStyle='rgba(239,249,255,.60)';ctx.fill();
     for(const x of [-.115,.115]){
       ctx.beginPath();ctx.ellipse(x,.35,.034,.047*(.75+.25*shape.attention),0,0,Math.PI*2);ctx.fillStyle='#090c22';ctx.fill();
-      ctx.beginPath();ctx.arc(x-.010,.334,.009,0,Math.PI*2);ctx.fillStyle='#f8fdff';ctx.fill();
+      ctx.beginPath();ctx.arc(x-.010,.334,.018,0,Math.PI*2);ctx.fillStyle='#f8fdff';ctx.fill();
     }
     // A distinctive pointed hat with curved tip and broad sculpted brim.
     ctx.save();ctx.translate(0,-.165);ctx.rotate(.13-Math.sin(time*.8)*.022*shape.motion);
@@ -65,6 +65,8 @@ export class CanvasEngine implements Engine {
     ctx.beginPath();ctx.moveTo(.035,-.15);ctx.lineTo(.095,-.08);ctx.lineTo(.035,-.022);ctx.lineTo(-.021,-.08);ctx.closePath();
     ctx.fillStyle=color(shift*.12,.98,86);ctx.fill();
     ctx.restore();
+    ctx.save();ctx.translate(.51,-.83);ctx.fillStyle=color(30,.89,83);
+    ctx.beginPath();ctx.moveTo(0,-.048);ctx.quadraticCurveTo(.009,-.010,.046,0);ctx.quadraticCurveTo(.010,.009,0,.048);ctx.quadraticCurveTo(-.009,.010,-.046,0);ctx.quadraticCurveTo(-.009,-.010,0,-.048);ctx.fill();ctx.restore();
     for(let i=0;i<this.#sparks;i++){
       const a=i*2.39996+time*.2*shape.motion,r=.66+.07*Math.sin(i*5.2),x=Math.cos(a)*r,y=Math.sin(a)*.32+.14-.40*Math.sin(i*1.93);
       ctx.fillStyle=color(i*17,.29+.19*shape.chroma,83);

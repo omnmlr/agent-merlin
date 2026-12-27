@@ -9,12 +9,26 @@ const quality=(query.get('quality')??'auto') as PresenceQuality;
 const setup:PresenceOptions={state:'working',quality,backend};
 if(query.get('static')==='1')setup.reducedMotion=true;
 const get=(id:string)=>document.getElementById(id)!;
-const renderers=[
-  mountPresence(get('lumen'),{...setup,layout:'hero'}),
-  mountPresence(get('compact40'),{...setup,layout:'compact'}),
-  mountPresence(get('compact64'),{...setup,layout:'compact'}),
-  mountPresence(get('compact88'),{...setup,layout:'compact'}),
-];
+const single=query.get('single');
+let renderers:PresenceRenderer[];
+if(single==='compact'||single==='hero'){
+  document.body.classList.add('benchmark');
+  const el=get(single==='compact'?'compact88':'lumen');
+  document.body.append(el);
+  el.classList.add('benchmark-figure');
+  if(single==='compact'){
+    const size=Math.max(40,Math.min(88,Number(query.get('size')??88)||88));
+    el.style.width=size+'px';el.style.height=(size===88?76:size)+'px';
+  }
+  renderers=[mountPresence(el,{...setup,layout:single})];
+}else{
+  renderers=[
+    mountPresence(get('lumen'),{...setup,layout:'hero'}),
+    mountPresence(get('compact40'),{...setup,layout:'compact'}),
+    mountPresence(get('compact64'),{...setup,layout:'compact'}),
+    mountPresence(get('compact88'),{...setup,layout:'compact'}),
+  ];
+}
 const labels:Record<PresenceState,string>={idle:'Idle',listening:'Listening',working:'Working',approval:'Approval'};
 const setState=(state:PresenceState)=>{
   for(const r of renderers)r.setState(state);
