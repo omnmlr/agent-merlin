@@ -1,0 +1,4 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Local synthetic streaming voice fixture</title></head><body>
+<h1>Streaming voice fixture (not a live provider)</h1><p>The browser uses an explicitly synthetic microphone and a disposable local WebSocket. Transcript words are scripted fixture events, reply sound is synthetic PCM, and no agent tools are connected.</p>
+<label><input id="consent" type="checkbox"> I confirm my own single-speaker recording will stream continuously to the local fixture until I stop, within the shown short limit. Allow synthetic spoken-reply playback.</label><br><button id="start">Start confirmed voice stream</button><button id="review">Review exact final transcript</button><button id="speak">Play approved synthetic reply</button><button id="finish">Finish listening</button><button id="stop">Stop session</button><output id="status"></output>
+<script type="module" src="./fixture.ts"></script></body></html>
