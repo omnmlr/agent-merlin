@@ -9,13 +9,15 @@ export function fixtureEvidence(stage="bootstrap"){
   function one(role,name,limit,ram,ephemeral,policy){
     return {readAt:at,adminOnlyConfirmed:true,noGrantsConfirmed:true,noCredentialsConfirmed:true,policy,
       snapshot:{name,organization:FIXTURE_SPEC.organization,backend:"sprites_2",status:"cold",
-        labels:[role],services:{},url_settings:{auth:"sprite",private_access:"admins"},
+        labels:[role],access_policy:{required_labels:[role]},services:{},url_settings:{auth:"sprite",private_access:"admins"},
         config:{auto_idle:true,idle_timeout_ms:30000,max_cpus:1,max_ram_gb:ram,ephemeral_disk:ephemeral},
         spend_limit:{amount_cents:limit,month_spend_cents:0,reached:false,spend_estimated_at:at,reached_at:null}}};
   }
   return {cliVersion:"flyctl v0.5.39 linux/amd64",noCardConfirmed:true,dedicatedOrgConfirmed:true,archiveBytes:100_000,
-    core:one("merlin-role:core",FIXTURE_SPEC.core,35,2,false,{rules:[{domain:stage==="bootstrap"?"registry.npmjs.org":"*",action:stage==="bootstrap"?"allow":"deny"}]}),
-    runner:one("merlin-role:artifact",FIXTURE_SPEC.runner,15,1,true,{rules:[{domain:"*",action:"deny"}]})};
+    core:one("merlin-role:core",FIXTURE_SPEC.core,35,2,false,{rules:[{domain:["bootstrap","extract"].includes(stage)?"registry.npmjs.org":"*",action:["bootstrap","extract"].includes(stage)?"allow":"deny"}]}),
+    runner:one("merlin-role:artifact",FIXTURE_SPEC.runner,15,1,true,{rules:[{domain:"*",action:"deny"}]}),
+    release:{sourceCommit:FIXTURE_SPEC.sourceCommit,localSha256:"a".repeat(64),remoteSha256:"a".repeat(64),reviewed:true,
+      releaseDirectory:"/home/sprite/merlin-"+FIXTURE_SPEC.sourceCommit,buildPassed:true,integrationPassed:true}};
 }
 export function offlineDemo(){
   const evidence=fixtureEvidence();
