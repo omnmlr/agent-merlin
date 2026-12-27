@@ -35,7 +35,7 @@ export function briefing(s: State, fresh: boolean, next: Next) {
     requirements: s.intents.map(i => ({ id: i.id, status: i.status,
       humanCriteria: Array.isArray(i.spec.preferences) ? i.spec.preferences.length : 0 })),
     conflicts: s.proposals.filter(p => p.conflicts.length).map(p => ({ id: p.id, sessionId: p.sessionId, issues: p.conflicts })),
-    unresolvedRequest: s.uncertain?.requestId, pendingRequest: s.pending?.requestId,
+    unresolvedRequests: s.uncertain.map(c => c.requestId), pendingRequest: s.pending?.requestId,
     next: next.kind === 'dispatch' ? { kind: next.kind, operation: next.command.kind, jobId: next.command.jobId }
       : next.kind === 'ask' ? { kind: next.kind, questionId: next.question.id }
       : next.kind === 'tool-proposal' ? { kind: next.kind, capability: next.capability }

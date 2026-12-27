@@ -52,6 +52,6 @@ test('a process lost after the admission boundary reopens with unresolved outcom
   a.close();
   const b = new Journal(db, 'p', 'owner', Date.now);
   assert.equal(b.current.pending, null);
-  assert.deepEqual(b.current.uncertain, command);
+  assert.deepEqual(b.current.uncertain, [command]);
   b.close();
 });

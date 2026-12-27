@@ -159,7 +159,8 @@ export function grade(s: State, j: Job, verdict: NonNullable<Job['evidence']>) {
 }
 
 function observeEffect(s: State, j: Job) {
-  if (!j.target) {
+  if (!j.target || (!j.expected.length && !j.intentId)) {
+    if (j.reason !== 'no_postcondition') flag(s, 'no_postcondition', j.id);
     j.reason = 'no_postcondition';
     return;
   }
@@ -180,7 +181,9 @@ function observeEffect(s: State, j: Job) {
     j.reason = 'awaiting_build';
     return;
   }
-  if (current.revision <= j.target.revision ||
+  // Only an acknowledged non-mutating read may use the same exact revision.
+  const readOnly = j.request.kind === 'use' && j.acknowledgedRevision === j.target.revision;
+  if ((readOnly ? current.revision < j.target.revision : current.revision <= j.target.revision) ||
     (j.acknowledgedRevision !== undefined && current.revision < j.acknowledgedRevision)) return;
   if (j.evidence?.revision === current.revision) return;
   if (j.intentId) {
@@ -188,10 +191,6 @@ function observeEffect(s: State, j: Job) {
     // New build, old proof. Re-run the independent verifier before releasing dependencies.
     j.phase = 'waiting';
     j.reason = 'awaiting_replay';
-    return;
-  }
-  if (!j.expected.length) {
-    j.reason = 'no_postcondition';
     return;
   }
   const facts = [...j.expected, ...s.protections.filter(g => g.surfaceId === current.id)];
@@ -251,14 +250,18 @@ export function reconcile(s: State, w: Workspace) {
     flag(s, 'selection_expired');
   }
   if (s.focus && !surface(s, s.focus.surfaceId)) s.focus = null;
-  s.proposals = s.proposals.filter(p => p.changes.every(c => surface(s, c.surfaceId)?.revision === p.surfaceRevision));
+  s.proposals = s.proposals.filter(p => {
+    const author = agent(s, p.sessionId);
+    return author?.connection === 'attached' && author.activeTurnId === p.turnId && author.threadId === p.threadId &&
+      p.changes.every(c => surface(s, c.surfaceId)?.revision === p.surfaceRevision);
+  });
   for (const g of s.protections) {
     if (valueAt(s, g) !== g.value && (!old || valueAt({ ...s, workspace: old }, g) === g.value)) {
       flag(s, 'protected_regression:' + name(g));
     }
   }
   for (const j of s.jobs) {
-    if (s.pending?.jobId === j.id || s.uncertain?.jobId === j.id) continue;
+    if (s.pending?.jobId === j.id || s.uncertain.some(c => c.kind !== 'resume' && c.jobId === j.id)) continue;
     if (j.phase === 'running' || j.phase === 'stopping') readTurn(s, j);
     if (['waiting', 'regressed', 'verified', 'review'].includes(j.phase) ||
       ['missing_evidence', 'missing_target', 'artifact_lineage_lost'].includes(j.reason ?? '')) {

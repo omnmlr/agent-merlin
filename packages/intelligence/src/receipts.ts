@@ -41,13 +41,13 @@ export function validateReceipt(c: Command, raw: Receipt, s: State): Receipt {
 export function applyReceipt(s: State, c: Command, result: Receipt) {
   s.pending = null;
   if (result.status === 'unknown') {
-    s.uncertain = c;
+    if (!s.uncertain.some(u => u.requestId === c.requestId)) s.uncertain.push(c);
     const unresolved = job(s, c.jobId);
     if (unresolved && c.kind !== 'resume') unresolved.phase = 'unknown';
     flag(s, 'unknown_admission', c.jobId);
     return;
   }
-  s.uncertain = null;
+  s.uncertain = s.uncertain.filter(u => u.requestId !== c.requestId);
   if (c.kind === 'resume') {
     s.resumeSession = null;
     if (result.status === 'rejected') flag(s, 'resume_' + result.code);

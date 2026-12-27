@@ -14,7 +14,7 @@ function empty(projectId: string, actorId: string): State {
   return {
     version: 1, projectId, actorId, workspace: null, lastUserSeq: 0, frontier: 0,
     focus: null, selection: null, goalId: null, jobs: [], protections: [], proposals: [], intents: [], proposedAgainst: [],
-    question: null, speech: null, pending: null, uncertain: null, resumeSession: null, paused: false,
+    question: null, speech: null, pending: null, uncertain: [], resumeSession: null, paused: false,
     changedAt: 0, planning: null, alerts: [],
   };
 }
@@ -56,16 +56,19 @@ export class Journal {
       this.#revision = Number(row.revision);
       this.#state = JSON.parse(String(row.body)) as State;
       this.#state.proposedAgainst ??= [];
+      const unresolved = this.#state.uncertain;
+      if (!Array.isArray(unresolved)) this.#state.uncertain = unresolved ? [unresolved] : [];
       check(this.#state.version === 1 && this.#state.projectId === projectId && this.#state.actorId === actorId,
         'incompatible_journal');
       if (this.#state.pending || this.#state.planning || this.#state.speech?.closed === false) {
         this.write('recovered', s => {
           if (s.pending) {
-            s.uncertain = s.pending;
+            const c = s.pending;
+            s.uncertain.push(c);
             s.pending = null;
-            const job = s.jobs.find(j => j.id === s.uncertain?.jobId);
-            if (job && s.uncertain.kind !== 'resume') job.phase = 'unknown';
-            flag(s, 'unknown_admission', s.uncertain.jobId);
+            const job = s.jobs.find(j => j.id === c.jobId);
+            if (job && c.kind !== 'resume') job.phase = 'unknown';
+            flag(s, 'unknown_admission', c.jobId);
           }
           if (s.planning) {
             s.planning = null;

@@ -101,7 +101,7 @@ export interface State {
   question: Question | null;
   speech: { utterance: number; part: number; closed: boolean; anchor: string } | null;
   pending: Command | null;
-  uncertain: Command | null;
+  uncertain: Command[];
   resumeSession: string | null;
   paused: boolean;
   changedAt: number;

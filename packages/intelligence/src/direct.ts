@@ -17,7 +17,7 @@ function goal(s: State, id?: string) {
 }
 
 function stop(s: State, j: Job, why: 'replace' | 'stop') {
-  if (s.pending?.jobId === j.id || s.uncertain?.jobId === j.id) {
+  if (s.pending?.jobId === j.id || s.uncertain.some(c => c.kind !== 'resume' && c.jobId === j.id)) {
     j.stoppingFor = why;
     if (j.phase === 'running') j.phase = 'stopping';
     return;
@@ -126,7 +126,13 @@ function enqueue(s: State, r: Registry, id: string, p: Exclude<Proposal, {kind:'
   }
   if (p.kind === 'work' && p.intentId) next.intentId = p.intentId;
   if (previous && p.kind === 'work' && p.relation === 'replace') {
-    check(!after.includes(previous.id), 'contradictory_dependency');
+    const withdrawn = new Set([previous.id]);
+    for (const child of s.jobs) {
+      if (!child.after.some(dep => withdrawn.has(dep))) continue;
+      withdrawn.add(child.id);
+      if (child.phase === 'queued') stop(s, child, 'replace');
+    }
+    check(!after.some(dep => withdrawn.has(dep)), 'contradictory_dependency');
     stop(s, previous, 'replace');
     next.replaces = previous.id;
   }
@@ -198,7 +204,7 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
     case 'rebind': {
       const j = goal(s, p.jobId);
       const current = surface(s, p.surfaceId);
-      check(!s.pending && !s.uncertain && j.phase === 'queued' && j.request.kind === 'work' &&
+      check(!s.pending && !s.uncertain.length && j.phase === 'queued' && j.request.kind === 'work' &&
         j.target?.surfaceId === p.surfaceId && !j.intentId && current?.revision === p.revision &&
         j.target.revision < p.revision, 'unsafe_rebind');
       if (j.target.objectId) {
@@ -219,7 +225,7 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
     }
     case 'retry': {
       const j = goal(s, p.jobId);
-      check(!s.uncertain && !s.pending && ['failed', 'blocked'].includes(j.phase) &&
+      check(!s.uncertain.length && !s.pending && ['failed', 'blocked'].includes(j.phase) &&
         !j.evidence && !j.acknowledgedRevision, 'unsafe_retry');
       if (j.target) check(currentTarget(s, j), 'restate_stale_target');
       check(!conflicts(s, j.expected, j.id).length, 'conflicting_direction');

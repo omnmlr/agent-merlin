@@ -130,3 +130,48 @@ test('old unregistered tool proposals do not activate when the host later instal
   await engine.run();
   assert.equal(host.calls.length, 1);
 });
+
+test('multiple lost acknowledgments cannot prevent stopping another known worker or erase an earlier fence', async t => {
+  const { engine, host, send } = await start(t);
+  await send('code: inspect the renderer');
+  await engine.run();
+  const execute = host.execute.bind(host);
+  host.execute = c => { execute(c); throw new Error('lost'); };
+  await send('film: recut the opening');
+  await engine.run();
+  const lostSubmit = host.calls[1].requestId;
+  await send('stop');
+  await engine.run();
+  assert.deepEqual(host.calls.map(c => c.kind), ['submit', 'submit', 'interrupt']);
+  const lostInterrupt = host.calls[2].requestId;
+  assert.equal(host.calls[2].sessionId, 's-frontend');
+  assert.deepEqual(engine.briefing().unresolvedRequests, [lostSubmit, lostInterrupt]);
+  await assert.rejects(engine.reconcileUnknown(), /specify_request/);
+  host.execute = execute;
+  await engine.reconcileUnknown(lostSubmit);
+  await engine.run();
+  assert.equal(host.calls[3].kind, 'interrupt');
+  assert.equal(host.calls[3].sessionId, 's-cut');
+  assert.deepEqual(engine.briefing().unresolvedRequests, [lostInterrupt]);
+  host.finish('frontend', 'interrupted');
+  host.finish('cut', 'interrupted');
+  await engine.reconcileUnknown(lostInterrupt);
+  assert.deepEqual(engine.snapshot().jobs.map(j => j.phase), ['cancelled', 'cancelled']);
+  assert.equal(host.calls.length, 4);
+});
+
+test('a voice stop while new agent events are arriving takes priority on the next covered read', async t => {
+  const { engine, host, send } = await start(t);
+  await send('code: check the list');
+  await engine.run();
+  engine.notice({ projectId: 'studio', id: 'progress', seq: 13, source: 'agent',
+    timestamp: '2026-08-01T00:00:00Z', type: 'agent.item.started', payload: {} });
+  await send(voice(3, 'stop', 1, false));
+  assert.equal(engine.snapshot().paused, false);
+  await send(voice(3, 'stop', 2, true));
+  assert.equal(engine.snapshot().paused, true);
+  assert.equal(host.calls.length, 1);
+  host.world.cursor = 13;
+  await engine.run();
+  assert.equal(host.calls[1].kind, 'interrupt');
+});

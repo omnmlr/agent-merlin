@@ -61,14 +61,17 @@ export class Intelligence {
     return this.next();
   }
   notice(event: Event) { this.#inbox.notice(event); }
-  offer(offer: Suggestion) { this.#inbox.offer(offer); }
+  offer(offer: Suggestion) {
+    check(this.#fresh && this.#state.workspace?.cursor === this.#state.frontier, 'refresh_required');
+    this.#inbox.offer(offer);
+  }
 
   async refresh(): Promise<Next> {
     check(!this.#closed, 'closed');
     const generation = ++this.#generation;
     try {
       const raw = await bounded(this.#timeout, new AbortController(), signal => this.#host.read(signal));
-      if (generation !== this.#generation) return this.next();
+      if (generation !== this.#generation) return { kind: 'blocked', reason: 'refresh_superseded' };
       const w = parseWorkspace(raw, this.#state.projectId);
       this.#db.write('observed', s => reconcile(s, w));
       this.#fresh = true;
@@ -106,8 +109,7 @@ export class Intelligence {
     const result = await bounded(this.#timeout, controller, signal => replay(this.#state, j, this.#host, signal))
       .catch(() => null);
     if (controller.signal.aborted && this.#state.lastUserSeq !== seq) return;
-    await this.refresh();
-    const fresh = this.next();
+    const fresh = await this.refresh();
     if (fresh.kind !== 'verify' || fresh.jobId !== j.id || fresh.basis !== next.basis) return;
     this.#db.write('independent_replay', s => {
       const target = job(s, j.id)!;
@@ -153,8 +155,10 @@ export class Intelligence {
   }
 
   /** A lookup must be read-only. The original execution path is never used for reconciliation. */
-  async reconcileUnknown(): Promise<Next> {
-    const c = this.#state.uncertain;
+  async reconcileUnknown(requestId?: string): Promise<Next> {
+    const unresolved = this.#state.uncertain;
+    check(requestId !== undefined || unresolved.length <= 1, 'specify_request');
+    const c = requestId === undefined ? unresolved[0] : unresolved.find(item => item.requestId === requestId);
     check(!this.#busy && c && this.#host.lookup, 'no_authoritative_lookup');
     this.#busy = true;
     try {
@@ -185,8 +189,8 @@ export class Intelligence {
       }, signal)).catch(() => false);
       if (seq !== this.#state.lastUserSeq) return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
       if (allowed !== true) return { kind: 'blocked', reason: 'policy_denied', jobId: c.jobId };
-      await this.refresh();
-      if (seq !== this.#state.lastUserSeq || !commandMatches(this.next(), c)) {
+      const observed = await this.refresh();
+      if (seq !== this.#state.lastUserSeq || !commandMatches(observed, c) || !commandMatches(this.next(), c)) {
         return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
       }
       this.#preflight = undefined;

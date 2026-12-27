@@ -108,7 +108,7 @@ export class Inbox {
     if (!fresh) {
       // Offline status and an explicit stop remain available. Never approve or bind
       // new work against the projection restored from a previous session.
-      check(body.kind === 'stop' || body.kind === 'status' ||
+      check(body.kind === 'stop' || body.kind === 'status' || body.kind === 'voice' ||
         (body.kind === 'text' && ['stop', 'status'].includes(interpret(db.current, this.#registry, body.text)?.kind ?? '')),
         'refresh_required');
     }
@@ -119,6 +119,16 @@ export class Inbox {
       s.lastUserSeq = seq;
       if (status) return;
       s.planning = null;
+      if (!fresh && body.kind === 'voice' && body.final) {
+        s.speech = { utterance: body.utterance, part: body.part, closed: true, anchor: contextKey(s) };
+        if ((body.confidence ?? 0) >= 0.9 && interpret(s, this.#registry, body.text)?.kind === 'stop') {
+          direct(s, this.#registry, id, { kind: 'stop' });
+        } else {
+          flag(s, 'speech_needs_confirmation');
+          ask(s, 'The workspace was updating. Please restate the instruction on the current target.');
+        }
+        return;
+      }
       text = this.#handle(s, id, body);
     }, id, [['owner', id, hash], ['owner_seq', String(seq), hash]]);
     if (status) return;

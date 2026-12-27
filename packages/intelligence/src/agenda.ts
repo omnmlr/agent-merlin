@@ -127,20 +127,22 @@ function ready(s: State, r: Registry, j: Job): Next {
 /** Recompute eligibility from observed facts every time. No queue head can starve unrelated work. */
 export function decide(s: State, r: Registry): Next {
   if (!s.workspace || s.frontier > s.workspace.cursor) return blocked('refresh_required');
-  if (s.uncertain) return blocked('unknown_admission');
   if (s.pending) return quiet('dispatch_in_flight');
+  // A lost admission must not remove the owner's ability to interrupt other
+  // confirmed turns. Each uncertain request retains its own durable fence.
+  let held: Next | undefined;
+  for (const j of s.jobs.filter(j => j.phase === 'stopping')) {
+    const next = control(s, j, 'interrupt');
+    if (next.kind === 'dispatch') return next;
+    held ??= next;
+  }
+  if (s.uncertain.length) return blocked('unknown_admission');
   if (s.resumeSession && !s.paused && s.speech?.closed !== false && !s.question && !s.planning) {
     const worker = agent(s, s.resumeSession);
     if (!worker) return blocked('unknown_session');
     if (worker.connection === 'attached') return blocked('already_attached');
     return { kind: 'dispatch', command: { ...ticket(s, s.resumeSession, 'resume:' + s.lastUserSeq), kind: 'resume',
       sessionId: worker.sessionId, threadId: worker.threadId } };
-  }
-  let held: Next | undefined;
-  for (const j of s.jobs.filter(j => j.phase === 'stopping')) {
-    const next = control(s, j, 'interrupt');
-    if (next.kind === 'dispatch') return next;
-    held ??= next;
   }
   if (s.paused) return held ?? quiet('paused');
   if (s.speech && !s.speech.closed) return quiet('listening');
