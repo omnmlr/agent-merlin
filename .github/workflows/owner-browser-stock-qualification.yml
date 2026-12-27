@@ -76,13 +76,30 @@ jobs:
             version=$(apt-cache "${opts[@]}" madison google-chrome-stable | awk -F'|' '$3 ~ /https:\/\/dl\.google\.com\/linux\/chrome\/deb/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')
             test -n "$version"
             echo "Installing official signed Google Chrome package $version"
-            sudo apt-get "${opts[@]}" install --no-install-recommends --reinstall -y "google-chrome-stable=$version"
-            /usr/bin/dpkg-query -W google-chrome-stable
-            /usr/bin/dpkg-query -S "$CHROMIUM_PATH"
-            /usr/bin/dpkg -V google-chrome-stable
+            # The runner's /opt ancestor chain was measured as 0777, so use a fresh
+            # genuinely protected root-owned tree directly under trusted /.
+            # Download through signed apt into root-controlled archive storage.
+            stock="/merlin-google-stock-${GITHUB_RUN_ID}"
+            test ! -e "$stock"
+            sudo install -d -o root -g root -m 0755 "$stock" "$stock/archives" "$stock/extracted"
+            sudo install -d -o _apt -g root -m 0700 "$stock/archives/partial"
+            sudo apt-get "${opts[@]}" -o Dir::Cache::archives="$stock/archives" install --download-only --no-install-recommends --reinstall -y "google-chrome-stable=$version"
+            archive="$stock/archives/google-chrome-stable_${version}_amd64.deb"
+            test -f "$archive"
+            expected=$(apt-cache "${opts[@]}" show "google-chrome-stable=$version" | awk '/^SHA256: / {print $2; exit}')
+            test "${#expected}" -eq 64
+            printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+            test "$(dpkg-deb -f "$archive" Package)" = google-chrome-stable
+            test "$(dpkg-deb -f "$archive" Version)" = "$version"
+            # Root extracts the authentic package directly, not a copied runner binary.
+            # Preserve package modes, no chmod or sandbox policy modifications.
+            sudo dpkg-deb -x "$archive" "$stock/extracted"
+            export CHROMIUM_PATH="$stock/extracted/opt/google/chrome/chrome"
             namei -l "$CHROMIUM_PATH"
-            stat -Lc 'post-install type=%F mode=%a owner=%U:%G uid=%u gid=%g inode=%i' "$CHROMIUM_PATH"
+            stat -Lc 'stock extraction type=%F mode=%a owner=%U:%G uid=%u gid=%g inode=%i' "$CHROMIUM_PATH"
             trust
+            echo "CHROMIUM_PATH=$CHROMIUM_PATH" >> "$GITHUB_ENV"
+            echo "MERLIN_OWNER_DESIGN_TEST_CHROMIUM=$CHROMIUM_PATH" >> "$GITHUB_ENV"
           fi
       - name: Independently verify sandbox is active without disabling flags
         run: |
