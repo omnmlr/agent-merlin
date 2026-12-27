@@ -23,7 +23,7 @@ export interface Requirement {
 }
 export interface WorkspaceSnapshot {
   project: Project; surfaces: Surface[]; events: WorkspaceEvent[]; requirements: Requirement[];
-  latestSeq?: number; sessions?: unknown[]
+  latestSeq?: number; sessions?: unknown[]; role?: 'owner'|'collaborator'|'viewer'
 }
 export type LinkStatus = 'connecting'|'live'|'reconnecting'|'offline'|'fixture';
 export interface WorkspaceClient {

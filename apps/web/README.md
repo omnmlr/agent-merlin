@@ -22,12 +22,66 @@ To try the actual persistent message-service fixture via the authenticated API, 
 - Stable Selection handoff and exact revision in user events, typed direction/correction composer, observable event timeline, local proposal/approval of uncompiled requirements.
 - Project switching, empty/new workspace, local fixture persistence, generic registered action controls, simulator renderer matching the message-service fixture state, and plain document/media views.
 - Voice recording/review shell is explicitly local-only and transient; Deepgram transcription and live inference are not connected.
-- Trusted live preview paths must be explicitly registered under same-origin /api/artifacts/ or /preview/. Generated frames are sandboxed. External URLs are not automatically opened. The actual preview server and full managed-agent dispatch are pending integration.
+- Trusted live preview paths must be explicitly registered under same-origin /api/artifacts/ or /preview/. Generated frames are sandboxed. External URLs are not automatically opened. Managed-agent dispatch is documented below. Arbitrary generated preview serving still requires its own registered artifact integration.
 
-## Verification at this checkpoint
+## Managed worker controls
 
-- `npm run build`: TypeScript check and real Vite production build passed.
-- `npm test`: 6/6 independent Node tests passed, covering revisions, invalid action rejection, idempotency, feedback/requirement semantics, reopen/project state, and API auth/request shape.
-- `npm run test:browser`: comprehensive Playwright test is present but **not completed here**. The cloud Chromium launcher points to a missing binary; the official browser archive download returned HTTP 403. No screenshot or browser-pass claim. Run with a working Playwright installation or `CHROMIUM_PATH=/path/to/chromium`, with the dev server on port 4711 or set `MERLIN_TEST_URL`.
+The header's Managed agents button opens a contextual control panel, not a new
+dashboard. It uses the same-origin Core routes documented in
+[Core's README](../server/README.md). A standalone fixture never presents
+simulated worker activity. Only a Core-confirmed workspace owner may access
+managed worker controls. The configured synthetic subprocess is labelled
+as such and never presented as model inference.
 
-Final styling remains subject to review. This lane intentionally does not claim an executable feedback compiler, real Codex integration, live sponsor integration, or full film/game editor.
+- Open only an operator-configured worker. Reattach an existing owned session
+  explicitly; never silently launch a new thread. A detached state displays the
+  last observed phase, not an assertion a turn is still running or has stopped.
+- Start, steer, queue, interrupt, advance or cancel precisely the confirmed
+  turn/submission. A cancellation request is not terminal confirmation.
+- An instruction includes the exact current canvas selection (surface, object,
+  revision and properties) as observational context, not authorization. Core
+  validates a selection-only intent receipt before dispatch. The visible
+  activity stream does not publish raw managed prompts. A separate Core-side
+  atomic selection-to-instruction binding is still needed for trusted lineage.
+- Remember only the project event cursor and preferred opaque session ID in
+  session storage. Credentials, instruction text and approval commands are
+  never persisted there. A workspace snapshot is authoritative; older replay
+  fills history without regressing canonical surfaces.
+- Inspect actual pending owner-only approval, exact operation, digest, expiry
+  and item/turn IDs. Before a decision, fetch the current state and approval
+  again and reject a changed digest. The original instruction and selection
+  can be described only if this tab retained its unique observed submission.
+  Fixture-only acceptance tests that route. **Live acceptance is locked**
+  until Core authoritatively binds original instruction and selection to the
+  requested operation. Missing local context or ambiguous steering likewise
+  locks fixture acceptance. Decline/cancel still require the exact current
+  digest and turn. No automatic retry of ambiguous operations.
+
+## Verification
+
+From repository root:
+
+```sh
+npm run build -w @merlin/web
+npm run test -w @merlin/web
+CHROMIUM_PATH=/path/to/chromium npm run test:browser:managed -w @merlin/web
+```
+
+The managed browser test runs an actual local Core, persisted SQLite store,
+dedicated disposable worker directory and synthetic app-server subprocess. It
+verifies exact selected revision context, private prompt exclusion from the
+public event stream, start/steer/queue/cancel/interrupt, stale-turn rejection
+before RPC, Core restart, explicit reattachment with the same IDs, owner-only
+exact-digest fixture approval and missing-context rejection after opening a
+fresh browser, persisted cursor and same-session authenticated reload, and mobile
+layout. No live inference, sponsor API, provider credentials, or real command
+execution. 13/13 unit tests and the production build passed. Both existing
+standalone desktop/mobile and authenticated Core browser suites also passed.
+
+Existing standalone and Core browser suites are also available via
+`npm run test:browser` (with a running Vite server on port 4711 unless
+`MERLIN_TEST_URL` is set) and `npm run test:browser:core`.
+
+Final styling remains subject to user review. This lane intentionally does
+not claim a live provider deployment, executable feedback compiler, sponsor
+integration, or final film/game workspace.

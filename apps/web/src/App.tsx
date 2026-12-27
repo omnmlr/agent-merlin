@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HttpWorkspace, ApiError } from './api';
+import { ManagedPanel } from './ManagedPanel';
+import { storedCursor, rememberCursor } from './managed';
 import { FixtureWorkspace } from './fixture';
 import { Icon } from './icons';
 import { SurfaceCard } from './Surface';
@@ -9,7 +11,7 @@ import type { Data, LinkStatus, Project, Requirement, Selection, Surface, Worksp
 import { asData, finiteOf, stringOf } from './types';
 import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,isCanonicalStateEvent,mergeRequirement,requirementContext,uniqueEvents } from './workspace-events';
 
-type Panel = 'activity'|'requirements'|null;
+type Panel = 'activity'|'requirements'|'agents'|null;
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
 function toHex(color:unknown):string{
   const text=stringOf(color);
@@ -106,11 +108,11 @@ function eventDescription(event:WorkspaceEvent):string{
   if(event.type.startsWith('requirement.'))return stringOf(asData(p.requirement).title,event.type.replaceAll('.',' '));
   return stringOf(p.message,stringOf(p.summary,event.type.replaceAll('.',' ')));
 }
-function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApprove,busy}:{panel:Panel;events:WorkspaceEvent[];requirements:Requirement[];surfaces:Surface[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean}){
+function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApprove,busy,canApprove}:{panel:'activity'|'requirements';events:WorkspaceEvent[];requirements:Requirement[];surfaces:Surface[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean;canApprove:boolean}){
   return <aside className="activity-panel" aria-label={panel==='requirements'?'Requirements':'Activity'}><div className="panel-top"><h2>{panel==='requirements'?'Requirements':'Activity'}</h2><button className="icon-button" aria-label="Close panel" onClick={onClose}><Icon name="close"/></button></div>
     <p className="muted">{fixture?'Local fixture events only. No live agent is connected.':'Observable events received from Core. No private model reasoning.'}</p>
     {panel==='requirements'?
-      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{requirementContext(r,surfaces)&&<span className="fine-print">{requirementContext(r,surfaces)}</span>}{r.status==='proposed'&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
+      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{requirementContext(r,surfaces)&&<span className="fine-print">{requirementContext(r,surfaces)}</span>}{r.status==='proposed'&&canApprove&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
       : <div className="event-list">{events.length===0&&<div className="drawer-empty"><Icon name="activity" size={22}/><p>No events yet. Interact with a surface or send direction to get started.</p></div>}{[...events].reverse().map(e=><article className="event-row" key={e.id}><span className={'event-source '+e.source}/><div><div className="event-meta"><span>{e.source}</span><time dateTime={e.timestamp}>{new Date(e.timestamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time></div><p>{eventDescription(e)}</p><small>{e.type}{typeof e.seq==='number'?' · #'+e.seq:''}</small></div></article>)}</div>}
   </aside>;
 }
@@ -178,10 +180,14 @@ export function App(){
         if(active&&snapRef.current?.project.id===projectId)setSnapshot(previous=>previous&&previous.project.id===projectId&&(data.latestSeq??0)>=(previous.latestSeq??0)?{...data,events:uniqueEvents([...data.events,...previous.events])}:previous);
       }).catch(()=>{/* replay/reconnect handles availability */}),120);
     };
-    const stop=client.subscribe(projectId,snapshot.latestSeq??Math.max(0,...snapshot.events.map(e=>e.seq??0)),event=>{
+    const baseline=snapshot.latestSeq??Math.max(0,...snapshot.events.map(e=>e.seq??0));
+    const cursor=client.mode==='api'?storedCursor(projectId,baseline):baseline;
+    if(client.mode==='api')rememberCursor(projectId,cursor);
+    const stop=client.subscribe(projectId,cursor,event=>{
       if(!active)return;
-      setSnapshot(old=>old?.project.id===event.projectId?evolve(old,event):old);
-      if(isCanonicalStateEvent(event)&&!authoritativeMutation(event))refresh();
+      if(client.mode==='api'&&event.seq!==undefined)rememberCursor(projectId,event.seq);
+      setSnapshot(old=>old?.project.id===event.projectId?(event.seq!==undefined&&event.seq<=baseline?{...old,events:uniqueEvents([...old.events,event])}:evolve(old,event)):old);
+      if((event.seq??Infinity)>baseline&&isCanonicalStateEvent(event)&&!authoritativeMutation(event))refresh();
     },s=>{if(active)setStatus(s);});
     return()=>{active=false;stop();if(refreshTimer)clearTimeout(refreshTimer);};
   },[client,snapshot?.project.id]);
@@ -213,9 +219,9 @@ export function App(){
     if(!client||snapRef.current?.project.id!==next.projectId)return;
     const current=snapRef.current.surfaces.find(s=>s.id===next.surfaceId);
     if(!current||current.revision!==next.surfaceRevision){setError('That surface changed. Select the object again.');return;}
-    const selectionRun=++selectionEpoch.current;setSelection(next);setInspectorOpen(true);setFeedback(undefined);setError('');
+    const selectionRun=++selectionEpoch.current;setSelection(next);setInspectorOpen(panel!=='agents');setFeedback(undefined);setError('');
     void client.appendEvent(next.projectId,'user.selection',{selection:next}).then(event=>{if(latestClient.current===client)setSnapshot(old=>old?.project.id===next.projectId?evolve(old,event):old);}).catch(e=>{if(latestClient.current===client&&selectionEpoch.current===selectionRun&&snapRef.current?.project.id===next.projectId)setError(formatError(e));});
-  },[client]);
+  },[client,panel]);
   const applyAction=useCallback(async(surface:Surface,actionId:string,input:Data)=>{
     if(!client||snapRef.current?.project.id!==surface.projectId)return;
     const active=client;
@@ -297,7 +303,7 @@ export function App(){
     }catch(e){if(isContext())setError(formatError(e));}finally{if(isWorkspace())setBusy(false);}
   };
   const approve=async(requirement:Requirement)=>{
-    if(!client)return;setBusy(true);
+    if(!client||client.mode==='api'&&snapshot?.role!=='owner')return;setBusy(true);
     try{
       const approved=await client.approveRequirement(requirement.projectId,requirement.id);
       setSnapshot(old=>old?.project.id===approved.projectId?{...old,requirements:old.requirements.map(r=>r.id===approved.id?approved:r)}:old);
@@ -318,6 +324,11 @@ export function App(){
   const closePanel=()=>setPanel(null);
   const closeInspector=()=>{selectionEpoch.current++;setInspectorOpen(false);};
   const openPanel=(value:Panel)=>{setPanel(old=>old===value?null:value);closeInspector();};
+  const scopeGuard=()=>{
+    const currentClient=client, currentProject=snapshot?.project.id, currentSelection=selectedCurrent, generation=epoch.current, selectedGeneration=selectionEpoch.current;
+    return ()=>latestClient.current===currentClient&&epoch.current===generation&&snapRef.current?.project.id===currentProject&&snapRef.current?.role==='owner'&&
+      selectionEpoch.current===selectedGeneration&&(!currentSelection||snapRef.current?.surfaces.find(s=>s.id===currentSelection.surfaceId)?.revision===currentSelection.surfaceRevision);
+  };
   const visible=focused?snapshot?.surfaces.filter(s=>s.id===focused)||[]:snapshot?.surfaces||[];
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
   return <div className="app-shell">
@@ -326,7 +337,7 @@ export function App(){
       <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>setProjectMenu(v=>!v)}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={15}/></button>
         {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
       </div>
-      <div className="header-actions"><button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span><Icon name="chevron" size={14}/></button>
+      <div className="header-actions"><button className={'icon-button activity-toggle'+(panel==='agents'?' on':'')} aria-label="Show managed agents" title="Managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="spark" size={19}/></button><button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span><Icon name="chevron" size={14}/></button>
       <button className={'icon-button activity-toggle'+(panel==='activity'?' on':'')} aria-label="Show activity" title="Activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity" size={19}/></button></div>
     </header>
     <main className="workspace">
@@ -339,7 +350,8 @@ export function App(){
       </section>
       {isFixture&&snapshot?.surfaces.length!==0&&<div className="canvas-hint"><span className="hint-dot"/>{mode==='inspect'?'Select an object in the preview to direct a change.':'Interact with the working preview. No checkout or real purchase exists.'}</div>}
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
-      {panel&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
+      {panel&&panel!=='agents'&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
+      {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={status} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard}/>}
       <div className="composer-zone">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}</div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
