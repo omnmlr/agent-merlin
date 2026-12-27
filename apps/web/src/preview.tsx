@@ -21,7 +21,7 @@ function fixtureDocument(channel: string) {
     [data-merlin-selected=true]{outline:2px solid #2ba9ff!important;box-shadow:0 0 8px #2ba9ff77;outline-offset:4px;position:relative;z-index:2}.inspect [data-object]{cursor:crosshair}.inspect [data-object]:hover{outline:1px solid #bd7c47;outline-offset:3px}
     .ink-layer{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483000;overflow:hidden}.ink-layer.armed{pointer-events:auto;touch-action:none;cursor:crosshair}.ink-layer:focus{outline:none}.ink-trace{fill:none;stroke:#74dcff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 5px #249dff)}.ink-haze{fill:none;stroke:#269cff;stroke-width:10;stroke-linecap:round;stroke-linejoin:round;opacity:.19;filter:blur(5px)}@media(prefers-reduced-motion:reduce){.ink-haze{display:none}}
     @media(max-width:500px){header{padding:18px 18px;gap:7px}.menu{gap:10px}.menu button,.bag{font-size:11px}.wordmark{font-size:24px}.hero{grid-template-columns:1fr;padding:24px 18px;gap:24px}.hero p{max-width:none}.product{height:220px}h1{font-size:46px}.vase{max-width:125px}footer{margin:0 18px}.subpage{padding:30px 18px}.catalog{grid-template-columns:1fr}}
-  </style></head><body tabindex="-1">
+  </style></head><body tabindex="-1" aria-busy="true">
   <header><span class="wordmark">forme.</span><nav class="menu" aria-label="Shop navigation"><button data-page="home">Home</button><button data-page="collection">Collection</button><button data-page="about">About</button></nav><button class="bag" data-action="reset" aria-label="Empty bag">Bag&nbsp;<span id="count">0</span></button></header>
   <main>
     <section class="hero" data-screen="home"><div><span class="eyebrow">Designed to stay</span><h1 tabindex="0" data-object="hero.heading">Objects for<br><em>slow living.</em></h1><p>Thoughtful forms, honest materials and a little more stillness in the everyday.</p><button class="cta" data-object="hero.cta" data-page="collection">Explore collection <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M7 5h8v8"/></svg></button></div><div class="product" tabindex="0" aria-label="Fictional ceramic vessel product image" data-object="hero.card"><div class="tag">01 / STUDIO</div><div class="shadow"></div><div class="vase"></div><div class="product-caption"><span>The Grove Vessel</span><span>Material study</span></div></div></section>
@@ -31,7 +31,7 @@ function fixtureDocument(channel: string) {
   <svg class="ink-layer" tabindex="-1" aria-hidden="true" aria-label="Draw a circle to select an object"><polyline class="ink-haze"/><polyline class="ink-trace"/></svg>
   <script nonce="${channel}">
     (() => {
-      const channel = '${channel}'; let mode = 'inspect'; let selected = '';
+      const channel = '${channel}'; let mode = 'inspect'; let selected = ''; let paintReady=false, paintScheduled=false;
       const known = new Set(['hero.cta','hero.heading','hero.card']);
       const post = (type,payload={}) => parent.postMessage({merlin:channel,type,payload},'*');
       const select = object => {
@@ -85,6 +85,7 @@ function fixtureDocument(channel: string) {
       document.addEventListener('scroll',()=>{if(stroke)finish('stale');},{passive:true,capture:true});
       document.addEventListener('keydown',e=>{if(e.key==='Escape'&&armed){e.preventDefault();finish('cancelled');}});
       document.addEventListener('click',event=>{
+        if(!paintReady)return;
         const object=event.target.closest('[data-object]');
         if(mode==='inspect'&&object){event.preventDefault();select(object);return;}
         const button=event.target.closest('button');
@@ -94,7 +95,7 @@ function fixtureDocument(channel: string) {
         if(button.dataset.action==='reset')post('action',{actionId:'preview.reset',input:{}});
       });
       document.addEventListener('keydown',event=>{
-        if(mode==='inspect'&&(event.key==='Enter'||event.key===' ')&&event.target.matches('[data-object]')){event.preventDefault();select(event.target);}
+        if(paintReady&&mode==='inspect'&&(event.key==='Enter'||event.key===' ')&&event.target.matches('[data-object]')){event.preventDefault();select(event.target);}
       });
       window.addEventListener('message',event=>{
         if(event.source!==parent||event.data?.merlin!==channel||event.data?.type!=='render')return;
@@ -107,7 +108,7 @@ function fixtureDocument(channel: string) {
         revision=nextRevision;inkToken=nextToken;armed=nextArmed;ink.classList.toggle('armed',armed);ink.setAttribute('aria-hidden',String(!armed));
         if(entering)ink.focus({preventScroll:true});
         mode=data.mode==='interact'?'interact':'inspect';selected=known.has(data.selected)?data.selected:'';
-        document.body.classList.toggle('inspect',mode==='inspect');
+        document.body.classList.toggle('inspect',paintReady&&mode==='inspect');
         const screen=['home','collection','about'].includes(data.screen)?data.screen:'home';
         document.querySelectorAll('[data-screen]').forEach(el=>el.classList.toggle('hidden',el.dataset.screen!==screen));
         document.querySelectorAll('.menu [data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===screen));
@@ -120,6 +121,17 @@ function fixtureDocument(channel: string) {
           if(typeof style.radius==='number'&&Number.isFinite(style.radius))el.style.borderRadius=Math.max(0,Math.min(60,style.radius))+'px';
           el.dataset.merlinSelected=String(key===selected);
         });
+        // DOM availability is not input readiness in an opaque frame. Give
+        // its first committed render a paint opportunity before advertising
+        // inspect readiness or enabling controls. Never synthesize a click.
+        if(!paintReady&&!paintScheduled){
+          paintScheduled=true;
+          requestAnimationFrame(()=>requestAnimationFrame(()=>{
+            paintReady=true;document.body.setAttribute('aria-busy','false');
+            document.body.classList.toggle('inspect',mode==='inspect');
+            post('interactive-ready',{revision});
+          }));
+        }
       });
       post('ready');
     })();
@@ -167,7 +179,9 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     window.addEventListener('keydown',cancel);
     return()=>window.removeEventListener('keydown',cancel);
   },[ink]);
-  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.projectId,surface.id]);
+  const channel = useMemo(()=>crypto.randomUUID().replaceAll('-',''),[surface.projectId,surface.id,localFixture]);
+  const [readyChannel,setReadyChannel]=useState('');
+  const frameReady=localFixture&&readyChannel===channel;
   const document = useMemo(()=>localFixture ? fixtureDocument(channel) : undefined,[channel,localFixture]);
   const path = surface.artifact ? trustedPreviewPath(surface.artifact.uri) : undefined;
   const sync = () => {
@@ -184,13 +198,14 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
       frame.postMessage({merlin:channel,type:'host.initialize',payload:{mode,surfaceId:surface.id,revision:surface.revision}},'*');
     }
   };
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const listen=(event:MessageEvent)=>{
       if(event.source!==iframe.current?.contentWindow || event.origin!=='null') return;
       const data=asData(event.data);
       if(data.merlin!==channel || typeof data.type!=='string')return;
       if(data.type==='ready'){sync();return;}
       const payload=asData(data.payload);
+      if(localFixture&&data.type==='interactive-ready'){setReadyChannel(channel);return;}
       if(localFixture&&data.type==='ink-cancel'&&ink&&acceptsInkReceipt(activeInk.current,scope,payload)){
         setInkPin(null);inkButton.current?.focus({preventScroll:true});setInkStatus(payload.status==='ambiguous'?'Circle one visible object at a time.':payload.status==='stale'?'View changed; please draw again.':'No single object selected.');return;
       }
@@ -220,5 +235,5 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
   if(!document&&!path) return <div className="empty-surface"><span className="tiny-label">Preview unavailable</span><h3>Waiting for a trusted artifact.</h3><p>This surface needs an isolated, same-origin preview endpoint. No external URL is automatically opened.</p></div>;
   const frame=<iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
   if(!localFixture)return frame;
-  return <div className="fixture-ink-wrap" data-ink-active={ink}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" aria-pressed={ink} onClick={()=>{if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button><span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{frame}</div>;
+  return <div className="fixture-ink-wrap" data-ink-active={ink} data-preview-ready={frameReady}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" disabled={!frameReady} aria-pressed={ink} onClick={()=>{if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button><span role="status" className="fixture-ink-status">{frameReady?inkStatus:'Opening preview…'}</span></div>}{frame}</div>;
 }
