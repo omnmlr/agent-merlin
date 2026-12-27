@@ -11,7 +11,8 @@ export function uniqueEvents(events:WorkspaceEvent[]):WorkspaceEvent[]{
 
 export function isCanonicalStateEvent(event:WorkspaceEvent):boolean{
   return event.source==='system'&&['surface.created','surface.updated'].includes(event.type)
-    ||event.source==='user'&&['requirement.proposed','requirement.approved'].includes(event.type);
+    ||event.source==='user'&&['requirement.proposed','requirement.approved'].includes(event.type)
+    ||event.source==='merlin'&&event.type==='requirement.proposed';
 }
 
 export function authoritativeMutation(event:WorkspaceEvent):
@@ -26,7 +27,7 @@ export function authoritativeMutation(event:WorkspaceEvent):
   const result=safeParse(parseRequirement,event.payload.requirement);
   if(!result.success||result.data.projectId!==event.projectId)return;
   const expected=event.type==='requirement.proposed'?'proposed':'approved';
-  if(result.data.status!==expected)return;
+  if(result.data.status!==expected||event.source==='merlin'&&result.data.spec.format!=='merlin.intent/v0'||event.source==='user'&&event.type==='requirement.proposed'&&result.data.spec.format==='merlin.intent/v0')return;
   return {kind:'requirement',requirement:result.data};
 }
 

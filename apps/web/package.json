@@ -19,7 +19,8 @@
     "test:browser:voice-ui": "node --experimental-strip-types tests/voice-ui-browser.mjs",
     "test:browser:preview-client": "node --experimental-strip-types tests/workspace-preview-browser.mjs",
     "test:browser:preview-canvas": "node --experimental-strip-types tests/workspace-preview-canvas-browser.mjs",
-    "test:browser:subpath": "node tests/subpath-browser.mjs"
+    "test:browser:subpath": "node tests/subpath-browser.mjs",
+    "test:browser:intent-evidence-ui": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types tests/intent-evidence-ui-browser.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

@@ -7,6 +7,9 @@ import type { VoicePresentation } from './presence';
 import { Modal } from './Modal';
 import { VoicePanel } from './VoicePanel';
 import { WorkspacePreviewFrame } from './WorkspacePreview';
+import { IntentEvidencePanel } from './IntentEvidencePanel';
+import { isMeasuredRequirement } from './intent-evidence-client';
+import type { EvidenceCapabilities,IntentEvidenceClient } from './intent-evidence-client';
 import { currentWorkspacePreview, previewKey, WORKSPACE_PREVIEW_ID } from './preview-client';
 import type { Agent } from './managed';
 import { ManagedPanel } from './ManagedPanel';
@@ -20,7 +23,7 @@ import type { Data, LinkStatus, Project, Requirement, Selection, Surface, Worksp
 import { asData, finiteOf, stringOf } from './types';
 import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,isCanonicalStateEvent,mergeRequirement,requirementContext,uniqueEvents } from './workspace-events';
 
-type Panel = 'activity'|'requirements'|'agents'|null;
+type Panel = 'activity'|'requirements'|'agents'|'evidence'|null;
 // Public static builds never probe Core or surface a local credential field.
 const PUBLIC_FIXTURE=import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
@@ -75,11 +78,11 @@ function eventDescription(event:WorkspaceEvent):string{
   if(event.type.startsWith('requirement.'))return stringOf(asData(p.requirement).title,event.type.replaceAll('.',' '));
   return stringOf(p.message,stringOf(p.summary,event.type.replaceAll('.',' ')));
 }
-function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApprove,busy,canApprove}:{panel:'activity'|'requirements';events:WorkspaceEvent[];requirements:Requirement[];surfaces:Surface[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean;canApprove:boolean}){
+function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApprove,busy,canApprove,measuredAvailable,onEvidence}:{panel:'activity'|'requirements';events:WorkspaceEvent[];requirements:Requirement[];surfaces:Surface[];fixture:boolean;onClose:()=>void;onApprove:(requirement:Requirement)=>void;busy:boolean;canApprove:boolean;measuredAvailable:boolean;onEvidence:()=>void}){
   return <aside className="activity-panel" aria-label={panel==='requirements'?'Requirements':'Activity'}><div className="panel-top"><h2>{panel==='requirements'?'Requirements':'Activity'}</h2><button className="icon-button" aria-label="Close panel" onClick={onClose}><Icon name="close"/></button></div>
     <p className="muted">{fixture?'Local fixture events only. No live agent is connected.':'Observable events received from Core. No private model reasoning.'}</p>
     {panel==='requirements'?
-      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{requirementContext(r,surfaces)&&<span className="fine-print">{requirementContext(r,surfaces)}</span>}{r.status==='proposed'&&canApprove&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
+      <div className="requirement-list">{requirements.length===0&&<div className="drawer-empty"><Icon name="lock" size={22}/><p>No preserved requirements yet. Select an object and record feedback to propose one.</p></div>}{requirements.map(r=><article key={r.id} className="requirement-card"><div className="tiny-label">{r.status}</div><strong>{r.title}</strong><span>{r.evidenceIds.length} linked evidence {r.evidenceIds.length===1?'item':'items'}</span><span className="fine-print">{r.spec.kind==='uncompiled-feedback'?'Direction only · not an executable check yet.':'Requirement received from workspace.'}</span>{requirementContext(r,surfaces)&&<span className="fine-print">{requirementContext(r,surfaces)}</span>}{isMeasuredRequirement(r)?<><span className="fine-print">Measured plan · separate owner evidence review required.</span>{measuredAvailable&&<button className="button secondary" onClick={onEvidence}>Review measured evidence</button>}</>:r.status==='proposed'&&canApprove&&<button className="button secondary" disabled={busy} onClick={()=>onApprove(r)}>Approve direction</button>}</article>)}</div>
       : <div className="event-list">{events.length===0&&<div className="drawer-empty"><Icon name="activity" size={22}/><p>No events yet. Interact with a surface or send direction to get started.</p></div>}{[...events].reverse().map(e=><article className="event-row" key={e.id}><span className={'event-source '+e.source}/><div><div className="event-meta"><span>{e.source}</span><time dateTime={e.timestamp}>{new Date(e.timestamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</time></div><p>{eventDescription(e)}</p><small>{e.type}{typeof e.seq==='number'?' · #'+e.seq:''}</small></div></article>)}</div>}
   </aside>;
 }
@@ -115,6 +118,7 @@ export function App(){
   const [busy,setBusy]=useState(false);
   const [connectionBusy,setConnectionBusy]=useState(false);
   const [workspaceChanging,setWorkspaceChanging]=useState(false);
+  const [evidenceDiscovery,setEvidenceDiscovery]=useState<{client:IntentEvidenceClient;projectId:string;cap:EvidenceCapabilities}|null>(null);
   const [feedback,setFeedback]=useState<WorkspaceEvent|undefined>();
   const [initialLoading,setInitialLoading]=useState(true);
   const epoch=useRef(0);
@@ -132,6 +136,7 @@ export function App(){
   const {positions,move,reset}=usePositions(snapshot?.project.id);
   const isFixture=client?.mode==='fixture';
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
+  const evidenceClient=useMemo(()=>!PUBLIC_FIXTURE&&client instanceof HttpWorkspace?client.intentEvidence():null,[client]);
   const scopedStatus:LinkStatus=workspaceChanging?'connecting':status;
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
   const closeVoice=()=>{voiceScope.current=null;setVoiceOpen(false);setVoicePresence(null);};
@@ -178,7 +183,7 @@ export function App(){
       if(!active)return;
       if(client.mode==='api'&&event.seq!==undefined)rememberCursor(projectId,event.seq);
       setSnapshot(old=>old?.project.id===event.projectId?(event.seq!==undefined&&event.seq<=baseline?{...old,events:uniqueEvents([...old.events,event])}:evolve(old,event)):old);
-      if((event.seq??Infinity)>baseline&&isCanonicalStateEvent(event)&&!authoritativeMutation(event))refresh();
+      if((event.seq??Infinity)>baseline&&isCanonicalStateEvent(event)&&(!authoritativeMutation(event)||event.source==='merlin'||event.type.startsWith('surface.')||event.type.startsWith('requirement.')))refresh();
     },s=>{if(active)setStatus(s);});
     return()=>{active=false;stop();if(refreshTimer)clearTimeout(refreshTimer);};
   },[client,snapshot?.project.id]);
@@ -310,7 +315,7 @@ export function App(){
     }catch(e){if(isContext())setError(formatError(e));}finally{if(isWorkspace())setBusy(false);}
   };
   const approve=async(requirement:Requirement)=>{
-    if(!client||client.mode==='api'&&snapshot?.role!=='owner')return;setBusy(true);
+    if(!client||isMeasuredRequirement(requirement)||client.mode==='api'&&snapshot?.role!=='owner')return;setBusy(true);
     try{
       const approved=await client.approveRequirement(requirement.projectId,requirement.id);
       setSnapshot(old=>old?.project.id===approved.projectId?{...old,requirements:old.requirements.map(r=>r.id===approved.id?approved:r)}:old);
@@ -365,6 +370,16 @@ export function App(){
   // The user can exit focus to find every other canvas surface; historical loads do not steal focus.
   const canonicalPreview=useMemo(()=>{try{return snapshot?currentWorkspacePreview(snapshot):null;}catch{return null;}},[snapshot]);
   const pin=canonicalPreview?previewKey(canonicalPreview.pin):null;
+  const canDiscoverEvidence=!!(evidenceClient&&canonicalPreview&&snapshot?.role==='owner'&&scopedStatus==='live');
+  const evidenceCap=canDiscoverEvidence&&evidenceDiscovery?.client===evidenceClient&&evidenceDiscovery?.projectId===snapshot?.project.id&&evidenceDiscovery.cap.enabled?evidenceDiscovery.cap:null;
+  useEffect(()=>{
+    setEvidenceDiscovery(null);
+    if(!canDiscoverEvidence||!evidenceClient||!snapshot)return;
+    const controller=new AbortController(),projectId=snapshot.project.id,run=epoch.current,activeClient=client;
+    void evidenceClient.capabilities(projectId,controller.signal).then(cap=>{if(!controller.signal.aborted&&epoch.current===run&&latestClient.current===activeClient&&snapRef.current?.project.id===projectId&&snapRef.current?.role==='owner')setEvidenceDiscovery({client:evidenceClient,projectId,cap});}).catch(()=>{/* absent or unverified host: no evidence control */});
+    return()=>controller.abort();
+  },[canDiscoverEvidence,evidenceClient,snapshot?.project.id]);
+  useEffect(()=>{if(panel==='evidence'&&!evidenceCap)setPanel(null);},[evidenceCap,panel]);
   const seenPreview=useRef<{project:string;pin:string|null;client:WorkspaceClient|null}|null>(null);
   useEffect(()=>{
     if(!snapshot||workspaceChanging)return;
@@ -419,11 +434,12 @@ export function App(){
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
         :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
-        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
+        : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus} evidenceAction={evidenceCap?<button className="evidence-entry" aria-label="Review measured evidence" aria-pressed={panel==='evidence'} onClick={()=>openPanel('evidence')}><Icon name="pointer" size={15}/> Evidence</button>:undefined}/>:undefined}/>)}</div>}
       </section>
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
-      {panel&&panel!=='agents'&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
-      {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={scopedStatus} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} previewClient={previewClient} refreshWorkspace={refreshWorkspace} onObservedState={setObservedAgent}/>}
+      {panel&&(panel==='activity'||panel==='requirements')&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)} measuredAvailable={!!evidenceCap} onEvidence={()=>setPanel('evidence')}/>}
+      {snapshot&&<ManagedPanel key={'managed:'+snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={scopedStatus} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} previewClient={previewClient} refreshWorkspace={refreshWorkspace} onObservedState={setObservedAgent}/>}
+      {snapshot&&evidenceClient&&evidenceCap&&<IntentEvidencePanel key={'evidence:'+snapshot.project.id} snapshot={snapshot} client={evidenceClient} cap={evidenceCap} status={scopedStatus} visible={panel==='evidence'} onClose={closePanel} refreshWorkspace={refreshWorkspace}/>}
       <div className="composer-zone" aria-label="Merlin controls">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}<button className="icon-button" aria-label="Dismiss receipt" onClick={()=>setReceipt('')}><Icon name="close" size={13}/></button></div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}

@@ -2,6 +2,7 @@ import { parseAgent, parseAgentList, parseApproval, promptReceipt } from './mana
 import type { Agent, Operation, Decision } from './managed.ts';
 import { HttpVoiceHost } from '@merlin/voice-runtime';
 import { WorkspacePreviewClient } from './preview-client.ts';
+import { IntentEvidenceClient } from './intent-evidence-client.ts';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
@@ -88,6 +89,7 @@ export class HttpWorkspace implements WorkspaceClient {
   workspacePreview():WorkspacePreviewClient {
     return new WorkspacePreviewClient(this.token,this.request);
   }
+  intentEvidence():IntentEvidenceClient {return new IntentEvidenceClient(this.token,this.request);}
   async listProjects() { return projectList(await this.call('/projects')); }
   async createProject(title: string) { return checked(parseProject,unpack(await this.call('/projects', { method: 'POST', body: JSON.stringify({ title }) }), 'project')); }
   async getProject(id: string): Promise<WorkspaceSnapshot> {
