@@ -1,9 +1,9 @@
 /** Pure, deterministic parameters for the two experimental black dot fields. */
 export type BackgroundVariant = 'field' | 'drift';
 
-export const DOT_RADIUS = 0.73;
+export const DOT_RADIUS = 0.92;
 export const DOT_BASE_ALPHA = 0.30;
-export const DOT_GREY = 150;
+export const DOT_GREY = 200;
 
 export function backgroundVariant(search: string): BackgroundVariant {
   return new URLSearchParams(search).get('background') === 'drift' ? 'drift' : 'field';

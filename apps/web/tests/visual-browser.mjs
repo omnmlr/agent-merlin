@@ -68,12 +68,15 @@ try{
   await project(studio.title);await project(empty.title);
   await page.getByRole('heading',{name:'Empty canvas'}).waitFor();
   await page.waitForFunction(()=>document.querySelector('.merlin-background')?.dataset.renderer==='canvas');
-  await page.waitForFunction(()=>document.querySelector('.presence-caption strong')?.textContent==='Standing by');
+  await page.waitForFunction(()=>document.querySelector('.presence-caption')?.dataset.state==='Standing by');
   await page.waitForFunction(()=>['webgl2','canvas2d'].includes(document.querySelector('.presence')?.dataset.renderer));
   assert(await page.locator('.presence-art canvas').count()===1);
   const presenceNode=await page.locator('.presence-art canvas').elementHandle();
   assert(presenceNode);
   assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('.workspace')).backgroundColor),'rgb(0, 0, 0)');
+  const compact=await page.locator('.compact-caption').boundingBox();assert(compact&&compact.y<160&&Math.abs(compact.x+compact.width/2-page.viewportSize().width/2)<12,'Merlin is centered near top');
+  assert.equal(await page.locator('.brand-lockup').count(),0,'no separate permanent logo');
+  assert.equal(await page.locator('.compact-caption strong').innerText(),'Merlin');assert.match(await page.locator('.presence-status-line').innerText(),/Ready/);
   if(process.env.MERLIN_AURORA_RECORD==='1'){
     // Genuine chronological frames of a real interactive session. No audio,
     // synthetic pointer overlay, model request or constructed intermediate image.
@@ -138,7 +141,7 @@ try{
   await directionField.fill('Retain this unsubmitted draft.');await page.keyboard.press('Escape');
   assert.equal(await directionField.count(),0);
   await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open Merlin controls');
-  assert.notEqual(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','keyboard Escape focus remains visible');assert(await page.getByText(/Draft kept/).isVisible());
+  assert.notEqual(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','keyboard Escape focus remains visible');assert(await page.locator('.draft-pin[title="Unsent draft"]').isVisible());assert(await page.getByRole('status',{name:'Merlin presence'}).getByText(/Draft kept/).count()>0);
   await page.getByRole('button',{name:'Open Merlin controls',exact:true}).click();assert.equal(await directionField.inputValue(),'Retain this unsubmitted draft.');
   assert(await presenceNode.evaluate(el=>el===document.querySelector('.presence-art canvas')),'same procedural presence stays mounted through bloom');
   await pause(500);await page.screenshot({path:join(out,'merlin-06-aurora-expanded.png')});
@@ -167,7 +170,7 @@ try{
     await sessionCoordinates(panel);
     await panel.getByLabel('Managed instruction').fill('approve\nReview the selected synthetic cancellation discrepancy.');
     await panel.getByRole('button',{name:'Start turn',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('.presence-caption strong')?.textContent==='Approval pending');
+    await page.waitForFunction(()=>document.querySelector('.presence-caption')?.dataset.state==='Approval pending');
     assert.equal(await page.locator('.presence').first().getAttribute('data-render-state'),'approval');
     await panel.getByRole('button',{name:'Close managed agents'}).click();await page.getByRole('button',{name:'Review waiting approval'}).waitFor();
     await page.getByRole('button',{name:'Open Merlin controls'}).click();assert(await page.getByRole('button',{name:'Review waiting approval'}).isVisible());
@@ -229,7 +232,7 @@ try{
   await sheet.waitFor();await pause(450);
   assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   const mobileBox=await sheet.boundingBox(),composeBox=await phone.locator('.presence-dock').boundingBox();
-  assert(mobileBox&&composeBox&&mobileBox.x>=0&&mobileBox.x+mobileBox.width<=390&&mobileBox.y+mobileBox.height<=composeBox.y+3);
+  assert(mobileBox&&composeBox&&mobileBox.x>=0&&mobileBox.x+mobileBox.width<=390&&mobileBox.y>=composeBox.y+composeBox.height-3);
   await phone.screenshot({path:join(out,'merlin-05-aurora-mobile.png')});
   assert.deepEqual(errors,[]);
   console.log('PASS actual focal desktop canvas, responsive pointer+touch trails fade to black, contextual mobile sheet, no overflow or browser errors');

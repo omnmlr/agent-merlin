@@ -83,3 +83,18 @@ export function presenceState({events,status,recording,busy,confirmed,fixture,lo
   if(status==='offline')return {phase:'waiting',label:'Offline',detail:'Core unavailable'};
   return {phase:'idle',label:'Standing by',detail:fixture?'Local fixture · no agent':'Canvas ready'};
 }
+
+/** Compact visual status: never confuses synthetic worker state with inference.
+ * The exact underlying receipt label and description remain available to AT. */
+export function compactPresenceLabel(state:PresenceState):string {
+  if(state.label==='Standing by')return 'Ready';
+  if(state.label==='Turn observed active')return state.detail.includes('Synthetic worker')?'Fixture working':'Working';
+  if(state.label==='Approval pending')return state.detail.includes('Synthetic worker')?'Fixture review':'Review required';
+  if(state.label==='Turn completed')return state.detail.includes('Synthetic worker')?'Fixture completed':'Completed';
+  if(state.label==='Recording')return 'Recording';
+  if(state.label==='Review recording')return 'Review recording';
+  if(state.label==='Microphone permission')return 'Mic permission';
+  if(state.label==='Preparing preview')return 'Preparing preview';
+  if(state.label==='Working')return state.detail==='Local action'?'Local action':'Working';
+  return state.label;
+}
