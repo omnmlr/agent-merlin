@@ -9,6 +9,7 @@ import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events
 import { initSponsorSchema,SponsorState } from './sponsor-state.ts';
 import { MANAGED_PREVIEW_SURFACE_ID,MANAGED_PREVIEW_ENTRYPOINT,MANAGED_PREVIEW_HTML_MAX_BYTES } from './preview-contract.ts';
 import type { ManagedPreviewLineage,ManagedPreviewReceipt,StoredManagedPreview } from './preview-contract.ts';
+import { PREVIEW_LIMITS } from '@merlin/workspace-preview';
 import type { PreviewPin,PublishedPreview } from '@merlin/workspace-preview';
 import { providerInstruction, verifyCanonicalSelection } from './managed-lineage.ts';
 import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
@@ -664,11 +665,22 @@ export class CoreStore {
     if(!(row.html_bytes instanceof Uint8Array))fail(500,'preview_storage_invalid','Malformed stored preview bytes');
     const htmlBytes=Buffer.from(row.html_bytes);
     if(htmlBytes.length<1||htmlBytes.length>MANAGED_PREVIEW_HTML_MAX_BYTES)fail(500,'preview_storage_invalid','Stored preview bytes exceed limits');
+    const lineage=decoded<ManagedPreviewLineage>(row,'lineage'),published=decoded<PublishedPreview>(row,'published'),surface=decoded<Surface>(row,'surface');
+    const eventId=String(row.event_id),projectId=String(row.project_id),event=this.getEvent(projectId,eventId);
+    if(published.pin.projectId!==projectId||published.pin.revision!==row.revision||published.pin.sha256!==row.sha256||
+      lineage.sessionId!==row.session_id||lineage.turnId!==row.turn_id||!event||event.source!=='system'||
+      !['surface.created','surface.updated'].includes(event.type)||fingerprint(jsonObject(event.payload.surface))!==fingerprint(jsonObject(surface)))
+      fail(500,'preview_storage_invalid','Stored preview pin is inconsistent with its canonical event');
+    // Restore original immutable bytes independently of a historical owner's
+    // current role. Every actual asset request still checks the current role.
     return {ownerId:String(row.owner_id),requestId:String(row.request_id),expectedRevision:row.expected_revision===null?null:Number(row.expected_revision),
-      lineage:decoded<ManagedPreviewLineage>(row,'lineage'),published:decoded<PublishedPreview>(row,'published'),surface:decoded<Surface>(row,'surface'),htmlBytes,eventId:String(row.event_id)};
+      lineage,published,surface,htmlBytes,eventId};
   }
   /** Internal restoration to checked host-owned staging only. Never exposed as HTTP listing. */
   listManagedPreviewPins():StoredManagedPreview[]{
+    const bounds=this.db.prepare('SELECT COUNT(*) AS count,COALESCE(MAX(length(html_bytes)),0) AS largest,COALESCE(SUM(length(html_bytes)),0) AS total FROM managed_preview_pins').get() as Row;
+    if(Number(bounds.count)>PREVIEW_LIMITS.pins||Number(bounds.largest)>MANAGED_PREVIEW_HTML_MAX_BYTES||Number(bounds.total)>PREVIEW_LIMITS.totalBytes)
+      fail(503,'preview_storage_invalid','Stored preview exceeds bounded registry capacity');
     const rows=this.db.prepare('SELECT * FROM managed_preview_pins ORDER BY project_id,revision').all() as Row[];
     return rows.map(row=>this.previewRow(row));
   }

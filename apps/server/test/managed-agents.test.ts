@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, unlink, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,7 @@ async function until(fn:()=>Promise<boolean>,ms=3500){
   const deadline=Date.now()+ms;
   while(!await fn()){if(Date.now()>=deadline)throw new Error('Timed out waiting for observable managed-agent state');await new Promise(r=>setTimeout(r,15));}
 }
-async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalTimeout?:number;contextAwareFixture?:boolean;authOverride?:Authenticator}={}){
+async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalTimeout?:number;contextAwareFixture?:boolean;authOverride?:Authenticator;preview?:boolean;changingPreview?:boolean}={}){
   const tmp=await mkdtemp(join(tmpdir(),'merlin-managed-core-'));
   const workspaceRoot=join(tmp,'workspace');
   const stateDirectory=join(tmp,'private-state');
@@ -57,23 +57,32 @@ async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalT
   const prefix='/api/projects/'+project.id;
   const tracePath=join(stateDirectory,'synthetic-trace.jsonl');
   let fixtureProcess=fake;
-  if(opts.contextAwareFixture){
-    // The same synthetic app-server, with only its deterministic command
-    // recognizer accepting a first-line command plus contextual text.
-    // Its real wire trace still receives the complete Core-assembled prompt.
-    const source=await readFile(fake,'utf8');
-    const marker='const prompt = params.input?.[0]?.text;';
-    assert.equal(source.split(marker).length,2);
-    fixtureProcess=join(tmp,'context-aware-fixture.mjs');
-    await writeFile(fixtureProcess,source.replace(marker,"const rawPrompt = params.input?.[0]?.text; const prompt = typeof rawPrompt === 'string' ? rawPrompt.split('\\n')[0] : rawPrompt;"),{mode:0o600});
+  if(opts.contextAwareFixture||opts.changingPreview){
+    // The same synthetic app-server, with only the test fixture's
+    // deterministic recognizer or generated HTML changed for this test.
+    let source=await readFile(fake,'utf8');
+    if(opts.contextAwareFixture){
+      const marker='const prompt = params.input?.[0]?.text;';
+      assert.equal(source.split(marker).length,2);
+      source=source.replace(marker,"const rawPrompt = params.input?.[0]?.text; const prompt = typeof rawPrompt === 'string' ? rawPrompt.split('\\n')[0] : rawPrompt;");
+    }
+    if(opts.changingPreview){
+      const marker='writeFileSync(join(process.cwd(),"preview.html"), "<!doctype html><title>Synthetic preview</title><button>Fixture only</button>");';
+      assert.equal(source.split(marker).length,2);
+      source=source.replace(marker,'writeFileSync(join(process.cwd(),"preview.html"), "<!doctype html><title>Synthetic preview "+turn.id+"</title><button>Fixture only "+turn.id+"</button>");');
+    }
+    fixtureProcess=join(tmp,'context-aware-fixture.mjs');await writeFile(fixtureProcess,source,{mode:0o600});
   }
   const configs:ManagedAgentsConfig={mode:'fixture',stateDirectory,workers:[{
     projectId:project.id,workerId:'fixture-worker',workspaceRoot,command:process.execPath,args:[fixtureProcess],
     fixtureEnv:{FIXTURE_STATE_PATH:join(stateDirectory,'synthetic-provider.json'),FIXTURE_TRACE_PATH:tracePath,FIXTURE_FLAGS:opts.flags??''},
     requestTimeoutMs:opts.timeout??1500,approvalTimeoutMs:opts.approvalTimeout??3000,
   }]};
+  const previewRoot=join(tmp,'preview-staging');
+  const previewConfig=opts.preview?{stagingRoot:previewRoot,canvasOrigin:'http://127.0.0.1:4711'}:undefined;
   const open=async(store:CoreStore)=>{
-    const core=createCoreServer({store,auth:opts.authOverride??auth,managedAgents:configs});
+    let core:ReturnType<typeof createCoreServer>;
+    try{core=createCoreServer({store,auth:opts.authOverride??auth,managedAgents:configs,previewHost:previewConfig});}catch(error){store.close();throw error;}
     const net=await http(core);
     return {core,store,...net,close:async()=>{await core.stop();store.close();}};
   };
@@ -89,7 +98,7 @@ async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalT
   }
   const events=async()=>((await current.req(prefix+'/events?after=0')).data.events as Event[]);
   const trace=async()=>{const text=await readFile(tracePath,'utf8').catch(()=>null);return text?text.trim().split('\n').map(l=>JSON.parse(l) as any):[];};
-  return {project,foreign,prefix,workspaceRoot,stateDirectory,tracePath,db,configs,openBody,session,events,trace,current:()=>current,restart};
+  return {project,foreign,prefix,workspaceRoot,stateDirectory,tracePath,db,configs,openBody,session,events,trace,current:()=>current,restart,previewRoot,previewConfig};
 }
 
 test('disabled by default, fixture opt-in and owner-only; a real synthetic subprocess runs via Core HTTP',async(t)=>{
@@ -524,4 +533,158 @@ test('a duplicate canonical adapter admission is ambiguous even when the provide
   assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'})).status,403);
   assert.equal((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method).length,0);
   assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'cancel'})).status,200);
+});
+
+function htmlHash(bytes:Uint8Array|string){return createHash('sha256').update(bytes).digest('hex');}
+async function previewBytes(base:string,uri:string,headers:Record<string,string>){
+  const response=await fetch(base+uri,{headers,signal:AbortSignal.timeout(3500)});
+  return {status:response.status,headers:response.headers,bytes:Buffer.from(await response.arrayBuffer())};
+}
+async function previewTicket(base:string,prefix:string,pin:{revision:number;sha256:string},token=owner){
+  const r=await fetch(base+prefix+'/previews/session',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({revision:pin.revision,sha256:pin.sha256})});
+  return {status:r.status,data:await r.json() as any,cookie:r.headers.get('set-cookie')};
+}
+
+test('actual completed synthetic subprocess publishes exact retained preview, authoritative revision and protected historical bytes across restart',async(t)=>{
+  const h=await setup(t,{preview:true,changingPreview:true});let x=h.current();const {route,sid}=await h.session();
+  const cap=await x.req(h.prefix+'/previews');assert.deepEqual(cap.data,{enabled:true,publishEnabled:true,mode:'fixture'});
+  const start=await x.req(route+'/submit',{requestId:ids(),prompt:'build synthetic preview',selection:null});assert.equal(start.status,200);
+  const turn=start.data.result.turnId;
+  await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const original=await readFile(join(h.workspaceRoot,'preview.html'));assert.match(original.toString(),new RegExp(turn));
+  const request={requestId:ids(),sessionId:sid,expectedTurnId:turn,expectedRevision:null};
+  assert.equal((await x.req(h.prefix+'/previews/publish',{...request,path:'../private'})).status,400);
+  assert.equal((await x.req(h.prefix+'/previews/publish',request,viewer)).status,403);
+  assert.equal((await x.req(h.prefix+'/previews/publish',{...request,expectedRevision:0})).status,409);
+  const publication=await x.req(h.prefix+'/previews/publish',request);
+  assert.equal(publication.status,201,JSON.stringify(publication.data));
+  const {surface,pin,event}=publication.data,uri=surface.artifact.uri;
+  assert.equal(surface.id,'workspace-preview');assert.equal(surface.revision,0);assert.equal(surface.artifact.revision,0);assert.equal(pin.revision,0);
+  assert.equal(surface.state.lineage.turnId,turn);assert.equal(surface.state.lineage.sessionId,sid);assert.equal(surface.state.lineage.mode,'fixture');
+  assert.equal(surface.state.lineage.htmlSha256,htmlHash(original));assert.notEqual(surface.artifact.sha256,htmlHash(original));
+  const manifest={version:1,entrypoint:'preview.html',scriptMode:'disabled',files:[{path:'preview.html',bytes:original.length,sha256:htmlHash(original)}]};
+  assert.equal(pin.sha256,htmlHash(JSON.stringify(manifest)));assert.equal(uri,'/preview/'+h.project.id+'/0/'+pin.sha256+'/preview.html');
+  assert.equal(event.source,'system');assert.equal(event.type,'surface.created');assert.deepEqual(event.payload.surface,surface);
+  const events=await h.events();const trail=surface.state.lineage;
+  assert.equal(events.find(e=>e.id===trail.acceptedEventId)?.type,'agent.turn.accepted');
+  assert.equal(events.find(e=>e.id===trail.fileEventId)?.type,'agent.item.completed');
+  assert.equal(events.find(e=>e.id===trail.completedEventId)?.type,'agent.turn.completed');
+  const view=await x.req(h.prefix,undefined,collab);assert.deepEqual(view.data.surfaces.find((v:any)=>v.id==='workspace-preview'),surface);
+  assert.doesNotMatch(JSON.stringify(view.data),/<!doctype html|preview-staging|synthetic-provider/);
+  const read=await previewBytes(x.base,uri,{authorization:'Bearer '+owner});
+  assert.equal(read.status,200);assert.deepEqual(read.bytes,original);
+  assert.equal(read.headers.get('etag'),'"'+htmlHash(original)+'"');
+  assert.match(read.headers.get('cache-control')!,/private, no-store/);assert.match(read.headers.get('content-security-policy')!,/sandbox;.*script-src 'none'/);
+  const head=await fetch(x.base+uri,{method:'HEAD',headers:{authorization:'Bearer '+owner}});assert.equal(head.status,200);assert.equal(head.headers.get('content-length'),String(original.length));assert.equal((await head.arrayBuffer()).byteLength,0);
+  for(const headers of [{},{authorization:'Bearer '+viewer},{authorization:'Bearer '+collab},{authorization:'Bearer '+outsider}] as Record<string,string>[])
+    assert.equal((await previewBytes(x.base,uri,headers)).status,403);
+  assert.equal((await previewBytes(x.base,uri.replace(pin.sha256,'0'.repeat(64)),{authorization:'Bearer '+owner})).status,403);
+  assert.equal((await previewBytes(x.base,uri+'?token=anything',{authorization:'Bearer '+owner})).status,404);
+  assert.equal((await previewBytes(x.base,uri.replace('preview.html','missing.html'),{authorization:'Bearer '+owner})).status,404);
+  const ticket=await previewTicket(x.base,h.prefix,pin);assert.equal(ticket.status,200);assert.equal(ticket.data.uri,uri);
+  assert.match(ticket.cookie!,/; Path=\/preview\/.+\/0\/[a-f0-9]{64}\/; HttpOnly; SameSite=Strict; Max-Age=120$/);
+  assert(!ticket.cookie!.includes(owner));
+  const cookie=ticket.cookie!.split(';')[0]!;
+  assert.equal((await previewBytes(x.base,uri,{cookie})).status,200);
+  assert.equal((await previewTicket(x.base,h.prefix,pin,viewer)).status,403);
+  assert.equal((await previewTicket(x.base,h.prefix,{...pin,sha256:'0'.repeat(64)})).status,404);
+  const retry=await x.req(h.prefix+'/previews/publish',request);assert.equal(retry.status,200);assert.equal(retry.data.replayed,true);assert.deepEqual(retry.data.surface,surface);
+  assert.equal((await x.req(h.prefix+'/previews/publish',{...request,requestId:ids()})).status,409);
+  assert.equal((await x.req(h.prefix+'/previews/publish',{...request,expectedTurnId:'other-turn'})).status,409);
+  // Actual next worker run overwrites its source output; old pin must not.
+  const held=await x.req(route+'/submit',{requestId:ids(),prompt:'hold',selection:null});assert.equal(held.status,200);
+  const turn2=held.data.result.turnId,request2={requestId:ids(),sessionId:sid,expectedTurnId:turn2,expectedRevision:0};
+  assert.equal((await x.req(h.prefix+'/previews/publish',request2)).status,409);
+  await x.req(route+'/steer',{requestId:ids(),prompt:'finish',selection:null,expectedTurnId:turn2});
+  await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const changed=await readFile(join(h.workspaceRoot,'preview.html'));assert.notDeepEqual(changed,original);
+  const newer=await x.req(h.prefix+'/previews/publish',request2);assert.equal(newer.status,201,JSON.stringify(newer.data));
+  assert.equal(newer.data.surface.revision,1);assert.equal(newer.data.event.type,'surface.updated');assert.notEqual(newer.data.pin.sha256,pin.sha256);
+  const uri2=newer.data.surface.artifact.uri;
+  assert.deepEqual((await previewBytes(x.base,uri2,{authorization:'Bearer '+owner})).bytes,changed);
+  assert.deepEqual((await previewBytes(x.base,uri,{authorization:'Bearer '+owner})).bytes,original);
+  assert.equal((await previewBytes(x.base,uri2,{cookie})).status,403);
+  // Durable bytes, not the latest workspace, restore both exact revisions.
+  x=await h.restart();
+  assert.deepEqual((await previewBytes(x.base,uri,{authorization:'Bearer '+owner})).bytes,original);
+  assert.deepEqual((await previewBytes(x.base,uri2,{authorization:'Bearer '+owner})).bytes,changed);
+  assert.equal((await previewBytes(x.base,uri,{cookie})).status,403); // ticket not persisted
+  const restored=await x.req(h.prefix);assert.equal(restored.data.surfaces.find((s:any)=>s.id==='workspace-preview').revision,1);
+  const historical=await x.req(h.prefix+'/previews/publish',request);assert.equal(historical.status,200);assert.deepEqual(historical.data.pin,pin);
+  assert.equal((await h.events()).filter(e=>['surface.created','surface.updated'].includes(e.type)&&((e.payload.surface as any)?.id==='workspace-preview')).length,2);
+});
+
+test('cancelled, unknown, missing and changed post-completion output cannot publish an immutable preview',async(t)=>{
+  const h=await setup(t,{preview:true,changingPreview:true});const x=h.current(),{route,sid}=await h.session(),path=h.prefix+'/previews/publish';
+  const publish=(turnId:string)=>x.req(path,{requestId:ids(),sessionId:sid,expectedTurnId:turnId,expectedRevision:null});
+  const held=await x.req(route+'/submit',{requestId:ids(),prompt:'hold',selection:null});const active=held.data.result.turnId;
+  assert.equal((await publish(active)).status,409);assert.equal((await publish('unknown-turn')).status,409);
+  await x.req(route+'/interrupt',{requestId:ids(),expectedTurnId:active});await until(async()=>(await x.req(route)).data.agent.phase==='interrupted');
+  assert.equal((await publish(active)).status,409);
+  const next=await x.req(route+'/submit',{requestId:ids(),prompt:'build new preview',selection:null});
+  const turn=next.data.result.turnId;await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const file=join(h.workspaceRoot,'preview.html'),actual=await readFile(file);
+  await unlink(file);assert.equal((await publish(turn)).status,409);
+  const outside=join(h.stateDirectory,'private-synthetic.txt');await writeFile(outside,'SECRET_SYNTHETIC_OUTSIDE_FILE',{mode:0o600});
+  await symlink(outside,file);const unsafe=await publish(turn);assert.equal(unsafe.status,409);assert(!JSON.stringify(unsafe.data).includes('SECRET_SYNTHETIC_OUTSIDE_FILE'));
+  await unlink(file);
+  await writeFile(file,'<html><title>Changed outside the completed turn</title></html>');
+  const changed=await publish(turn);assert.equal(changed.status,409);assert.equal(changed.data.error.code,'preview_output_changed');
+  assert.equal((await x.req(h.prefix)).data.surfaces.length,0);
+  await writeFile(file,actual);const good=await publish(turn);assert.equal(good.status,201,JSON.stringify(good.data));
+});
+
+test('fixture preview ticket revalidates owner role; no private delivery after downgrade',async(t)=>{
+  let revoked=false;
+  const dynamic:Authenticator={...auth,async authenticate(headers){
+    const principal=await auth.authenticate(headers);
+    return principal&&principal.id==='fixture-owner'&&revoked?{...principal,roleCeiling:'viewer'}:principal;
+  }};
+  const h=await setup(t,{preview:true,authOverride:dynamic}),x=h.current(),{route,sid}=await h.session();
+  const started=await x.req(route+'/submit',{requestId:ids(),prompt:'build',selection:null});await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const pub=await x.req(h.prefix+'/previews/publish',{requestId:ids(),sessionId:sid,expectedTurnId:started.data.result.turnId,expectedRevision:null});assert.equal(pub.status,201);
+  const ticket=await previewTicket(x.base,h.prefix,pub.data.pin);assert.equal(ticket.status,200);const cookie=ticket.cookie!.split(';')[0]!;
+  assert.equal((await previewBytes(x.base,pub.data.surface.artifact.uri,{cookie})).status,200);
+  revoked=true;
+  assert.equal((await previewBytes(x.base,pub.data.surface.artifact.uri,{cookie})).status,403);
+  assert.equal((await previewBytes(x.base,pub.data.surface.artifact.uri,{authorization:'Bearer '+owner})).status,403);
+  assert.equal((await previewTicket(x.base,h.prefix,pub.data.pin)).status,403);
+  // Role loss in durable local membership cannot make old bytes public or
+  // prevent service restart for other projects; restore without delivery.
+  const db=new DatabaseSync(h.db);db.prepare('UPDATE memberships SET role=? WHERE project_id=? AND subject_id=?').run('viewer',h.project.id,'fixture-owner');db.close();
+  revoked=false;const restarted=await h.restart();
+  assert.equal((await previewBytes(restarted.base,pub.data.surface.artifact.uri,{authorization:'Bearer '+owner})).status,403);
+  assert.equal((await previewTicket(restarted.base,h.prefix,pub.data.pin)).status,403);
+  const recover=new DatabaseSync(h.db);recover.prepare('UPDATE memberships SET role=? WHERE project_id=? AND subject_id=?').run('owner',h.project.id,'fixture-owner');recover.close();
+  assert.equal((await previewBytes(restarted.base,pub.data.surface.artifact.uri,{authorization:'Bearer '+owner})).status,200);
+});
+
+test('corrupt stored preview bytes fail closed on restart; no latest workspace fallback',async(t)=>{
+  const h=await setup(t,{preview:true});const x=h.current(),{route,sid}=await h.session();
+  const start=await x.req(route+'/submit',{requestId:ids(),prompt:'build',selection:null});await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const p=await x.req(h.prefix+'/previews/publish',{requestId:ids(),sessionId:sid,expectedTurnId:start.data.result.turnId,expectedRevision:null});assert.equal(p.status,201);
+  const db=new DatabaseSync(h.db);db.prepare('UPDATE managed_preview_pins SET html_bytes=? WHERE project_id=? AND revision=?').run(Buffer.from('corrupted test bytes'),h.project.id,0);db.close();
+  await assert.rejects(h.restart(),/Stored preview pin is inconsistent|Stored preview bytes do not restore exact manifest/);
+});
+
+test('preview host disabled by default, staging overlap denied, and unqualified external mode cannot publish fixture output',async(t)=>{
+  const h=await setup(t);const x=h.current();
+  assert.deepEqual((await x.req(h.prefix+'/previews')).data,{enabled:false,publishEnabled:false,mode:'disabled'});
+  assert.equal((await x.req(h.prefix+'/previews/publish',{requestId:ids(),sessionId:ids(),expectedTurnId:'unused',expectedRevision:null})).status,503);
+  const another=new CoreStore(h.db);
+  try{
+    assert.throws(()=>createCoreServer({store:another,auth,managedAgents:h.configs,previewHost:{stagingRoot:join(h.workspaceRoot,'unsafe-stage'),canvasOrigin:'http://127.0.0.1:4711'}}),/separate from worker/);
+    assert.throws(()=>createCoreServer({store:another,auth,previewHost:{stagingRoot:h.previewRoot,canvasOrigin:'https://external.invalid'}}),/loopback-only/);
+  }finally{another.close();}
+  const extStore=new CoreStore(':memory:');
+  const project=extStore.createProject('Scoped external project','external-owner','external-tenant');
+  const external:Authenticator={mode:'external',authenticate:()=>({id:'external-owner',authScope:'external-tenant',roleCeiling:'owner',canCreateProject:true})};
+  const root=await mkdtemp(join(tmpdir(),'merlin-external-preview-'));
+  const ext=createCoreServer({store:extStore,auth:external,previewHost:{stagingRoot:root,canvasOrigin:'https://merlin.example.invalid'}});
+  const net=await http(ext);
+  try{
+    assert.deepEqual((await net.req('/api/projects/'+project.id+'/previews')).data,{enabled:true,publishEnabled:false,mode:'serve-only'});
+    assert.equal((await net.req('/api/projects/'+project.id+'/previews/publish',{requestId:ids(),sessionId:ids(),expectedTurnId:'unused',expectedRevision:null})).status,503);
+    assert.equal((await net.req('/api/projects/'+project.id+'/previews/session',{revision:0,sha256:'0'.repeat(64)})).status,404);
+  }finally{await ext.stop();extStore.close();await rm(root,{recursive:true,force:true});}
 });

@@ -19,7 +19,7 @@ export interface WorkspacePreviewHostConfig {
   canvasOrigin:string;
 }
 type Reauthorize=()=>Promise<Principal>;
-type PreviewTicket={pin:PreviewPin;ownerId:string;headers:{authorization:string};expiresAt:number};
+type PreviewTicket={pin:PreviewPin;ownerId:string;headers:{authorization:string};expiresAt:number;timer:ReturnType<typeof setTimeout>};
 const TICKET_COOKIE='merlin-fixture-preview';
 const TICKET_MS=120_000,MAX_TICKETS=128;
 const sha=(data:string|Uint8Array)=>createHash('sha256').update(data).digest('hex');
@@ -59,6 +59,7 @@ export class WorkspacePreviewHost {
     this.#origin=origin.origin;this.#secureCookie=origin.protocol==='https:';
     if(!isAbsolute(config.stagingRoot))throw new Error('Preview staging needs an absolute private path');
     this.#root=resolve(config.stagingRoot);
+    managed?.assertPreviewStagingIsolation(this.#root);
     if(!isolated(this.#root,realpathSync(process.cwd())))throw new Error('Preview staging must be separate from Core checkout');
     mkdirSync(this.#root,{recursive:true,mode:0o700});privateDirectory(this.#root);
     this.#instance=mkdtempSync(join(this.#root,'merlin-preview-'));privateDirectory(this.#instance);
@@ -68,7 +69,7 @@ export class WorkspacePreviewHost {
       // failure, never a silent replacement from current workspace files.
       for(const stored of this.#store.listManagedPreviewPins()){
         const pin=stored.published.pin,artifact=stored.surface.artifact;
-        if(!this.#store.hasManagedPreviewPin(pin.projectId,stored.ownerId,pin)||stored.surface.projectId!==pin.projectId||
+        if(stored.surface.projectId!==pin.projectId||
           stored.surface.id!==MANAGED_PREVIEW_SURFACE_ID||stored.surface.revision!==pin.revision||!artifact||
           fingerprint(jsonObject(artifact))!==fingerprint(jsonObject(stored.published.artifact))||
           fingerprint(jsonObject(stored.surface.state.lineage))!==fingerprint(jsonObject({...stored.lineage,htmlSha256:sha(stored.htmlBytes)})))
@@ -111,7 +112,7 @@ export class WorkspacePreviewHost {
     if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
     this.#currentOwner(projectId,current);
   }
-  #prune(){const now=Date.now();for(const [key,t] of this.#tickets)if(t.expiresAt<=now)this.#tickets.delete(key);}
+  #prune(){const now=Date.now();for(const [key,t] of this.#tickets)if(t.expiresAt<=now){clearTimeout(t.timer);this.#tickets.delete(key);}}
   async #authorizePreview(req:IncomingMessage,pin:PreviewPin):Promise<boolean>{
     this.#prune();
     let who:Principal|null=null;
@@ -175,9 +176,10 @@ export class WorkspacePreviewHost {
     if(typeof headers.authorization!=='string')fail(401,'unauthenticated','Configured local fixture bearer authentication required');
     this.#prune();if(this.#tickets.size>=MAX_TICKETS)fail(429,'preview_ticket_limit','Too many active preview access tickets');
     const token=randomBytes(32).toString('base64url'),expiresAt=Date.now()+TICKET_MS;
-    this.#tickets.set(sha(token),{pin,ownerId:who.id,headers:{authorization:headers.authorization},expiresAt});
+    const key=sha(token),timer=setTimeout(()=>this.#tickets.delete(key),TICKET_MS);timer.unref();
+    this.#tickets.set(key,{pin,ownerId:who.id,headers:{authorization:headers.authorization},expiresAt,timer});
     const cookie=TICKET_COOKIE+'='+token+'; Path='+pinPath(pin)+'; HttpOnly; SameSite=Strict; Max-Age='+TICKET_MS/1000+(this.#secureCookie?'; Secure':'');
     return {cookie,body:{uri:pinned.artifact.uri,expiresAt:new Date(expiresAt).toISOString()}};
   }
-  close():void{this.#tickets.clear();rmSync(this.#instance,{recursive:true,force:true});}
+  close():void{for(const ticket of this.#tickets.values())clearTimeout(ticket.timer);this.#tickets.clear();rmSync(this.#instance,{recursive:true,force:true});}
 }

@@ -26,6 +26,7 @@ export function readExpectedFixturePreview(workspaceRoot:string):Buffer{
     const pathAfter=lstatSync(target);
     if(pathAfter.dev!==start.dev||pathAfter.ino!==start.ino||pathAfter.size!==start.size||pathAfter.mtimeMs!==start.mtimeMs||pathAfter.ctimeMs!==start.ctimeMs)
       fail(409,'preview_output_changed','Expected preview output changed during capture');
+    try{new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{fail(409,'preview_output_unsafe','Expected preview output must be valid UTF-8 HTML');}
     return bytes;
   }catch(error){if(error instanceof CoreError)throw error;return fail(409,'preview_output_missing','Expected preview.html output is unavailable or unsafe');}
   finally{if(fd!==undefined)closeSync(fd);}

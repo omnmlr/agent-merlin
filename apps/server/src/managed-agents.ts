@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { FileSessionStore, openManagedCodex } from '@agent-merlin/agent-adapters';
 import type { AgentEvent, ApprovalCommand, ApprovalDecision, ApprovalPreview, CodexAdapter, LiveOpenOptions } from '@agent-merlin/agent-adapters';
 import { openFixtureCodex } from '@agent-merlin/agent-adapters/testing';
@@ -101,6 +101,10 @@ export class ManagedAgentManager {
   }
   mode(){return this.config.mode;}
   enableFixturePreviewCapture():void{if(this.config.mode!=='fixture')throw new Error('Preview capture is fixture-only');this.fixturePreviewCapture=true;}
+  assertPreviewStagingIsolation(root:string):void{
+    for(const path of [this.config.stateDirectory,...this.config.workers.map(w=>w.workspaceRoot)])
+      if(within(root,resolve(path))||within(resolve(path),root))throw new Error('Preview staging must be separate from worker workspaces and private state');
+  }
   private execute<T>(fn:()=>Promise<T>):Promise<T>{
     if(this.closing)return Promise.reject(new CoreError(503,'managed_agent_shutdown','Managed agents are shutting down'));
     const next=this.tail.then(fn);

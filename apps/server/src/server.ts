@@ -106,7 +106,6 @@ export function createCoreServer(options:CoreServerOptions) {
   const fixtureMode=auth.mode==='local-fixture';
   const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
   const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
-  const previews=options.previewHost?new WorkspacePreviewHost(store,auth,managed,options.previewHost):null;
   const registry=new Map<string,RegisteredAction>();
   if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
   for(const [key,handler] of options.actions??[]) {
@@ -118,6 +117,7 @@ export function createCoreServer(options:CoreServerOptions) {
   const origins=new Set(options.allowedOrigins??(auth.browserOrigin?[auth.browserOrigin]:fixtureMode?['http://localhost:5173','http://127.0.0.1:5173']:[]));
   if(auth.browserOrigin&&(origins.size!==1||!origins.has(auth.browserOrigin)))throw new Error('Cookie authentication requires the exact configured same origin only');
   for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
+  const previews=options.previewHost?new WorkspacePreviewHost(store,auth,managed,options.previewHost):null;
   const liveClosers=new Set<()=>void>();
   const wss=new WebSocketServer({noServer:true,maxPayload:16*1024,handleProtocols:protocols=>protocols.has('merlin.v0')?'merlin.v0':false});
 
