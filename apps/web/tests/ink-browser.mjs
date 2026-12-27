@@ -41,7 +41,25 @@ try{
  assert.equal(await circle.getAttribute('aria-pressed'),'false');
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),false,false);await page.getByText('No single object selected.',{exact:true}).waitFor();assert.equal(await circle.getAttribute('aria-pressed'),'false');
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await draw(await center(),true);await page.getByText('Object selected. Review in the inspector.',{exact:true}).waitFor();
- await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await iframe.locator('body').press('Escape');await page.getByText('No single object selected.',{exact:true}).waitFor();
+ // Diagnostics capture actual keyboard delivery and fixture protocol transitions,
+ // not private input or arbitrary-preview data. Preserve the real Escape assertion.
+ const installEscapeTrace=()=>{
+  const events=[];window.__inkEscapeTrace=events;
+  const record=x=>{if(events.length<40)events.push(x)};
+  const target=()=>document.activeElement?.tagName+':'+(document.activeElement?.className?.baseVal||document.activeElement?.className||'');
+  window.addEventListener('keydown',e=>record({kind:'keydown',key:e.key,active:target(),hasFocus:document.hasFocus()}),true);
+  window.addEventListener('message',e=>{const d=e.data;if(['render','ink-cancel','ink-select'].includes(d?.type))record({kind:d.type,ink:d.payload?.ink,revision:d.payload?.revision,status:d.payload?.status})});
+ };
+ await page.evaluate(installEscapeTrace);await iframe.locator('body').evaluate(installEscapeTrace);
+ const escapeSnapshot=async()=>({
+  host:await page.evaluate(()=>({active:document.activeElement?.tagName,activeClass:document.activeElement?.className,hasFocus:document.hasFocus(),status:document.querySelector('.fixture-ink-status')?.textContent,pressed:document.querySelector('.fixture-ink-tools button')?.getAttribute('aria-pressed'),events:window.__inkEscapeTrace})),
+  frame:await iframe.locator('body').evaluate(()=>({active:document.activeElement?.tagName,hasFocus:document.hasFocus(),armed:document.querySelector('.ink-layer')?.classList.contains('armed'),events:window.__inkEscapeTrace}))
+ });
+ await circle.click();await iframe.locator('.ink-layer.armed').waitFor();
+ const beforeEscape=await escapeSnapshot();
+ await iframe.locator('body').press('Escape');
+ try{await page.getByText('No single object selected.',{exact:true}).waitFor({timeout:5000});}
+ catch(error){console.error('Escape diagnostic',JSON.stringify({before:beforeEscape,after:await escapeSnapshot()}));throw error;}
  await circle.click();await iframe.locator('.ink-layer.armed').waitFor();await page.getByRole('button',{name:'Cancel circle',exact:true}).press('Escape');await page.getByText('No single object selected.',{exact:true}).waitFor();await iframe.locator('.ink-layer.armed').waitFor({state:'hidden'});
  await page.emulateMedia({reducedMotion:'reduce'});await cta.click();assert.match(await inspector.innerText(),/hero\.cta/);
  assert.deepEqual(api,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
