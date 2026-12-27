@@ -31,7 +31,7 @@ try{
  const out=process.env.MERLIN_PUBLIC_FIXTURE_SCREENSHOTS;if(out){await mkdir(out,{recursive:true});await page.waitForTimeout(300);await page.screenshot({path:join(out,'workspace-public-current.png')});}
  const notices=await page.evaluate(async path=>(await fetch(path)).json(),base+'fonts/OFL-notices.json');
  for(const family of ['InstrumentSans','InstrumentSerif','Geist'])assert.equal(notices.noticeText[family],await readFile(join(root,'licenses',family+'-OFL.txt'),'utf8'));
- assert.equal(await page.locator('.brand-lockup').count(),0);const sprite=await page.locator('.compact-caption use').getAttribute('href');assert.equal(sprite,base+'brand/symbols.svg#activity');
+ assert.equal(await page.locator('.brand-lockup').count(),0);assert.match(await page.locator('link[rel="icon"]').getAttribute('href'),/^\/workspace\/assets\/merlin-approved-blue.*\.webp$/);const sprite=await page.locator('.compact-caption use').getAttribute('href');assert.equal(sprite,base+'brand/symbols.svg#activity');
  await page.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'}).click();
  const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();assert.match(await inspector.innerText(),/hero\.cta/);
  if(out){await page.waitForTimeout(400);await page.screenshot({path:join(out,'workspace-public-selection.png')});}
