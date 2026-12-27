@@ -1,9 +1,9 @@
 import { BrowserMicSource } from "./capture.ts";
 import type { RecordingSource,CaptureRun,CaptureProgress } from "./capture.ts";
-import { encodeRecording,metadata,VoiceRuntimeError,MAX_CAPTURE_MS } from "./wav.ts";
-import type { EncodedRecording,MonoRecording } from "./wav.ts";
+import { encodeRecording,metadata,VoiceRuntimeError,normalizeCaptureLimits,DEFAULT_CAPTURE_LIMITS } from "./wav.ts";
+import type { EncodedRecording,MonoRecording,VoiceCaptureLimits } from "./wav.ts";
 import { assertProjectId,parseCapture,parseConsent,parseTranscript,parseOperation,parseRevoke,VoiceHostError } from "./host.ts";
-import type { VoiceHost,TakeRef,CaptureReceipt,ConsentReceipt,VoiceTranscript,VoiceOperation } from "./host.ts";
+import type { VoiceHost,TakeRef,CaptureReceipt,ConsentReceipt,VoiceTranscript,VoiceOperation,SponsorMode } from "./host.ts";
 export type VoicePhase="idle"|"requesting-permission"|"recording"|"stopping"|"encoding"|"preview"|"approved"|
   "registering"|"granting"|"transcribing"|"transcript-ready"|"rejected"|"uncertain"|"reconciling"|"complete-no-transcript"|
   "revoking"|"revoked"|"cancelled"|"permission-denied"|"unavailable"|"error";
@@ -12,6 +12,7 @@ export interface VoiceSnapshot {
   phase:VoicePhase;
   captureOrigin:"browser-microphone"|"injected-source";
   progress:CaptureProgress;
+  limits:Readonly<VoiceCaptureLimits>;
   take?:TakeRef;
   consentId?:string;
   consentExpiresAt?:string;
@@ -31,6 +32,9 @@ export interface VoiceSessionOptions {
   host:VoiceHost;
   /** UI role assertion for usability only; Core enforces actual ownership on every call. */
   canApprove:()=>boolean;
+  /** Optional tighter operator limits from explicit Core capability discovery. */
+  limits?:Readonly<VoiceCaptureLimits>;
+  expectedMode?:SponsorMode;
   source?:RecordingSource;
   onState?:(snapshot:VoiceSnapshot)=>void;
 }
@@ -52,6 +56,8 @@ export class VoiceSession {
   readonly #source:RecordingSource;
   readonly #projectId:string;
   readonly #origin:VoiceSnapshot["captureOrigin"];
+  readonly #limits:Readonly<VoiceCaptureLimits>;
+  readonly #expectedMode?:SponsorMode;
   readonly #listeners=new Set<(s:VoiceSnapshot)=>void>();
   #state:VoiceSnapshot;
   #run:CaptureRun|undefined;
@@ -69,10 +75,12 @@ export class VoiceSession {
     this.#host=options.host;this.#projectId=assertProjectId(options.host.projectId);
     this.#mayApprove=options.canApprove;this.#source=options.source??new BrowserMicSource();
     this.#origin=options.source?"injected-source":"browser-microphone";
+    this.#limits=normalizeCaptureLimits(options.limits??DEFAULT_CAPTURE_LIMITS);
+    this.#expectedMode=options.expectedMode;
     this.#state=this.#blank();
     if(options.onState)this.#listeners.add(options.onState);
   }
-  #blank():VoiceSnapshot{return {projectId:this.#projectId,phase:"idle",captureOrigin:this.#origin,progress:{...zero},providerDispatched:false};}
+  #blank():VoiceSnapshot{return {projectId:this.#projectId,phase:"idle",captureOrigin:this.#origin,progress:{...zero},limits:{...this.#limits},providerDispatched:false};}
   #ready():void{if(this.#disposed)refused("disposed","This voice session was closed.");}
   #owner():void{
     let ok=false;try{ok=this.#mayApprove()===true;}catch{}
@@ -114,8 +122,8 @@ export class VoiceSession {
         if(!this.#active(generation)||!inCapture.has(this.#state.phase))return;
         const {durationMs,peak,clippingRatio}=progress;
         if(Number.isFinite(durationMs)&&Number.isFinite(peak)&&Number.isFinite(clippingRatio))
-          this.#update({progress:{durationMs:Math.max(0,Math.min(MAX_CAPTURE_MS,durationMs)),peak:Math.max(0,Math.min(1,peak)),clippingRatio:Math.max(0,Math.min(1,clippingRatio))}});
-      });
+          this.#update({progress:{durationMs:Math.max(0,Math.min(this.#limits.maxDurationMs,durationMs)),peak:Math.max(0,Math.min(1,peak)),clippingRatio:Math.max(0,Math.min(1,clippingRatio))}});
+      },this.#limits);
       if(!this.#active(generation)){void run.result.catch(()=>{});run.cancel();return;}
       this.#run=run;this.#update({phase:"recording"});
       void run.result.then(raw=>this.#finalize(raw,generation),error=>this.#captureFailure(error,generation));
@@ -135,6 +143,9 @@ export class VoiceSession {
       if(!this.#active(generation))return;
       const recording=await encodeRecording(raw);
       if(!this.#active(generation)){recording.bytes.fill(0);return;}
+      if(recording.byteLength>this.#limits.maxBytes||recording.durationMs>this.#limits.maxDurationMs){
+        recording.bytes.fill(0);throw new VoiceRuntimeError("capture-limit","Recording exceeded configured Core capture limits.");
+      }
       const take:TakeRef={...metadata(recording),utteranceId:uuid(),revision:1};
       this.#recording=recording;
       this.#update({phase:"preview",take,progress:{durationMs:take.durationMs,peak:take.peak,clippingRatio:take.clippingRatio}});
@@ -198,6 +209,7 @@ export class VoiceSession {
       const response=await this.#host.transcribe(ref,new Uint8Array(recording.bytes),requestId,signal);
       if(!this.#active(generation))return this.snapshot();
       const transcript=parseTranscript(response,this.#projectId,ref,receipt,requestId);
+      if(this.#expectedMode!==undefined&&transcript.sourceMode!==this.#expectedMode)throw new VoiceHostError("mode-mismatch");
       this.#controller=undefined;
       this.#update({phase:"transcript-ready",transcript});
     }catch(error){
@@ -245,6 +257,7 @@ export class VoiceSession {
       const raw=await this.#host.operation(requestId,signal.signal);
       if(this.#active(generation)){
         const operation=parseOperation(raw,this.#projectId,take,requestId);
+        if(this.#expectedMode!==undefined&&operation.mode!==this.#expectedMode)throw new VoiceHostError("mode-mismatch");
         this.#controller=undefined;
         this.#update({phase:operation.status==="complete"?"complete-no-transcript":"uncertain",operation,errorCode:undefined});
       }
