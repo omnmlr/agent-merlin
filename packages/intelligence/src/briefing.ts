@@ -12,14 +12,26 @@ export function briefing(s: State, fresh: boolean, next: Next) {
     worker: j.sessionId, turn: j.turnId, reason: j.controlIssue ?? j.reason,
     skill: j.request.kind === 'work' ? j.request.skill : j.request.capability,
     undeliveredCorrections: j.edits.filter(e => !e.delivered).length,
-    intentId: j.intentId,
+    intentId: j.intentId ?? j.managed?.review?.requirementId,
+    ...(j.managed ? { workerId: j.assignment?.workerId, threadId: j.threadId,
+      predecessor: j.managed.predecessor, output: j.managed.output, terminal: j.managed.terminal,
+      publicationId: j.managed.publicationId, acceptance: j.managed.acceptedBy } : {}),
     evidence: j.evidence && {
       revision: j.evidence.revision, verdict: j.evidence.verdict, human: j.evidence.human, issues: j.evidence.details,
+      ...(j.managed ? { verificationId: j.evidence.verificationId, bundleSha256: j.evidence.bundleSha256 } : {}),
     },
   }));
   return structuredClone({
     projectId: s.projectId, projectRevision: w?.project.revision, cursor: w?.cursor, frontier: s.frontier,
     observedAt: s.observedAt, refreshRequired: !observed, paused: s.paused,
+    ...(s.schedule ? { budget: {
+      expiresAt: s.schedule.expiresAt, remainingTasks: s.schedule.policy.maxTasks - s.jobs.length,
+      remainingTurns: s.schedule.policy.maxTurns - s.schedule.turns,
+      remainingInstructions: s.schedule.policy.maxInstructions - s.schedule.instructions,
+      remainingInputBytes: s.schedule.policy.maxInputBytes - s.schedule.inputBytes,
+      reservedProviderUnits: s.schedule.reservedUnits, maxProviderUnits: s.schedule.policy.maxProviderUnits,
+      maxConcurrent: s.schedule.policy.maxConcurrent,
+    } } : {}),
     goalId: s.goalId, focus: s.focus, selection: s.selection && {
       surfaceId: s.selection.surfaceId, objectId: s.selection.objectId, revision: s.selection.surfaceRevision,
     },
@@ -31,6 +43,15 @@ export function briefing(s: State, fresh: boolean, next: Next) {
       lastItem: a.activity, observedReviewRequests: a.reviewIds ?? [],
     })) ?? [],
     commitments,
+    ...(w?.managed ? {
+      publications: w.managed.publications.map(p => ({
+        ...p, artifact: {id:p.artifact.id, revision:p.artifact.revision, sha256:p.artifact.sha256},
+        current: observed && !p.revoked && w.surfaces.some(v => v.id === p.surfaceId &&
+          v.revision === p.artifact.revision && v.artifact?.id === p.artifact.id && v.artifact.sha256 === p.artifact.sha256),
+      })),
+      pins: w.managed.approved.map(p => ({requirementId:p.requirementId, approvalEventId:p.approvalEventId,
+        objectId:p.objectId, surfaceId:p.surfaceId, baselineRevision:p.revision})),
+    } : {}),
     constraints: s.protections.map(f => ({ field: name(f), observedEqual: observed ? valueAt(s, f) === f.value : null })),
     requirements: s.intents.map(i => ({ id: i.id, status: i.status,
       humanCriteria: Array.isArray(i.spec.preferences) ? i.spec.preferences.length : 0 })),

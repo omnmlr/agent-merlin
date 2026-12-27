@@ -27,6 +27,7 @@ export function validateReceipt(c: Command, raw: Receipt, s: State): Receipt {
   }
   check(r.status === 'accepted', 'unconfirmed_control');
   const a = parseAgent(r.agent, c.projectId);
+  if (s.schedule) check(a.mode === s.schedule.policy.mode && a.workerId === c.fence?.workerId, 'unrelated_worker');
   if (c.kind === 'open') check(c.workerId === a.workerId, 'unrelated_worker');
   else check(c.sessionId === a.sessionId && c.threadId === a.threadId, 'unrelated_session');
   if (c.kind === 'submit') {
@@ -81,6 +82,7 @@ export function applyReceipt(s: State, c: Command, result: Receipt) {
       j.threadId = result.agent.threadId;
       break;
     case 'submit':
+      if (j.managed) j.managed.admissionId = c.requestId;
       j.sessionId = result.agent.sessionId;
       j.threadId = c.threadId;
       j.turnId = result.turnId!;

@@ -1,5 +1,5 @@
 export { openManagedCodex, CodexAdapter } from "./codex.ts";
-export { TurnMismatchError } from "./types.ts";
+export { TurnMismatchError, DispatchExpiredError } from "./types.ts";
 export { FileSessionStore } from "./store.ts";
 export type {
   AdapterOpenOptions, AgentEvent, ApprovalAuthorizer, ApprovalCommand, ApprovalDecision,

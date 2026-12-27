@@ -16,6 +16,11 @@ export function validSessionRecord(value: unknown): value is SessionRecord {
   if (!phases.has(String(r.phase))) return false;
   if (r.activeTurnId !== null && typeof r.activeTurnId !== "string") return false;
   if (r.lastTurnId !== null && typeof r.lastTurnId !== "string") return false;
+  if (r.interruptTurnId !== undefined && (typeof r.interruptTurnId !== "string" ||
+    r.interruptTurnId !== r.activeTurnId)) return false;
+  if (r.pendingStart !== undefined && r.pendingStart !== true) return false;
+  if (r.observedTotalTokens !== undefined && (!Number.isSafeInteger(r.observedTotalTokens) ||
+    Number(r.observedTotalTokens) < 0)) return false;
   const queue = r.queue;
   if (!Array.isArray(queue) || queue.length > 20) return false;
   return queue.every(q => {

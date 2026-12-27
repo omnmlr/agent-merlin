@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { StdioAppServer, RpcFailure } from "./rpc.ts";
 import type { AppServerTransport, WireNotification, WireRequest } from "./rpc.ts";
 import { validSessionRecord } from "./store.ts";
-import { asRecord, asString, isRpcId, TurnMismatchError } from "./types.ts";
+import { asRecord, asString, isRpcId, TurnMismatchError, DispatchExpiredError } from "./types.ts";
 import type {
   AdapterOpenOptions, AgentEvent, ApprovalCommand, ApprovalDecision, ApprovalPreview,
   JsonRecord, LiveOpenOptions, ManagedAgentAdapter, OpenResult, QueuedSubmission, RpcId, RunMode,
@@ -15,6 +15,8 @@ const TERMINAL = new Set(["completed", "interrupted", "failed"]);
 const ACTIVE = new Set<SessionPhase>(["starting", "running", "cancel-requested"]);
 const ITEM_TYPES = new Set(["agentMessage", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "plan", "webSearch"]);
 const APPROVAL_METHODS = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
+const OBSERVABLE = new Set(["turn/started", "turn/completed", "item/started", "item/completed",
+  "item/agentMessage/delta", "serverRequest/resolved", "account/updated", "thread/tokenUsage/updated"]);
 type ApprovalMethod = ApprovalPreview["method"];
 interface PendingApproval { preview: ApprovalPreview; requestId: RpcId; timer: NodeJS.Timeout; }
 
@@ -82,6 +84,9 @@ function readyParams(cwd: string): JsonRecord {
 function safeIdentifier(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 180 && !/[\u0000-\u001f\u007f]/.test(value);
 }
+function authorized(guard?: () => boolean): boolean {
+  try { return guard === undefined || guard() === true; } catch { return false; }
+}
 function principalOptionsValid(options: AdapterOpenOptions): boolean {
   return safeIdentifier(options.projectId) && safeIdentifier(options.workerId) && isAbsolute(options.workspaceRoot);
 }
@@ -100,6 +105,9 @@ export class CodexAdapter implements ManagedAgentAdapter {
   private queueAdvanceAllowed = false;
   private approvalMap = new Map<string, PendingApproval>();
   private seenItems = new Set<string>();
+  private startedTurnId?: string;
+  private buffered = 0;
+  private bufferedBytes = 0;
   private pendingInterrupt: {turnId: string; completion: Promise<InterruptResult>} | null = null;
 
   constructor(options: AdapterOpenOptions, transport: AppServerTransport, state: SessionRecord) {
@@ -107,17 +115,20 @@ export class CodexAdapter implements ManagedAgentAdapter {
     this.transport = transport;
     this.state = state;
     this.persistedState = structuredClone(state);
-    transport.onNotification = n => { void this.serial(() => this.handleNotification(n)).catch(() => this.fault()); };
+    transport.onNotification = n => {
+      if (!OBSERVABLE.has(n.method) || this.closed || this.faulted) return;
+      this.enqueue(n, () => this.handleNotification(n));
+    };
     transport.onRequest = r => {
       // Unknown requests never receive an affirmative default. They can arrive during initialization.
       if (!APPROVAL_METHODS.has(r.method)) {
         try { transport.reject(r.id, -32601, "Server request is not supported by this client."); } catch { /* disconnected */ }
         return;
       }
-      void this.serial(() => this.handleApproval(r)).catch(() => {
+      this.enqueue(r, async () => { try { await this.handleApproval(r); } catch {
         try { transport.respond(r.id, {decision: "cancel"}); } catch { /* disconnected */ }
         this.fault();
-      });
+      } });
     };
     transport.onDisconnect = () => {
       this.disconnected = true;
@@ -135,6 +146,22 @@ export class CodexAdapter implements ManagedAgentAdapter {
   private fault(): void {
     // A failed event sink or durable store means we cannot safely keep scheduling more work.
     this.faulted = true; this.queueAdvanceAllowed = false;
+  }
+  /** Bound pending callbacks as well as individual JSON lines. A disconnected
+   * consumer must re-read the owned session before sending anything else. */
+  private enqueue(message: WireNotification | WireRequest, work: () => Promise<void>): void {
+    const bytes = Buffer.byteLength(JSON.stringify(message));
+    if (this.buffered >= 512 || this.bufferedBytes + bytes > 8 * 1024 * 1024 || this.faulted) {
+      this.fault();
+      void this.transport.close().catch(() => {});
+      return;
+    }
+    this.buffered++;
+    this.bufferedBytes += bytes;
+    void this.serial(work).catch(() => this.fault()).finally(() => {
+      this.buffered--;
+      this.bufferedBytes -= bytes;
+    });
   }
   private serial<T>(fn: () => T | Promise<T>): Promise<T> {
     const next = this.tail.then(fn);
@@ -185,11 +212,17 @@ export class CodexAdapter implements ManagedAgentAdapter {
     verifyPrompt(prompt);
     const mode = options.mode ?? "start";
     const expectedTurnId = options.expectedTurnId;
+    const {expectedPreviousTurnId, beforeDispatch} = options;
     if (!["start", "steer", "queue"].includes(mode)) throw new Error("Unknown submission mode.");
     if (mode === "start" && expectedTurnId !== undefined) throw new Error("expectedTurnId applies only to steer or queue.");
+    if (mode !== "start" && expectedPreviousTurnId !== undefined ||
+      mode === "queue" && beforeDispatch) throw new DispatchExpiredError();
     return this.serial(async () => {
       this.assertReady();
       this.assertExpectedTurn(expectedTurnId);
+      if (expectedPreviousTurnId !== undefined && (this.state.lastTurnId !== expectedPreviousTurnId ||
+        this.state.activeTurnId || this.state.queue.length)) throw new TurnMismatchError();
+      if (!authorized(beforeDispatch)) throw new DispatchExpiredError();
       const id = randomUUID();
       const active = ACTIVE.has(this.state.phase);
       if (mode === "queue" && active) {
@@ -217,16 +250,25 @@ export class CodexAdapter implements ManagedAgentAdapter {
         }
       }
       if (active) throw new Error("A turn is active; choose queue or steer explicitly.");
-      return this.startTurn(id, prompt);
+      return this.startTurn(id, prompt, undefined, beforeDispatch);
     });
   }
 
-  private async startTurn(id: string, prompt: string, queued?: QueuedSubmission): Promise<SubmitResult> {
+  private async startTurn(id: string, prompt: string, queued?: QueuedSubmission, beforeDispatch?: () => boolean): Promise<SubmitResult> {
+    const previous = this.state.phase;
     this.state.phase = "starting";
+    this.state.pendingStart = true;
     this.state.activeTurnId = null;
     this.queueAdvanceAllowed = true;
     if (queued) queued.status = "dispatching";
     await this.persist();
+    if (!authorized(beforeDispatch)) {
+      this.state.phase = previous;
+      delete this.state.pendingStart;
+      this.queueAdvanceAllowed = false;
+      await this.persist();
+      throw new DispatchExpiredError();
+    }
     let response: JsonRecord | null;
     try {
       response = asRecord(await this.transport.request("turn/start", {
@@ -235,7 +277,9 @@ export class CodexAdapter implements ManagedAgentAdapter {
       const next = asRecord(response?.turn);
       const turnId = asString(next?.id);
       const status = safeStatus(next?.status);
-      if (!turnId || !status || !["inProgress", ...TERMINAL].includes(status)) throw new RpcFailure("protocol", "Invalid turn/start reply.");
+      if (!safeIdentifier(turnId) || turnId === this.state.lastTurnId ||
+        !status || !["inProgress", ...TERMINAL].includes(status)) throw new RpcFailure("protocol", "Invalid turn/start reply.");
+      delete this.state.pendingStart;
       this.state.lastTurnId = turnId; this.state.activeTurnId = turnId; this.state.phase = "running";
       if (queued) this.state.queue = this.state.queue.filter(q => q.id !== queued.id);
       await this.persist();
@@ -244,6 +288,7 @@ export class CodexAdapter implements ManagedAgentAdapter {
       return {disposition: "started", submissionId: id, turnId};
     } catch (error) {
       const rejected = error instanceof RpcFailure && error.kind === "remote";
+      if (rejected) delete this.state.pendingStart;
       this.state.phase = rejected ? "failed" : "uncertain";
       this.queueAdvanceAllowed = false;
       if (queued) queued.status = rejected ? "queued" : "uncertain";
@@ -277,7 +322,7 @@ export class CodexAdapter implements ManagedAgentAdapter {
     });
   }
 
-  async interrupt(expectedTurnId?: string): Promise<InterruptResult> {
+  async interrupt(expectedTurnId?: string, beforeDispatch?: () => boolean): Promise<InterruptResult> {
     // The interrupt RPC can wait for turn/completed. Release the state serializer while waiting
     // so terminal events, approvals and cancellation updates may still be processed.
     const pending = await this.serial<{completion: Promise<InterruptResult>} | {result: InterruptResult}>(async () => {
@@ -292,9 +337,16 @@ export class CodexAdapter implements ManagedAgentAdapter {
           ? {completion: this.pendingInterrupt.completion}
           : {result: "uncertain" as const};
       }
+      if (!authorized(beforeDispatch)) throw new DispatchExpiredError();
       this.state.phase = "cancel-requested"; this.queueAdvanceAllowed = false;
+      this.state.interruptTurnId = turnId;
       await this.persist();
-      await this.emit("agent.turn.cancelRequested", {turnId}, "system");
+      if (!authorized(beforeDispatch)) {
+        this.state.phase = "running";
+        delete this.state.interruptTurnId;
+        await this.persist();
+        throw new DispatchExpiredError();
+      }
       // Wrap acknowledgement to prevent the serializer from waiting on this request.
       // Install one completion promise per turn; concurrent callers cannot send another RPC
       // or emit duplicate acknowledgement/uncertainty events.
@@ -312,6 +364,7 @@ export class CodexAdapter implements ManagedAgentAdapter {
         })
       );
       this.pendingInterrupt = {turnId, completion};
+      await this.emit("agent.turn.cancelRequested", {turnId}, "system");
       return {completion};
     });
     return "completion" in pending ? pending.completion : pending.result;
@@ -322,6 +375,7 @@ export class CodexAdapter implements ManagedAgentAdapter {
     if (this.state.activeTurnId !== turnId) return; // late duplicate/foreign terminal.
     this.state.activeTurnId = null;
     this.state.lastTurnId = turnId;
+    delete this.state.interruptTurnId;
     this.state.phase = status as SessionPhase;
     if (status === "completed" && this.state.mode === "live") this.providerVerified = true;
     this.clearApprovalsForTurn(turnId);
@@ -354,12 +408,10 @@ export class CodexAdapter implements ManagedAgentAdapter {
       const t = asRecord(p.turn);
       const id = asString(t?.id);
       if (!id || t?.status !== "inProgress") return;
-      if (this.state.activeTurnId && this.state.activeTurnId !== id) return;
-      if (this.state.lastTurnId === id && TERMINAL.has(this.state.phase)) return;
-      if (!this.state.activeTurnId && !["starting", "running", "uncertain", "disconnected"].includes(this.state.phase)) return;
-      this.state.activeTurnId = id; this.state.lastTurnId = id;
-      if (this.state.phase !== "cancel-requested") this.state.phase = "running";
-      await this.persist();
+      // turn/start is serialized ahead of these notifications. A late hint
+      // alone cannot repair ambiguous admission or attach an unrelated turn.
+      if (this.state.activeTurnId !== id || this.startedTurnId === id || !ACTIVE.has(this.state.phase)) return;
+      this.startedTurnId = id;
       await this.emit("agent.turn.started", {turnId: id});
       return;
     }
@@ -382,14 +434,23 @@ export class CodexAdapter implements ManagedAgentAdapter {
     }
     // Non-current turns' lingering output cannot alter the current surface.
     if (!this.state.activeTurnId || p.turnId !== this.state.activeTurnId) return;
+    if (n.method === "thread/tokenUsage/updated") {
+      const total = asRecord(asRecord(p.tokenUsage)?.total)?.totalTokens;
+      if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 ||
+        total <= (this.state.observedTotalTokens ?? -1)) return;
+      this.state.observedTotalTokens = total;
+      await this.persist();
+      await this.emit("agent.turn.usage", {turnId: p.turnId, threadTotalTokens: total});
+      return;
+    }
     if (n.method === "item/started" || n.method === "item/completed") {
       const item = asRecord(p.item);
       const itemId = asString(item?.id);
       const type = asString(item?.type);
-      if (!item || !itemId || !type || !ITEM_TYPES.has(type)) return;
-      if (this.seenItems.size > 4096) this.seenItems.clear();
+      if (!item || !safeIdentifier(itemId) || !type || !ITEM_TYPES.has(type)) return;
       const key = n.method + ":" + itemId;
-      if (this.seenItems.has(key)) return;
+      if (this.seenItems.has(key) || this.seenItems.has("item/completed:" + itemId)) return;
+      if (this.seenItems.size >= 4096) { this.fault(); void this.transport.close(); return; }
       this.seenItems.add(key);
       const payload: JsonRecord = {turnId: p.turnId, itemId, itemType: type, stage: n.method === "item/started" ? "started" : "completed"};
       const status = safeStatus(item.status); if (status) payload.status = status;
@@ -415,7 +476,8 @@ export class CodexAdapter implements ManagedAgentAdapter {
       await this.emit("agent.item." + payload.stage, payload);
       return;
     }
-    if (n.method === "item/agentMessage/delta" && typeof p.itemId === "string") {
+    if (n.method === "item/agentMessage/delta" && safeIdentifier(p.itemId) &&
+      !this.seenItems.has("item/completed:" + p.itemId)) {
       const payload: JsonRecord = {turnId: p.turnId, itemId: p.itemId};
       if (this.options.includeAssistantText) payload.text = publicText(p.delta, 3000);
       else payload.characters = typeof p.delta === "string" ? p.delta.length : 0;
@@ -430,7 +492,8 @@ export class CodexAdapter implements ManagedAgentAdapter {
     const turnId = asString(p.turnId);
     const itemId = asString(p.itemId);
     if (this.closed || this.disconnected || this.authChanged || this.faulted ||
-      p.threadId !== this.state.threadId || !turnId || !itemId || turnId !== this.state.activeTurnId ||
+      p.threadId !== this.state.threadId || !safeIdentifier(turnId) || !safeIdentifier(itemId) ||
+      turnId !== this.state.activeTurnId || this.state.phase !== "running" ||
       this.approvalMap.size >= 16) {
       this.transport.respond(r.id, {decision: "cancel"}); return;
     }
@@ -453,7 +516,8 @@ export class CodexAdapter implements ManagedAgentAdapter {
       typeof details.command === "string" && details.command.length > 0 &&
       typeof details.cwd === "string" && isAbsolute(details.cwd) &&
       within(this.state.workspaceRoot, resolve(details.cwd)) &&
-      p.networkApprovalContext == null &&
+      p.networkApprovalContext == null && p.proposedNetworkPolicyAmendments == null &&
+      p.proposedExecpolicyAmendment == null && p.grantRoot == null && p.additionalPermissions == null &&
       (p.kind == null || p.kind === "command" || p.kind === "humanCommand");
     const approvalId = randomUUID();
     const digest = createHash("sha256").update(JSON.stringify({method, turnId, itemId, details})).digest("hex");
@@ -482,19 +546,22 @@ export class CodexAdapter implements ManagedAgentAdapter {
     return entry ? structuredClone(entry.preview) : null;
   }
   async decideApproval(command: ApprovalCommand): Promise<void> {
+    command = {approvalId: command.approvalId, expectedDigest: command.expectedDigest,
+      actorId: command.actorId, decision: command.decision};
     return this.serial(async () => {
       this.assertReady();
       if (!(["accept", "decline", "cancel"] as ApprovalDecision[]).includes(command.decision)) throw new Error("Invalid approval decision.");
       const pending = this.approvalMap.get(command.approvalId);
       if (!pending || pending.preview.digest !== command.expectedDigest || Date.parse(pending.preview.expiresAt) <= Date.now() ||
-        this.state.activeTurnId !== pending.preview.turnId) throw new Error("Approval no longer matches an active request.");
+        this.state.phase !== "running" || this.state.activeTurnId !== pending.preview.turnId) throw new Error("Approval no longer matches an active request.");
       if (command.decision === "accept" && !pending.preview.canAccept) throw new Error("This approval cannot be accepted in v0.");
       const allowed = await this.options.authorizeApproval?.({
         ...command, projectId: this.state.projectId, sessionId: this.state.sessionId, threadId: this.state.threadId,
         turnId: pending.preview.turnId, itemId: pending.preview.itemId
       });
       if (allowed !== true) throw new Error("Project owner authorization required.");
-      if (this.disconnected || Date.parse(pending.preview.expiresAt) <= Date.now() || this.state.activeTurnId !== pending.preview.turnId) {
+      if (this.closed || this.faulted || this.disconnected || Date.parse(pending.preview.expiresAt) <= Date.now() ||
+        this.state.activeTurnId !== pending.preview.turnId) {
         throw new Error("Approval expired while authorizing.");
       }
       // Send strictly one-time choices; never acceptForSession, policy amendments or tokens.
@@ -536,19 +603,37 @@ function reconcile(existing: SessionRecord, thread: JsonRecord): SessionRecord {
   const state = structuredClone(existing);
   // A lost reply after admission is not a queued prompt with a clean retry.
   state.queue.forEach(q => { if (q.status === "dispatching") q.status = "uncertain"; });
-  const turns = Array.isArray(thread.turns) ? thread.turns.map(asRecord).filter((r): r is JsonRecord => r !== null) : [];
-  const inProgress = turns.findLast(t => t.status === "inProgress" && asString(t.id));
+  const turns = Array.isArray(thread.turns) ? thread.turns.map(asRecord) : [];
   const status = asRecord(thread.status)?.type;
-  if (inProgress && status === "active") {
-    state.activeTurnId = asString(inProgress.id); state.lastTurnId = state.activeTurnId; state.phase = "running";
-  } else if (status === "idle") {
-    const matching = turns.findLast(t => (t.id === state.activeTurnId || t.id === state.lastTurnId) && TERMINAL.has(String(t.status)));
-    if (matching) {
-      state.activeTurnId = null; state.lastTurnId = asString(matching.id); state.phase = matching.status as SessionPhase;
-    } else if (ACTIVE.has(state.phase) || ["uncertain", "disconnected"].includes(state.phase)) {
-      state.phase = "uncertain";
-    } else state.activeTurnId = null;
-  } else state.phase = "uncertain";
+  const latest = turns.at(-1);
+  const completeIds = turns.every(t => safeIdentifier(t?.id)) &&
+    new Set(turns.map(t => t?.id)).size === turns.length;
+  const running = turns.filter(t => t?.status === "inProgress");
+  const active = state.activeTurnId;
+  // Only the latest unambiguous history entry can attest to an owned turn.
+  // Do not turn a missing response into proof from an earlier completed turn.
+  state.phase = "uncertain";
+  if (completeIds && status === "active" && running.length === 1 && running[0] === latest &&
+    safeIdentifier(latest?.id) && (active === latest.id ||
+      (!active && state.pendingStart && state.lastTurnId !== latest.id))) {
+    state.activeTurnId = latest.id;
+    state.lastTurnId = latest.id;
+    delete state.pendingStart;
+    state.phase = state.interruptTurnId === latest.id || existing.phase === "cancel-requested"
+      ? "cancel-requested" : "running";
+    if (state.phase === "cancel-requested") state.interruptTurnId = latest.id;
+  } else if (completeIds && status === "idle" && !running.length && !state.pendingStart) {
+    const expected = active ?? state.lastTurnId;
+    if (expected && latest?.id === expected && TERMINAL.has(String(latest.status)) &&
+      (!TERMINAL.has(existing.phase) || existing.phase === latest.status)) {
+      state.activeTurnId = null;
+      state.lastTurnId = expected;
+      state.phase = latest.status as SessionPhase;
+      delete state.interruptTurnId;
+    } else if (!expected && existing.phase === "idle" && Array.isArray(thread.turns) && !turns.length) {
+      state.phase = "idle";
+    }
+  }
   state.updatedAt = new Date().toISOString();
   return state;
 }
@@ -577,22 +662,24 @@ export async function connectCodex(
         throw new OpenFailure("resume-not-owned", "Session is not owned by this project and managed worker.");
       }
     }
+    if (!authorized(options.beforeConnect)) throw new OpenFailure("authorization", "Worker authorization expired.");
     rpc = createTransport();
     // Resume replay may follow its response in the same stdout chunk. Retain bounded,
     // allowlisted messages until the owned thread metadata has been verified.
     const backlog: Array<{notification: WireNotification} | {request: WireRequest}> = [];
-    let backlogOverflow = false;
+    let backlogOverflow = false, backlogBytes = 0;
+    const exceedsBacklog = (message: WireNotification | WireRequest) =>
+      backlog.length >= 128 || (backlogBytes += Buffer.byteLength(JSON.stringify(message))) > 8 * 1024 * 1024;
     let bootDisconnected = false;
-    const earlyAllowed = new Set(["turn/started", "turn/completed", "item/started", "item/completed", "item/agentMessage/delta", "serverRequest/resolved", "account/updated"]);
     rpc.onNotification = n => {
-      if (!earlyAllowed.has(n.method)) return;
+      if (!OBSERVABLE.has(n.method)) return;
       // Drop private reasoning and other unknown item types before storing replay.
       if ((n.method === "item/started" || n.method === "item/completed") && !ITEM_TYPES.has(String(asRecord(n.params.item)?.type))) return;
-      if (backlog.length >= 128) backlogOverflow = true; else backlog.push({notification: n});
+      if (exceedsBacklog(n)) backlogOverflow = true; else backlog.push({notification: n});
     };
     rpc.onRequest = r => {
-      if (!APPROVAL_METHODS.has(r.method) || backlog.length >= 128) {
-        if (backlog.length >= 128) backlogOverflow = true;
+      if (!APPROVAL_METHODS.has(r.method) || exceedsBacklog(r)) {
+        if (APPROVAL_METHODS.has(r.method)) backlogOverflow = true;
         rpc!.reject(r.id, -32601, "Server request not supported during setup.");
       } else backlog.push({request: r});
     };
@@ -617,6 +704,7 @@ export async function connectCodex(
       throw new OpenFailure("authorization", "Codex authorization is unavailable; configure the worker explicitly.");
     }
     const params = readyParams(cwd);
+    if (!authorized(options.beforeConnect)) throw new OpenFailure("authorization", "Worker authorization expired.");
     const thread = requireThreadResponse(
       await rpc.request(existing ? "thread/resume" : "thread/start", existing
         ? {...params, threadId: existing.threadId, excludeTurns: false}
@@ -624,6 +712,7 @@ export async function connectCodex(
       cwd
     );
     const threadId = asString(thread.id)!;
+    if (!safeIdentifier(threadId)) throw new OpenFailure("protocol", "Invalid thread identity.");
     if (existing && threadId !== existing.threadId) throw new OpenFailure("resume-not-owned", "App-server resumed a different thread.");
     const state: SessionRecord = existing ? reconcile(existing, thread) : {
       schema: 1, provider: "codex", mode, sessionId: randomUUID(), projectId: options.projectId,
