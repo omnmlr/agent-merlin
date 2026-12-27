@@ -42,10 +42,28 @@ try{
     surface=(await request(prefix+'/actions',{id:randomUUID(),projectId:studio.id,surfaceId:surface.id,actionId:'fixture.send-message',expectedRevision:surface.revision,input:{message}})).surface;
   }
   web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port,strictPort:true,proxy:{'/api':{target:base,ws:true,changeOrigin:false}}}});
-  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--enable-automation','--disable-background-networking']});
   const errors=[];
   const newPage=async (viewport,touch=false)=>{
     const p=await browser.newPage({viewport,deviceScaleFactor:1,...(touch?{hasTouch:true,isMobile:true}:{})});
+    // Install before navigation/frame creation. No evaluate, screenshot,
+    // wait or extra browser call between inspect-ready and the actual click.
+    await p.addInitScript(()=>{
+      const events=[];window.__selectionTrace=events;
+      const record=x=>{events.push({t:performance.now(),...x});if(events.length>96)events.shift();};
+      const frameInfo=()=>({inspect:document.body?.classList.contains('inspect'),project:document.querySelector('.project-name')?.textContent,drawer:document.querySelector('.app-shell')?.dataset.drawer,w:innerWidth,h:innerHeight});
+      for(const type of ['pointermove','pointerdown','pointerup','click','touchstart','touchend'])window.addEventListener(type,e=>{
+        const hit=e.target?.closest?.('[data-object]'),r=hit?.getBoundingClientRect();
+        record({type,target:e.target?.tagName,objectId:hit?.dataset.object,x:e.clientX,y:e.clientY,objectBox:r?.toJSON(),...frameInfo()});
+      },true);
+      window.addEventListener('message',e=>{
+        const d=e.data;
+        if(['ready','render','interactive-ready','select','ink-select','ink-cancel'].includes(d?.type)){
+          record({type:d.type,objectId:d.payload?.objectId,revision:d.payload?.revision,mode:d.payload?.mode,selected:d.payload?.selected,sourceFrame:e.source===document.querySelector('iframe')?.contentWindow,origin:e.origin==='null'?'opaque':e.origin===location.origin?'local':'other',...frameInfo()});
+        }
+      });
+      for(const type of ['scroll','resize'])window.addEventListener(type,()=>record({type,...frameInfo()}),true);
+    });
     p.setDefaultTimeout(15000);
     p.on('pageerror',e=>errors.push(e.message));
     await p.route('**/*',r=>{const u=new URL(r.request().url());return u.origin===url||['data:','blob:','about:'].includes(u.protocol)?r.continue():r.abort();});
@@ -207,6 +225,11 @@ try{
     }
   }
 
+  // Snapshot only after failure; all observed data belongs to the synthetic fixture.
+  const selectionDiagnostic=async(page,frame)=>({
+    host:await page.evaluate(()=>({project:document.querySelector('.project-name')?.textContent,stage:document.querySelector('.canvas-stage')?.getBoundingClientRect().toJSON(),frame:document.querySelector('iframe')?.getBoundingClientRect().toJSON(),drawer:document.querySelector('.app-shell')?.dataset.drawer,events:window.__selectionTrace})),
+    frame:await frame.locator('body').evaluate(()=>{const c=document.querySelector('[data-object="hero.cta"]'),r=c?.getBoundingClientRect();return{inspect:document.body.classList.contains('inspect'),box:r?.toJSON(),hit:r?document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.tagName:null,selected:c?.dataset.merlinSelected,armed:document.querySelector('.ink-layer')?.classList.contains('armed'),viewport:{w:innerWidth,h:innerHeight},events:window.__selectionTrace};})
+  });
   const website=await newPage({width:1600,height:1000});
   await website.goto(url+'?fixture=1');
   await website.getByRole('button',{name:'Connection settings: Local fixture'}).waitFor();
@@ -218,7 +241,7 @@ try{
   const cta=websiteFrame.getByRole('button',{name:'Explore collection',exact:true});
   await cta.click();
   const inspector=website.getByRole('complementary',{name:'Selected object inspector'});
-  await inspector.waitFor();
+  try{await inspector.waitFor();}catch(error){console.error('Desktop selection diagnostic',JSON.stringify(await selectionDiagnostic(website,websiteFrame)));throw error;}
   assert.match(await inspector.innerText(),/hero\.cta\s*·\s*r0/);
   await websiteFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
   await pause(500);
@@ -244,7 +267,7 @@ try{
   await phoneFrame.locator('body.inspect').waitFor({state:'attached'});
   await phoneFrame.getByRole('button',{name:'Explore collection',exact:true}).click();
   const sheet=phone.getByRole('complementary',{name:'Selected object inspector'});
-  await sheet.waitFor();
+  try{await sheet.waitFor();}catch(error){console.error('Mobile selection diagnostic',JSON.stringify(await selectionDiagnostic(phone,phoneFrame)));throw error;}
   assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
   await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
   await pause(450);
@@ -252,6 +275,33 @@ try{
   const mobileBox=await sheet.boundingBox(),composeBox=await phone.locator('.presence-dock').boundingBox();
   assert(mobileBox&&composeBox&&mobileBox.x>=0&&mobileBox.x+mobileBox.width<=390&&mobileBox.y>=composeBox.y+composeBox.height-3);
   await phone.screenshot({path:join(out,'merlin-05-aurora-mobile.png')});
+  // Re-enter the actual fixture, check real nonmutating pointer routing
+  // followed by the normal click, then independently exercise a true touch
+  // tap after another fresh frame mount. No click retries or DOM dispatch.
+  const reopenPhoneFixture=async()=>{
+    await phone.locator('.project-button').click();await phone.getByRole('menuitem',{name:'Untitled workspace'}).click();
+    await phone.getByRole('heading',{name:'Empty canvas'}).waitFor();
+    await phone.getByRole('button',{name:'Open interactive example'}).click();
+    await phoneFrame.locator('body.inspect').waitFor({state:'attached'});
+    await phone.locator('.fixture-ink-wrap[data-preview-ready="true"]').waitFor({state:'attached'});
+    return phoneFrame.getByRole('button',{name:'Explore collection',exact:true});
+  };
+  const freshMouse=await reopenPhoneFixture();
+  await freshMouse.hover();
+  const actualPointer=await phoneFrame.locator('body').evaluate(()=>window.__selectionTrace.some(e=>e.type==='pointermove'&&e.objectId==='hero.cta'));
+  assert.equal(actualPointer,true,'Real pointer hover reached the local frame and registered CTA');
+  await freshMouse.click();
+  try{await sheet.waitFor();}catch(error){console.error('Mobile pointer witness selection diagnostic',JSON.stringify(await selectionDiagnostic(phone,phoneFrame)));throw error;}
+  assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
+  await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
+  const freshTouch=await reopenPhoneFixture();
+  await freshTouch.tap();
+  try{await sheet.waitFor();}catch(error){console.error('Mobile actual touch selection diagnostic',JSON.stringify(await selectionDiagnostic(phone,phoneFrame)));throw error;}
+  assert.match(await sheet.innerText(),/hero\.cta\s*·\s*r0/);
+  await phoneFrame.locator('[data-object="hero.cta"][data-merlin-selected="true"]').waitFor({state:'attached'});
+  const actualTouch=await phoneFrame.locator('body').evaluate(()=>window.__selectionTrace.some(e=>e.type==='touchstart'&&e.objectId==='hero.cta'));
+  assert.equal(actualTouch,true,'Real touch tap reached the local frame and registered CTA');
+  console.log('PASS actual fresh-frame pointer route witness and touch tap');
   assert.deepEqual(errors,[]);
   console.log('PASS actual focal desktop canvas, responsive pointer+touch trails fade to black, contextual mobile sheet, no overflow or browser errors');
 }finally{
