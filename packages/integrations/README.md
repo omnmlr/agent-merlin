@@ -171,3 +171,111 @@ repair occurs. A successfully completed HTTP stream without a declared length
 cannot prove semantic completeness of the provider's intended speech; it only
 proves receipt of a bounded, structurally valid PCM buffer. Existing consent,
 authorization, transport classification and final delivery checks are unchanged.
+
+## Trusted bounded artifact source (offline experiment)
+
+The existing Core HTTP upload remains 80 KiB (or less when configured).
+The new opt-in, fixture-only `SponsorWorkflows.archiveTrustedArtifact`
+accepts only an exact canonical artifact ID and approved revision. A trusted
+host may supply `trustedArtifactSource` in the workflow constructor, not
+in a request. This interface reads an immutable scoped reference in exact
+256-KiB-or-smaller chunks. Scope, approval ID, revision, size, expected
+offset, EOF and digest are checked, with current authorization and canonical
+approval checked again between reads and after the final digest. The source
+must be private and independently enforce the same reference; it accepts
+no arbitrary path, URL or user-supplied credentials.
+
+An explicit per-source cap up to 8 MiB, no larger than the existing
+workflow cap, and one source-read at a time per workflow instance bound
+local accumulation. The source read has a 15-second abort signal; the
+trusted source must honor cancellation and bounded request size. No
+Core or browser path is changed or enabled. Source bytes are assembled
+in bounded memory and the existing BoxArchive direct multipart method is
+used once; this is **not** the upstream Box resumable/chunked upload API,
+which is unavailable through the Fly connector. See [Fly ecosystem](https://fly.io/sprites/ecosystem/)
+and [Box direct upload](https://developer.box.com/guides/uploads/direct/file).
+Existing durable revision/request fence, operation budget, exact metadata
+verification and pin readback stay on the same provider upload path; a
+failed provider upload is never automatically retried. Provider budget
+is reserved by that unchanged workflow before the actual request; the
+private local read is not a provider operation or fee proof.
+
+The synthetic test independently extracts the actual binary multipart
+file and restores 1,048,593 bytes through the pinned download. It also
+rejects wrong scope, actor, cap, revision, chunk identity, EOF, digest,
+revocation, budget exhaustion and uncertain-write replay. Fixture transport
+and fixture-only source are not evidence of a live Box transfer. Real
+qualification needs a scoped trusted host artifact-store implementation,
+durable admission, independent concurrency/quota limits across hosts,
+secure temporary memory ownership, real Box connection with authorized
+dedicated folder, and the existing provider-cost and WorkOS staging
+gates. This branch deliberately rejects the source for live mode.
+
+## Box immutable checkpoint handoff (offline experiment)
+
+`BoxCheckpointHandoff` composes the existing trusted artifact source and
+sponsor archive/retrieve workflows. This is an intentionally private,
+fixture-only host module; no Core or orchestration route is added. A demo
+owner first approves and archives a verified existing artifact. A
+read-only trusted checkpoint catalog identifies the exact approved
+checkpoint, requirement approvals, measurement evidence and artifact pin.
+All scope, IDs, revision, approval, digest and relationship checks are
+performed against canonical records; no arbitrary paths, links, user
+content, private prompts, credentials or executable tools are accepted.
+
+`prepare` produces a deterministic v1 manifest, digest and candidate
+canonical artifact descriptor. It does **not** create approval. A host
+must separately register and explicitly approve the exact manifest bytes
+in its canonical artifact store and make them available to its scoped
+trusted source. The manifest is at most 16 KiB, references one already
+pinned immutable artifact up to 8 MiB and at most eight approved
+requirements and sixteen verified evidence records; the checkpoint ID
+and revision derive its immutable manifest artifact ID. Handoff summary
+is derived from the referenced revision and counts; it grants no action
+authority. Only IDs, hashes and approval/revision references cross into
+the manifest. The real canonical records must remain available privately;
+the manifest is not a database backup or a bearer of permissions.
+
+`archive` rechecks canonical checkpoint, approval and independent artifact
+pin, then admits one upload of the exact approved manifest through
+`archiveTrustedArtifact`. The unchanged Box adapter handles multipart
+bounds, provider metadata, budget, durable request/revision fence and
+pin readback. The fixture uses two ordinary independent files (one
+artifact and one manifest) not an unbounded multi-file ZIP or arbitrary
+provider folder. `restore` retrieves the pinned manifest as bytes,
+compares it with the separately regenerated current manifest instead
+of interpreting provider JSON, retrieves the exact pinned artifact, and
+verifies its size/hash before returning bytes, structured references and
+both receipts. Every private release rechecks current authorization and
+canonical evidence. A caller must have prior explicit owner/delegate
+authorization for the exact project and operations; the manifest itself
+cannot delegate or act. For real use the trusted host must also bind the
+checkpoint grant to every underlying workflow operation/admission and
+source read; local checkpoint authorization is checked between these
+operations, and revocation prevents handoff delivery but does not undo
+already authorized provider effects.
+
+The tests keep actual multipart bytes in a finite synthetic Box store,
+archive a binary artifact of 1,048,587 bytes, create a separate approved
+manifest, and retrieve both using a newly instantiated workflow and
+handoff class for a separately authorized delegate. No provider response
+is labeled live. Stale/missing/foreign approval or evidence, unknown
+actor, corrupt manifest/artifact, missing pin, late revocation and
+uncertain upload replay are refused. The journal and budget are shared
+across the fixture instances, modeling rather than claiming durable
+provider recovery. A successful fixture proves the handoff contract,
+not live Box retention, actual independent agent execution or storage
+across independent host restarts.
+
+Native qualification remains a separate owner-authorized step: verify
+actual dedicated Box account/folder, connector permission, usable
+allowance and signed staging identities; verify a real small artifact
+and manifest upload/readback, matching digests/pins, then authorized
+retrieval for a second actor. Box's broad native OAuth permission must
+not be conveyed to an agent or preview. Fly's current connector supports
+50 MiB direct framed upload and 64 MiB per download response, not chunked
+upstream upload, and the app still imposes stricter caps. See [Fly Box
+connector notes](https://fly.io/sprites/ecosystem/) and [Box direct
+upload](https://developer.box.com/guides/uploads/direct/file). This branch
+does not change any provider configuration, billing, deployed routes,
+credentials or the existing Core 80-KiB HTTP limit.

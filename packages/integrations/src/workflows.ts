@@ -135,6 +135,25 @@ export interface CanonicalTimedTranscript extends ProjectScope {
   speakerLabels:'unverified-acoustic-labels';
   mode:'prerecorded-http';sourceMode:SponsorMode;durationMs:number;
 }
+/** Host-owned immutable source: only canonical approval identity is accepted,
+ * never a path, URL, file selector or bytes from an untrusted caller. */
+export type TrustedArtifactRef=Readonly<ProjectScope & {artifactId:string;revision:number;approvalId:string;sha256:string;size:number}>;
+export interface TrustedArtifactChunk extends TrustedArtifactRef {offset:number;bytes:Uint8Array;eof:boolean}
+export interface TrustedArtifactSource {
+  /** Explicit whole-object read limit, no greater than 8 MiB. */
+  maxBytes:number;
+  readChunk:(ref:TrustedArtifactRef,offset:number,length:number,signal:AbortSignal)=>MaybePromise<TrustedArtifactChunk>;
+}
+const TRUSTED_CHUNK_BYTES=256*1024, TRUSTED_SOURCE_MAX_BYTES=8*1024*1024;
+function readTrustedChunk(source:TrustedArtifactSource,ref:TrustedArtifactRef,offset:number,length:number,signal:AbortSignal):Promise<TrustedArtifactChunk> {
+  return new Promise((resolve,reject)=>{
+    const fail=()=>reject(new IntegrationError('box','unavailable','Trusted artifact source could not be read.'));
+    if(signal.aborted){fail();return;}
+    signal.addEventListener('abort',fail,{once:true});
+    Promise.resolve().then(()=>source.readChunk(ref,offset,length,signal)).then(resolve,fail)
+      .finally(()=>signal.removeEventListener('abort',fail));
+  });
+}
 export interface SponsorWorkflowsConfig {
   scope:ProjectScope;mode:SponsorMode;
   connectors:{
@@ -146,6 +165,8 @@ export interface SponsorWorkflowsConfig {
   /** hard per-workflow limits, independently of the process ceiling */
   caps?:{artifactBytes?:number;audioBytes?:number;audioMs?:number;speechChars?:number};
   now?:()=>number;
+  /** Explicit offline host experiment; rejected for live mode. No Core route. */
+  trustedArtifactSource?:TrustedArtifactSource;
 }
 type Admission=Readonly<WorkflowAdmission>&{readonly resourceIds:readonly string[]};
 const sha=(data:string|Uint8Array)=>createHash('sha256').update(data).digest('hex');
@@ -170,6 +191,8 @@ export class SponsorWorkflows {
   #policy:SponsorPolicy;#budget:SponsorBudget;#journal:SponsorJournal;#records:SponsorRecords;#now:()=>number;
   #caps:Required<NonNullable<SponsorWorkflowsConfig['caps']>>;
   #pinsBusy=new Set<string>();
+  #source?:Readonly<TrustedArtifactSource>;
+  #sourceBusy=false;
   constructor(config:SponsorWorkflowsConfig){
     this.#scope=projectScope(config.scope,'box');
     const mode=config.mode;
@@ -209,6 +232,13 @@ export class SponsorWorkflows {
       audioBytes:boundedCap(config.caps?.audioBytes,2*1024*1024,DEEPGRAM_AUDIO_LIMIT,'deepgram'),
       audioMs:boundedCap(config.caps?.audioMs,60_000,180_000,'deepgram'),
       speechChars:boundedCap(config.caps?.speechChars,600,2000,'deepgram')};
+    const source=config.trustedArtifactSource;
+    if(source!==undefined){
+      if(mode!=='fixture'||!source||typeof source.readChunk!=='function'||
+        !Number.isSafeInteger(source.maxBytes)||source.maxBytes<1||source.maxBytes>Math.min(TRUSTED_SOURCE_MAX_BYTES,this.#caps.artifactBytes))
+        invalid('box','Trusted artifact source is a bounded explicit fixture-only capability.');
+      this.#source=Object.freeze({maxBytes:source.maxBytes,readChunk:source.readChunk.bind(source)});
+    }
   }
   /** No discovery or health probes; missing connectors fail offline. */
   capabilities(){return {mode:this.#mode,box:!!this.#connectors.box,pinecone:!!this.#connectors.pinecone,deepgram:!!this.#connectors.deepgram,streamingSpeech:false};}
@@ -277,6 +307,58 @@ export class SponsorWorkflows {
       !sameScope(pin.privateBox,this.#scope)||pin.privateBox.folderId!==this.#connectors.box?.folderId)
       throw new IntegrationError('box','integrity','Pinned artifact does not match canonical approval.');
     boundedId(pin.pinId,'box','pin');
+  }
+  /** Read a larger approved immutable local artifact through a trusted host
+   * chunk source. This does not enable Box's upstream resumable upload API:
+   * bytes remain strictly bounded and the existing direct archive/pin path
+   * admits exactly one provider POST only after complete validation. */
+  async archiveTrustedArtifact(ctx:SponsorContext,input:{artifactId:string;expectedRevision:number}):Promise<{pinId:string;evidence:SponsorEvidence}>{
+    const source=this.#source;
+    if(!source)throw new IntegrationError('box','unavailable','Trusted artifact source is not configured.');
+    const id=boundedId(input.artifactId,'box','artifact'),revision=rev(input.expectedRevision,'box');
+    // Admission before reading the canonical record or any private bytes.
+    const initial=await this.#admit(ctx,'box','archive-artifact',[id],[id,revision,'trusted-source'],revision);
+    const fixedCtx:SponsorContext=Object.freeze({...this.#scope,actorId:initial.actorId,requestId:initial.requestId});
+    if(this.#sourceBusy)throw new IntegrationError('box','conflict','Another trusted artifact source read is in progress.');
+    this.#sourceBusy=true;
+    let bytes:Buffer|undefined;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),15_000);
+    try{
+      const canonical=await this.#artifact(id,revision);
+      size(canonical.size,'box',source.maxBytes);
+      if(await this.#read('box',()=>this.#records.artifactPin(this.#scope,id,revision)))throw new IntegrationError('box','conflict','Artifact revision is already pinned; retrieve instead.');
+      const a=await this.#admit(fixedCtx,'box','archive-artifact',[id],[id,revision,canonical.sha256],revision);
+      const ref:TrustedArtifactRef=Object.freeze({...this.#scope,artifactId:id,revision,approvalId:canonical.approvalId,sha256:canonical.sha256,size:canonical.size});
+      const current=async()=>{
+        if(controller.signal.aborted)throw new IntegrationError('box','unavailable','Trusted artifact source read expired.');
+        await this.#allow(a,'admit');
+        if(stableArtifact(await this.#artifact(id,revision))!==stableArtifact(canonical))stale('box');
+        await this.#allow(a,'admit');
+        if(controller.signal.aborted)throw new IntegrationError('box','unavailable','Trusted artifact source read expired.');
+      };
+      bytes=Buffer.alloc(ref.size);
+      for(let offset=0;offset<ref.size;){
+        await current();
+        const n=Math.min(TRUSTED_CHUNK_BYTES,ref.size-offset);
+        const chunk=await readTrustedChunk(source,ref,offset,n,controller.signal);
+        const payload=chunk?.bytes;
+        if(!chunk||!sameScope(chunk,ref)||chunk.artifactId!==id||chunk.revision!==revision||chunk.approvalId!==ref.approvalId||
+          chunk.sha256!==ref.sha256||chunk.size!==ref.size||chunk.offset!==offset||
+          !(payload instanceof Uint8Array)||payload.byteLength!==n||chunk.eof!==(offset+n===ref.size))
+          throw new IntegrationError('box','integrity','Trusted artifact chunk does not match the immutable source.');
+        // Copy before awaiting a policy callback; never keep a mutable source view.
+        bytes.set(payload,offset);
+        await current();
+        offset+=n;
+      }
+      if(sha(bytes)!==ref.sha256)throw new IntegrationError('box','integrity','Trusted artifact bytes differ from the approved canonical digest.');
+      await current();
+      // Existing archive method checks canonical scope/digest, consumes the
+      // durable request/revision fence and reserves actual provider budget.
+      // It also verifies immutable metadata and pin readback after dispatch.
+      return await this.archiveArtifact(fixedCtx,{artifactId:id,expectedRevision:revision,bytes});
+    }finally{clearTimeout(timer);controller.abort();bytes?.fill(0);this.#sourceBusy=false;}
   }
   async archiveArtifact(ctx:SponsorContext,input:{artifactId:string;expectedRevision:number;bytes:Uint8Array}):Promise<{pinId:string;evidence:SponsorEvidence}>{
     const id=boundedId(input.artifactId,'box','artifact'),revision=rev(input.expectedRevision,'box');
