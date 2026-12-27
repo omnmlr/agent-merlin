@@ -115,6 +115,8 @@ export interface Model {
 
 export type Maybe<T> = T | Promise<T>;
 export interface Host {
+  readonly actorId?: string;
+  readonly projectId?: string;
   read(signal: AbortSignal): Maybe<Workspace>;
   execute(command: Command, signal: AbortSignal): Maybe<Receipt>;
   /** Authoritative admission lookup. No automatic retry of a missing receipt. */

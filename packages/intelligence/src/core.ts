@@ -1,0 +1,185 @@
+import {
+  parseEvent, parseId, parseJsonRecord, parseProject, parseRequirement, parseRevision, parseSurface,
+  validateActionRequest, type Event, type JsonRecord, type Surface,
+} from '@merlin/protocol';
+import { check, digest, parseAgent, parseWorkspace, type Workspace } from './boundary.ts';
+import type { Command, Host, Receipt } from './types.ts';
+
+export type CoreTransport = (path: string, options: {
+  method: 'GET' | 'POST'; signal: AbortSignal; body?: JsonRecord;
+}) => Promise<{ status: number; body: unknown }>;
+
+export interface CoreOptions {
+  actorId: string;
+  projectId: string;
+  request: CoreTransport;
+  managed?: 'fixture';
+  projectObjects?: (surface: Surface) => JsonRecord;
+  isolate?: Host['isolate'];
+  lookup?: Host['lookup'];
+}
+
+function response(value: unknown): Record<string, unknown> {
+  check(value && typeof value === 'object' && !Array.isArray(value), 'invalid_reply');
+  return value as Record<string, unknown>;
+}
+
+/** An injected authenticated transport keeps URLs, cookies and provider configuration out of the engine. */
+export class CoreHost implements Host {
+  readonly actorId: string;
+  readonly projectId: string;
+  readonly isolate?: Host['isolate'];
+  readonly lookup?: Host['lookup'];
+  #base: string;
+  #options: CoreOptions;
+  constructor(options: CoreOptions) {
+    this.#options = { ...options };
+    this.actorId = parseId(options.actorId);
+    this.projectId = parseId(options.projectId);
+    this.#base = '/api/projects/' + this.projectId;
+    this.isolate = options.isolate;
+    this.lookup = options.lookup;
+  }
+
+  async #get(path: string, signal: AbortSignal) {
+    const res = await this.#options.request(path, { method: 'GET', signal });
+    check(res.status !== 403, 'owner_required');
+    check(res.status === 200, 'core_read_failed');
+    return response(res.body);
+  }
+
+  async #identity(signal: AbortSignal) {
+    const me = await this.#get('/api/whoami', signal);
+    check(response(me.principal).id === this.actorId, 'wrong_principal');
+  }
+
+  async read(signal: AbortSignal): Promise<Workspace> {
+    await this.#identity(signal);
+    // Bracket the atomic project view with two control-state reads. Streaming item
+    // progress advances the cursor continuously without changing turn eligibility.
+    const directory = async () => {
+      const result = await this.#get(this.#base + '/agents', signal);
+      check(Array.isArray(result.agents), 'missing_agents');
+      return result.agents.map(a => parseAgent(a, this.projectId));
+    };
+    let before = await directory();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const view = await this.#get(this.#base, signal);
+      const project = parseProject(view.project);
+      check(project.id === this.projectId && view.role === 'owner', 'owner_required');
+      const agents = await directory();
+      const cursor = parseRevision(view.latestSeq);
+      if (digest(before) !== digest(agents)) { before = agents; continue; }
+      check(Array.isArray(view.surfaces) && Array.isArray(view.requirements),
+        'incomplete_workspace');
+      return parseWorkspace({
+        project, cursor, agents,
+        surfaces: view.surfaces.map(raw => {
+          const s = parseSurface(raw);
+          const projection = this.#options.projectObjects?.(structuredClone(s)) ?? s.state.objects;
+          // Never make arbitrary artifact bodies part of a model prompt or a durable input.
+          const state: JsonRecord = projection === undefined ? {} : { objects: parseJsonRecord(projection) };
+          return { ...s, state };
+        }),
+        requirements: view.requirements.map(parseRequirement),
+      }, this.projectId);
+    }
+    throw new Error('inconsistent_snapshot');
+  }
+
+  /** Bounded backfill for reconnect. Live WebSocket/SSE events can feed the same notice() API. */
+  async *events(after: number, signal: AbortSignal, maxPages = 16): AsyncGenerator<Event> {
+    let cursor = parseRevision(after);
+    check(Number.isSafeInteger(maxPages) && maxPages >= 1 && maxPages <= 128, 'invalid_page_limit');
+    await this.#identity(signal);
+    const seen = new Set<string>();
+    for (let p = 0; p < maxPages; p++) {
+      const page = await this.#get(this.#base + '/events?after=' + cursor + '&limit=64', signal);
+      const latest = parseRevision(page.latestSeq);
+      check(Array.isArray(page.events) && page.events.length <= 64 && latest >= cursor, 'invalid_page');
+      for (const raw of page.events) {
+        const event = parseEvent(raw);
+        check(event.projectId === this.projectId && event.seq === cursor + 1 && event.seq <= latest &&
+          !seen.has(event.id), 'invalid_event_order');
+        seen.add(event.id);
+        cursor++;
+        yield event;
+      }
+      check(page.hasMore === (cursor < latest) && (cursor === latest || page.events.length), 'invalid_page_end');
+      if (!page.hasMore) return;
+    }
+    throw new Error('backfill_budget_exhausted');
+  }
+
+  async execute(c: Command, signal: AbortSignal): Promise<Receipt> {
+    check(c.projectId === this.projectId, 'foreign_command');
+    const requestId = parseId(c.requestId);
+    let path: string, body: JsonRecord;
+    try {
+      const current = await this.read(signal);
+      if (c.kind === 'action') {
+        const s = current.surfaces.find(v => v.id === c.request.surfaceId);
+        const { request } = validateActionRequest(s, c.request);
+        check(request.id === requestId, 'action_correlation');
+        path = this.#base + '/actions';
+        body = parseJsonRecord(request);
+      } else {
+        if (this.#options.managed !== 'fixture') return { status: 'rejected', code: 'denied' };
+        path = this.#base + '/agents';
+        const directory = await this.#get(path, signal);
+        if (directory.mode !== 'fixture' || directory.enabled !== true) return { status: 'rejected', code: 'unavailable' };
+        body = { requestId };
+        if (c.kind === 'open') {
+          check(Array.isArray(directory.workers) && directory.workers.some(w =>
+            response(w).id === c.workerId && response(w).mode === 'fixture'), 'unknown_worker');
+          body.workerId = c.workerId;
+        } else {
+          const sessionId = parseId(c.sessionId);
+          const a = current.agents.find(v => v.sessionId === sessionId);
+          check(a?.threadId === c.threadId && a.mode === 'fixture', 'stale_session');
+          if (c.kind !== 'resume') check(a.connection === 'attached', 'detached');
+          path += '/' + sessionId + '/' + c.kind;
+          if (c.kind === 'submit') check(!a.activeTurnId && !a.queue.length, 'busy_session');
+          if (c.kind === 'steer' || c.kind === 'interrupt') {
+            check(c.expectedTurnId === a.activeTurnId, 'turn_mismatch');
+            body.expectedTurnId = c.expectedTurnId;
+          }
+          if (c.kind === 'submit' || c.kind === 'steer') body.prompt = c.prompt;
+        }
+      }
+    } catch {
+      // No mutation has been sent.
+      return { status: 'rejected', code: 'stale' };
+    }
+    if (signal.aborted) return { status: 'rejected', code: 'stale' };
+    const reply = await this.#options.request(path, { method: 'POST', signal, body });
+    const result = response(reply.body);
+    if (![200, 201].includes(reply.status)) {
+      const code = result.error && response(result.error).code;
+      if (['stale_revision', 'turn_mismatch', 'managed_agent_detached'].includes(String(code))) {
+        return { status: 'rejected', code: 'stale' };
+      }
+      if (reply.status === 401 || reply.status === 403) return { status: 'rejected', code: 'denied' };
+      return { status: 'unknown' };
+    }
+    if (c.kind === 'action') {
+      check(result.id === requestId, 'action_receipt_id');
+      return { status: 'applied', requestId, event: parseEvent(result.event) };
+    }
+    const a = parseAgent(result.agent, this.projectId);
+    check(a.mode === 'fixture', 'unexpected_mode');
+    if (c.kind === 'open' || c.kind === 'resume') {
+      check(result.status === 'available' && result.mode === 'fixture', 'unconfirmed_session');
+      return { status: 'accepted', requestId, agent: a };
+    }
+    check(result.operation === c.kind, 'wrong_operation');
+    if (c.kind === 'interrupt') {
+      if (result.result !== 'requested') return { status: 'unknown' };
+      return { status: 'accepted', requestId, agent: a, turnId: c.expectedTurnId };
+    }
+    const receipt = response(result.result);
+    check(receipt.disposition === (c.kind === 'steer' ? 'steered' : 'started') &&
+      typeof receipt.turnId === 'string', 'unconfirmed_turn');
+    return { status: 'accepted', requestId, agent: a, turnId: receipt.turnId };
+  }
+}

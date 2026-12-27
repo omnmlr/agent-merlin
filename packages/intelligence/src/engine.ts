@@ -27,6 +27,8 @@ export class Intelligence {
   constructor(options: Options) {
     this.#registry = parseCatalog(options.catalog);
     this.#host = options.host;
+    check((!this.#host.actorId || this.#host.actorId === options.actorId) &&
+      (!this.#host.projectId || this.#host.projectId === options.projectId), "host_scope_mismatch");
     this.#authorize = options.authorize;
     this.#timeout = options.timeoutMs ?? 10000;
     check(Number.isSafeInteger(this.#timeout) && this.#timeout > 0 && this.#timeout <= 120000, 'invalid_timeout');

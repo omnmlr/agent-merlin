@@ -3,3 +3,4 @@ export type { Anchor, Command, Host, Job, Model, ModelContext, Next, Options, Ph
 export type { Trace } from './journal.ts';
 export { Intelligence } from './engine.ts';
 export type { Capture, Compilation } from './proof.ts';
+export { CoreHost, type CoreOptions, type CoreTransport } from './core.ts';
