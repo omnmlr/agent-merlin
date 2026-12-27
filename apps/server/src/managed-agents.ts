@@ -1,0 +1,399 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { FileSessionStore, openManagedCodex } from '@agent-merlin/agent-adapters';
+import type { AgentEvent, ApprovalCommand, ApprovalDecision, ApprovalPreview, CodexAdapter, LiveOpenOptions } from '@agent-merlin/agent-adapters';
+import { openFixtureCodex } from '@agent-merlin/agent-adapters/testing';
+import { CoreError, fail } from './errors.ts';
+import { publicAgentSnapshot } from './managed-events.ts';
+import { CoreStore } from './store.ts';
+import type { Authenticator, JsonObject, ManagedAgentRecord, ManagedAgentSnapshot, ManagedAgentState, ManagedOperationResponse, Principal } from './types.ts';
+import { asObject, fingerprint, id, jsonObject, onlyKeys, str } from './validation.ts';
+
+interface WorkerScope { projectId:string; workerId:string; workspaceRoot:string; requestTimeoutMs?:number; approvalTimeoutMs?:number }
+export interface FixtureManagedWorker extends WorkerScope {
+  /** Trusted host config only: synthetic subprocess never selected by live mode. */
+  command:string; args:string[]; fixtureEnv?:Record<string,string>;
+}
+export interface LiveManagedWorker extends WorkerScope {
+  authorization?:LiveOpenOptions['authorization'];
+  workerHome:string; codexHome:string; binary?:string; providerEnv?:Record<string,string>;
+}
+export type ManagedOperation='open'|'resume'|'submit'|'steer'|'queue'|'interrupt'|'advance'|'cancel-queued'|'detach'|'approval';
+export interface LiveOperationAuthorization {
+  actorId:string; projectId:string; workerId:string; sessionId:string|null; requestId:string; operation:ManagedOperation;
+  /** Hash of exact operation body, no plaintext prompt or command in the policy event. */
+  requestFingerprint:string;
+  expectedTurnId?:string; approvalId?:string; approvalDigest?:string; decision?:ApprovalDecision;
+}
+export type ManagedAgentsConfig=
+  | {mode:'fixture';stateDirectory:string;workers:readonly FixtureManagedWorker[]}
+  | {mode:'live';stateDirectory:string;workers:readonly LiveManagedWorker[];authorizeLiveOperation:(request:Readonly<LiveOperationAuthorization>)=>boolean|Promise<boolean>};
+
+interface Binding { worker:FixtureManagedWorker|LiveManagedWorker; root:string; bindingHash:string;workspaceHash:string }
+interface Connection { adapter:CodexAdapter; record:ManagedAgentRecord; lost:boolean; faulted:boolean }
+interface ApprovalGrant extends ApprovalCommand {projectId:string;sessionId:string;threadId:string;turnId:string;itemId:string;requestId:string}
+interface OperationContext {requestId:string;operation:ManagedOperation;body:JsonObject;fingerprint:string}
+function sha(value:string):string{return createHash('sha256').update(value).digest('hex');}
+function within(root:string,target:string):boolean{
+  const rel=relative(root,target);
+  return rel===''||!(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel));
+}
+function exactPrompt(v:unknown):string{return str(v,'prompt',24_000);}
+function exactTurn(v:unknown):string{
+  const turn=str(v,'expectedTurnId',180);
+  if(/[\x00-\x1f\x7f]/.test(turn))fail(400,'invalid_turn','Invalid expected turn ID');
+  return turn;
+}
+function approvalDigest(v:unknown):string{
+  if(typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v))fail(400,'invalid_digest','Approval digest must be exactly 64 lowercase hexadecimal characters');
+  return v;
+}
+
+function typedAdapterError(error:unknown):CoreError|null{
+  // Adapter's turn guard is checked in its own state serializer, not merely in the Core HTTP handler.
+  const e=error as {code?:string}|null;
+  if(e?.code==='TURN_MISMATCH')return new CoreError(409,'turn_mismatch','The selected turn is no longer active. Refresh the agent state before directing it.');
+  return error instanceof CoreError?error:null;
+}
+
+/**
+ * A single-process managed-session supervisor. An exclusive state-directory
+ * lock prevents a second Core from attaching to the same FileSessionStore;
+ * a durable unique workspace binding prevents a different thread becoming its
+ * writer. A crash leaves a lock requiring deliberate operator recovery.
+ */
+export class ManagedAgentManager {
+  private readonly core:CoreStore;
+  private readonly config:ManagedAgentsConfig;
+  private tail:Promise<unknown>=Promise.resolve();
+  private closing=false;
+  private stateDirectory:string|null=null;
+  private privateStore:FileSessionStore|null=null;
+  private lockHandle:FileHandle|null=null;
+  private lockToken:string|null=null;
+  private readonly connections=new Map<string,Connection>();
+  private readonly grants=new Map<string,ApprovalGrant>();
+  constructor(core:CoreStore,auth:Authenticator,config:ManagedAgentsConfig){
+    if(config.mode==='fixture'&&auth.mode!=='local-fixture')throw new Error('Managed fixture transport requires local fixture authentication');
+    if(config.mode==='live'&&(auth.mode!=='external'||typeof config.authorizeLiveOperation!=='function'))throw new Error('Live managed agents require external authentication and an explicit operator authorization policy');
+    if(!isAbsolute(config.stateDirectory))throw new Error('Managed-agent stateDirectory must be an absolute private directory');
+    const workers=new Set<string>();
+    for(const w of config.workers){
+      id(w.projectId,'worker.projectId');id(w.workerId,'worker.workerId');
+      if(!isAbsolute(w.workspaceRoot))throw new Error('Managed worker workspace must be an absolute dedicated directory');
+      const key=w.projectId+':'+w.workerId;
+      if(workers.has(key))throw new Error('Duplicate managed worker binding');
+      workers.add(key);
+      for(const duration of [w.requestTimeoutMs,w.approvalTimeoutMs])if(duration!==undefined&&(!Number.isSafeInteger(duration)||duration<100||duration>600_000))throw new Error('Managed worker timeout out of bounds');
+    }
+    this.core=core;this.config=config;
+  }
+  mode(){return this.config.mode;}
+  private execute<T>(fn:()=>Promise<T>):Promise<T>{
+    if(this.closing)return Promise.reject(new CoreError(503,'managed_agent_shutdown','Managed agents are shutting down'));
+    const next=this.tail.then(fn);
+    this.tail=next.catch(()=>{});
+    return next;
+  }
+  private async lease():Promise<FileSessionStore>{
+    if(this.privateStore)return this.privateStore;
+    await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
+    const root=await realpath(this.config.stateDirectory);
+    const info=await stat(root);
+    if(!info.isDirectory()||(info.mode&0o077)!==0)fail(503,'managed_state_not_private','Managed-agent state storage must be a private directory (0700)');
+    // Never create a private session store under the active repository/working directory.
+    const cwd=await realpath(process.cwd());
+    if(within(cwd,root)||within(root,cwd))fail(503,'managed_state_not_isolated','Managed-agent state directory must be separate from the Core working directory');
+    const file=join(root,'.merlin-managed-core.lock');
+    let handle:FileHandle;
+    try{handle=await open(file,'wx',0o600);}
+    catch{fail(409,'managed_writer_locked','Managed-agent state is already locked by another Core or requires explicit crash recovery');}
+    const token=randomUUID();
+    try{
+      await handle.writeFile(JSON.stringify({token,pid:process.pid})+'\n','utf8');await handle.sync();
+    }catch(error){await handle.close().catch(()=>{});await unlink(file).catch(()=>{});throw error;}
+    try{
+      const sessionDir=join(root,'sessions');await mkdir(sessionDir,{recursive:true,mode:0o700});
+      const resolved=await realpath(sessionDir),sessionInfo=await stat(resolved);
+      if(!within(root,resolved)||resolved===root||!sessionInfo.isDirectory()||(sessionInfo.mode&0o077)!==0)fail(503,'managed_state_not_private','Adapter session storage is not a private child directory');
+      this.lockHandle=handle;this.lockToken=token;this.stateDirectory=root;
+      this.privateStore=new FileSessionStore(resolved);return this.privateStore;
+    }catch(error){await handle.close().catch(()=>{});await unlink(file).catch(()=>{});throw error;}
+  }
+  private async binding(projectId:string,workerId:string):Promise<Binding>{
+    const worker=this.config.workers.find(w=>w.projectId===projectId&&w.workerId===workerId);
+    if(!worker)fail(404,'managed_worker_not_found','No operator-configured worker is available for this project');
+    let root:string;
+    try{root=await realpath(worker.workspaceRoot);if(!(await stat(root)).isDirectory())throw new Error('directory');}
+    catch{fail(503,'managed_worker_unavailable','Configured managed worker directory is unavailable');}
+    // Qualify topology before touching provider credentials or session state.
+    const coreRoot=await realpath(process.cwd());
+    if(within(coreRoot,root)||within(root,coreRoot))fail(503,'managed_workspace_not_isolated','Managed worker workspace must be separate from the trusted Core checkout');
+    await this.lease();
+    if(!this.stateDirectory||within(root,this.stateDirectory)||within(this.stateDirectory,root))fail(503,'managed_workspace_not_isolated','Managed worker workspace must be separate from private session storage');
+    return {worker,root,bindingHash:sha(JSON.stringify([this.config.mode,projectId,workerId,root])),workspaceHash:sha(root)};
+  }
+  private async authorize(who:Principal,projectId:string,workerId:string,sid:string|null,ctx:OperationContext,extras:Partial<LiveOperationAuthorization>={}):Promise<void>{
+    this.core.requireRole(projectId,who.id,['owner']);
+    if(this.config.mode==='fixture')return;
+    const worker=this.config.workers.find(w=>w.projectId===projectId&&w.workerId===workerId);
+    if(!worker||worker.authorization?.confirmed!==true)fail(503,'live_worker_not_authorized','Live worker has not been explicitly configured and authorized');
+    const request:LiveOperationAuthorization={actorId:who.id,projectId,workerId,sessionId:sid,requestId:ctx.requestId,operation:ctx.operation,requestFingerprint:ctx.fingerprint,...extras};
+    let allowed=false;
+    try{allowed=(await this.config.authorizeLiveOperation(Object.freeze(request)))===true;}
+    catch{/* fail closed */}
+    if(!allowed)fail(403,'live_operation_not_authorized','Operator policy denied this live managed-agent operation');
+    this.core.requireRole(projectId,who.id,['owner']);
+  }
+  private operation(operation:ManagedOperation,body:unknown,allowed:readonly string[]):OperationContext{
+    const o=asObject(body);onlyKeys(o,['requestId',...allowed]);
+    const requestId=id(o.requestId,'requestId');
+    const normalized=jsonObject(o);
+    return {requestId,operation,body:normalized,fingerprint:fingerprint(normalized)};
+  }
+  private replayResponse(response:ManagedOperationResponse):ManagedOperationResponse{
+    return {...response,body:{...response.body,replayed:true}};
+  }
+  /** This wraps only operations with already validated scope/authorization.
+   * Pending/ambiguous receipts survive a Core restart and cannot submit twice. */
+  private async guarded(projectId:string,who:Principal,sid:string|null,ctx:OperationContext,fn:()=>Promise<ManagedOperationResponse>):Promise<ManagedOperationResponse>{
+    const earlier=this.core.beginManagedOperation(projectId,who.id,ctx.requestId,ctx.operation,sid,ctx.fingerprint);
+    if(earlier)return this.replayResponse(earlier);
+    try{
+      const result=await fn();
+      const safe={httpStatus:result.httpStatus,body:jsonObject({...result.body,replayed:false})};
+      this.core.completeManagedOperation(projectId,ctx.requestId,safe);
+      return safe;
+    }catch(error){
+      const known=typedAdapterError(error);
+      // Known preconditions fail before a provider side effect; the typed
+      // turn guard is enforced inside the adapter serializer. Preserve their
+      // exact rejection receipt without pretending uncertain outcomes failed.
+      const rejectedBeforeRpc=new Set(['turn_mismatch','managed_workspace_claimed','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_state_not_private','managed_state_not_isolated','managed_workspace_not_isolated','managed_writer_locked','managed_approval_not_found','approval_digest_mismatch','approval_not_supported']);
+      if(known&&rejectedBeforeRpc.has(known.code)){
+        const result={httpStatus:known.status,body:jsonObject({error:{code:known.code,message:known.message},replayed:false})};
+        this.core.completeManagedOperation(projectId,ctx.requestId,result);return result;
+      }
+      this.core.uncertainManagedOperation(projectId,ctx.requestId);
+      // Do not expose raw provider exception text, paths, command details or credentials.
+      if(known)throw known;
+      fail(409,'managed_operation_uncertain','Operation failed or its outcome is unknown. Inspect the agent state; do not blindly repeat it.');
+    }
+  }
+  private state(record:ManagedAgentRecord):ManagedAgentState{
+    const connection=this.connections.get(record.snapshot.sessionId);
+    const connected=connection&&!connection.lost&&!connection.faulted;
+    // A durable phase is evidence of the most recently observed provider state;
+    // without an attached connection it is not an assertion the turn still runs.
+    return {...record.snapshot,providerVerified:connected?connection.adapter.snapshot().providerVerified:false,
+      connection:connected?'attached':connection?'lost':'detached'};
+  }
+  list(projectId:string,who:Principal){
+    this.core.requireRole(projectId,who.id,['owner']);
+    return {enabled:true,mode:this.config.mode,workers:this.config.workers.filter(w=>w.projectId===projectId).map(w=>({id:w.workerId,mode:this.config.mode})),agents:this.core.listManagedAgents(projectId).map(r=>this.state(r))};
+  }
+  get(projectId:string,who:Principal,sid:string):ManagedAgentState{
+    this.core.requireRole(projectId,who.id,['owner']);
+    return this.state(this.core.getManagedAgent(projectId,sid));
+  }
+  private liveConnection(projectId:string,sid:string):Connection{
+    this.core.getManagedAgent(projectId,sid);
+    const c=this.connections.get(sid);
+    if(!c||c.lost||c.faulted)fail(409,'managed_agent_detached','Managed agent is not connected. Reattach and reconcile before sending work.');
+    return c;
+  }
+  private async openConnection(projectId:string,who:Principal,binding:Binding,resume?:ManagedAgentRecord):Promise<ManagedOperationResponse>{
+    const store=await this.lease();
+    const worker=binding.worker;
+    let seenCreatedOrResumed=false;
+    let sinkFault=false;
+    let disconnected=false;
+    let connectionVerified=false;
+    let openedId:string|undefined=resume?.snapshot.sessionId;
+    let sinkTail:Promise<unknown>=Promise.resolve();
+    const ingest=async(event:AgentEvent)=>{
+      try{
+        const sid=id(event.payload.sessionId,'sessionId');
+        if(openedId&&openedId!==sid)fail(403,'managed_scope_mismatch','Worker emitted another managed session');
+        openedId=sid;
+        const privateRecord=await store.load(sid);
+        if(!privateRecord||privateRecord.projectId!==projectId||privateRecord.workerId!==worker.workerId||privateRecord.workspaceRoot!==binding.root||privateRecord.mode!==this.config.mode)
+          fail(403,'managed_scope_mismatch','Worker record does not belong to configured scope');
+        if(event.type==='agent.turn.completed'&&event.source==='agent'&&privateRecord.mode==='live')connectionVerified=true;
+        if(event.type==='agent.connection.disconnected'||event.type==='agent.authorization.changed'){
+          disconnected=true;connectionVerified=false;
+          const attached=this.connections.get(sid);if(attached)attached.lost=true;
+        }
+        const snapshot=publicAgentSnapshot(privateRecord,connectionVerified);
+        const record:ManagedAgentRecord={snapshot,ownerId:who.id,bindingHash:binding.bindingHash,workspaceHash:binding.workspaceHash};
+        this.core.ingestManagedAdapterEvent(record,event);
+        if(event.type==='agent.session.created'||event.type==='agent.session.resumed')seenCreatedOrResumed=true;
+        const attached=this.connections.get(sid);if(attached)attached.record=record;
+      }catch(error){
+        sinkFault=true;
+        if(openedId){const attached=this.connections.get(openedId);if(attached)attached.faulted=true;}
+        throw error; // adapter must stop scheduling more work if event persistence fails.
+      }
+    };
+    const onEvent=(event:AgentEvent):Promise<void>=>{
+      const next=sinkTail.then(()=>ingest(event));
+      sinkTail=next.catch(()=>{});
+      return next;
+    };
+    const authorizeApproval=(request:Parameters<NonNullable<LiveOpenOptions['authorizeApproval']>>[0]):boolean=>{
+      const grant=this.grants.get(request.approvalId);
+      if(!grant||grant.actorId!==request.actorId||grant.expectedDigest!==request.expectedDigest||grant.decision!==request.decision||
+        grant.projectId!==request.projectId||grant.sessionId!==request.sessionId||grant.threadId!==request.threadId||grant.turnId!==request.turnId||grant.itemId!==request.itemId||
+        request.projectId!==projectId||request.actorId!==who.id||this.core.role(projectId,request.actorId)!=='owner')return false;
+      this.grants.delete(grant.approvalId); // one exact operation; no session approval.
+      return true;
+    };
+    const common={projectId,workerId:worker.workerId,workspaceRoot:binding.root,store,resumeSessionId:resume?.snapshot.sessionId,onEvent,authorizeApproval,requestTimeoutMs:worker.requestTimeoutMs,approvalTimeoutMs:worker.approvalTimeoutMs,includeAssistantText:false};
+    const result=this.config.mode==='fixture'
+      ?await openFixtureCodex({...common,fixture:true,command:(worker as FixtureManagedWorker).command,args:(worker as FixtureManagedWorker).args,fixtureEnv:(worker as FixtureManagedWorker).fixtureEnv})
+      :await openManagedCodex({...common,authorization:(worker as LiveManagedWorker).authorization,workerHome:(worker as LiveManagedWorker).workerHome,codexHome:(worker as LiveManagedWorker).codexHome,binary:(worker as LiveManagedWorker).binary,providerEnv:(worker as LiveManagedWorker).providerEnv});
+    if(result.status==='unavailable')return {httpStatus:503,body:{status:'unavailable',mode:result.mode,reason:result.reason,message:'Managed Codex is unavailable; inspect the configured worker. No fixture fallback.'}};
+    const adapter=result.adapter;const sid=adapter.snapshot().sessionId;
+    await sinkTail;
+    if(!seenCreatedOrResumed||sinkFault||disconnected||openedId!==sid){
+      await adapter.close().catch(()=>{});
+      fail(503,'managed_event_persistence_failed','Managed worker could not be attached with durable observable state');
+    }
+    const record=this.core.getManagedAgent(projectId,sid);
+    this.connections.set(sid,{adapter,record,lost:false,faulted:false});
+    return {httpStatus:resume?200:201,body:{status:'available',mode:result.mode,verification:result.verification,agent:jsonObject(this.state(record))}};
+  }
+  open(projectId:string,who:Principal,raw:unknown):Promise<ManagedOperationResponse>{
+    this.core.requireRole(projectId,who.id,['owner']);
+    const ctx=this.operation('open',raw,['workerId']);
+    const workerId=id(ctx.body.workerId,'workerId');
+    return this.execute(async()=>{
+      const worker=this.config.workers.find(w=>w.projectId===projectId&&w.workerId===workerId);
+      if(!worker)fail(404,'managed_worker_not_found','No operator-configured worker is available for this project');
+      await this.authorize(who,projectId,workerId,null,ctx);
+      return this.guarded(projectId,who,null,ctx,async()=>{
+        const binding=await this.binding(projectId,workerId);
+        if(this.core.findManagedWorkspace(binding.workspaceHash))fail(409,'managed_workspace_claimed','This workspace has an owned managed session. Reattach that session instead.');
+        return this.openConnection(projectId,who,binding);
+      });
+    });
+  }
+  resume(projectId:string,who:Principal,sid:string,raw:unknown):Promise<ManagedOperationResponse>{
+    this.core.requireRole(projectId,who.id,['owner']);
+    const ctx=this.operation('resume',raw,[]);
+    return this.execute(async()=>{
+      const original=this.core.getManagedAgent(projectId,sid);
+      if(original.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+      await this.authorize(who,projectId,original.snapshot.workerId,sid,ctx);
+      return this.guarded(projectId,who,sid,ctx,async()=>{
+        const binding=await this.binding(projectId,original.snapshot.workerId);
+        if(binding.bindingHash!==original.bindingHash||binding.workspaceHash!==original.workspaceHash||original.snapshot.mode!==this.config.mode)fail(403,'managed_scope_mismatch','Operator worker binding changed; original session will not be attached');
+        const attached=this.connections.get(sid);
+        if(attached&&!attached.lost&&!attached.faulted)return {httpStatus:200,body:{status:'available',mode:original.snapshot.mode,agent:jsonObject(this.state(this.core.getManagedAgent(projectId,sid)))}};
+        if(attached){await attached.adapter.close();this.connections.delete(sid);}
+        return this.openConnection(projectId,who,binding,original);
+      });
+    });
+  }
+  control(projectId:string,who:Principal,sid:string,operation:Exclude<ManagedOperation,'open'|'resume'|'approval'>,raw:unknown):Promise<ManagedOperationResponse>{
+    this.core.requireRole(projectId,who.id,['owner']);
+    const allowed=operation==='submit'?['prompt']:operation==='steer'||operation==='queue'?['prompt','expectedTurnId']:operation==='interrupt'?['expectedTurnId']:operation==='cancel-queued'?['submissionId']:[];
+    const ctx=this.operation(operation,raw,allowed);
+    const prompt=operation==='submit'||operation==='steer'||operation==='queue'?exactPrompt(ctx.body.prompt):undefined;
+    const turn=operation==='steer'||operation==='queue'||operation==='interrupt'?exactTurn(ctx.body.expectedTurnId):undefined;
+    const submissionId=operation==='cancel-queued'?id(ctx.body.submissionId,'submissionId'):undefined;
+    return this.execute(async()=>{
+      const original=this.core.getManagedAgent(projectId,sid);
+      if(original.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+      await this.authorize(who,projectId,original.snapshot.workerId,sid,ctx,{expectedTurnId:turn});
+      return this.guarded(projectId,who,sid,ctx,async()=>{
+        if(operation==='detach'){
+          const c=this.connections.get(sid);
+          if(c)await this.detach(c);
+          return {httpStatus:200,body:{operation,agent:jsonObject(this.state(this.core.getManagedAgent(projectId,sid)))}};
+        }
+        const connection=this.liveConnection(projectId,sid);const adapter=connection.adapter;
+        let result:unknown;
+        if(operation==='submit')result=await adapter.submit(prompt!,{mode:'start'});
+        else if(operation==='steer'||operation==='queue'){
+          const options={mode:operation,expectedTurnId:turn!} as const;
+          result=await adapter.submit(prompt!,options);
+        }
+        else if(operation==='interrupt') {
+          // Exact expectedTurnId inside the adapter serializer, not merely a racy Core check.
+          result=await adapter.interrupt(turn!);
+        }
+        else if(operation==='advance')result=await adapter.advanceQueue();
+        else if(operation==='cancel-queued')result=await adapter.cancelQueued(submissionId!);
+        else fail(404,'not_found','Unknown managed agent operation');
+        if(connection.faulted)fail(503,'managed_event_persistence_failed','Managed worker event persistence failed; reconnect before sending more work');
+        const snapshot=this.core.getManagedAgent(projectId,sid);
+        return {httpStatus:200,body:jsonObject({operation,result,agent:this.state(snapshot)})};
+      });
+    });
+  }
+  approval(projectId:string,who:Principal,sid:string,approvalId:string):ApprovalPreview{
+    this.core.requireRole(projectId,who.id,['owner']);
+    const record=this.core.getManagedAgent(projectId,sid);
+    if(record.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+    const preview=this.liveConnection(projectId,sid).adapter.getPendingApproval(approvalId);
+    if(!preview||preview.projectId!==projectId||preview.sessionId!==sid||Date.parse(preview.expiresAt)<=Date.now())fail(404,'managed_approval_not_found','Active managed approval not found');
+    return preview;
+  }
+  decide(projectId:string,who:Principal,sid:string,approvalId:string,raw:unknown):Promise<ManagedOperationResponse>{
+    this.core.requireRole(projectId,who.id,['owner']);
+    const ctx=this.operation('approval',raw,['expectedDigest','decision']);
+    // Path component is part of idempotency binding, not an interchangeable operation.
+    ctx.fingerprint=fingerprint(jsonObject({approvalId,body:ctx.body}));
+    const digest=approvalDigest(ctx.body.expectedDigest);
+    const decision=ctx.body.decision;
+    if(decision!=='accept'&&decision!=='decline'&&decision!=='cancel')fail(400,'invalid_decision','Approval decision must be accept, decline or cancel once');
+    return this.execute(async()=>{
+      const record=this.core.getManagedAgent(projectId,sid);
+      if(record.ownerId!==who.id)fail(403,'managed_scope_mismatch','Managed agent owner differs');
+      await this.authorize(who,projectId,record.snapshot.workerId,sid,ctx,{approvalId,approvalDigest:digest,decision});
+      return this.guarded(projectId,who,sid,ctx,async()=>{
+        const preview=this.approval(projectId,who,sid,approvalId);
+        if(preview.digest!==digest)fail(409,'approval_digest_mismatch','Approval digest does not match the pending operation');
+        if(decision==='accept'&&!preview.canAccept)fail(403,'approval_not_supported','This operation cannot be accepted by the current adapter');
+        const connection=this.liveConnection(projectId,sid);
+        const grant:ApprovalGrant={approvalId,expectedDigest:digest,decision,actorId:who.id,projectId,sessionId:sid,threadId:preview.threadId,turnId:preview.turnId,itemId:preview.itemId,requestId:ctx.requestId};
+        this.grants.set(approvalId,grant);
+        try{
+          await connection.adapter.decideApproval({approvalId,expectedDigest:digest,decision,actorId:who.id});
+        }finally{this.grants.delete(approvalId);}
+        if(connection.faulted)fail(503,'managed_event_persistence_failed','Approval outcome could not be recorded');
+        return {httpStatus:200,body:{status:'decision-sent',approvalId,decision,agent:jsonObject(this.state(this.core.getManagedAgent(projectId,sid)))}};
+      });
+    });
+  }
+  private async detach(connection:Connection):Promise<void>{
+    const record=connection.record;
+    const sid=record.snapshot.sessionId;await connection.adapter.close();
+    const state=await (await this.lease()).load(sid);
+    if(!state)fail(503,'managed_session_unavailable','Private managed record is unavailable');
+    this.core.recordManagedDetach({...record,snapshot:publicAgentSnapshot(state,false)});
+    this.connections.delete(sid);
+  }
+  async close():Promise<void>{
+    if(this.closing)return;
+    this.closing=true;
+    await this.tail.catch(()=>{});
+    this.grants.clear();
+    let failed=false;
+    for(const connection of this.connections.values())try{await this.detach(connection);}catch{failed=true;await connection.adapter.close().catch(()=>{});}
+    this.connections.clear();
+    if(this.lockHandle&&this.stateDirectory&&this.lockToken){
+      const lock=join(this.stateDirectory,'.merlin-managed-core.lock');
+      await this.lockHandle.close().catch(()=>{});
+      // If shutdown/reconciliation failed, leave the lease rather than letting
+      // another process make an unsafe automatic assumption about the worker.
+      if(!failed){
+        try{const content=JSON.parse(await readFile(lock,'utf8'));if(content.token===this.lockToken)await unlink(lock);}catch{/* explicit recovery needed */}
+      }
+    }
+    this.privateStore=null;
+  }
+}

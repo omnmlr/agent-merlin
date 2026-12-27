@@ -5,6 +5,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { CoreError, fail } from './errors.ts';
 import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
+import { ManagedAgentManager } from './managed-agents.ts';
+import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts';
 import { isMessageFixtureAction, makeMessageFixture, messageFixtureActions } from './message-fixture.ts';
 import { asObject, id, MAX_BODY_BYTES, onlyKeys, revision, str, surface as parseSurface } from './validation.ts';
 import type { Authenticator, Event, Principal, RegisteredAction, Surface } from './types.ts';
@@ -14,6 +16,8 @@ export interface CoreServerOptions {
   auth:Authenticator;
   actions?:ReadonlyMap<string,RegisteredAction>;
   allowedOrigins?:readonly string[];
+  /** Explicit trusted operator configuration. Default OFF. */
+  managedAgents?:ManagedAgentsConfig;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -82,6 +86,7 @@ async function readBody(req:IncomingMessage):Promise<Record<string,unknown>> {
 export function createCoreServer(options:CoreServerOptions) {
   const {store,auth}=options;
   const fixtureMode=auth.mode==='local-fixture';
+  const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
   const registry=new Map<string,RegisteredAction>();
   if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
   for(const [key,handler] of options.actions??[]) {
@@ -181,7 +186,7 @@ export function createCoreServer(options:CoreServerOptions) {
         res.statusCode=204;res.setHeader('Access-Control-Allow-Methods','GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type, Last-Event-ID');res.end();return;
       }
-      if(req.method==='GET'&&path==='/health'){responseJSON(res,200,{ok:true,authMode:auth.mode,fixture:fixtureMode});return;}
+      if(req.method==='GET'&&path==='/health'){responseJSON(res,200,{ok:true,authMode:auth.mode,fixture:fixtureMode,managedAgentMode:managed?.mode()??'disabled'});return;}
       const who=await authenticate(req.headers);
       if(req.method==='GET'&&path==='/api/whoami'){responseJSON(res,200,{principal:who,authMode:auth.mode});return;}
       if(path==='/api/projects'){
@@ -225,6 +230,43 @@ export function createCoreServer(options:CoreServerOptions) {
         store.requireRole(projectId,who.id,['owner']);
         const body=await readBody(req);onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
+      }
+      if(parts[4]==='agents'){
+        // Project members can see bounded activity events, but the manager's
+        // control/state/approval endpoints require the actual project owner.
+        store.requireRole(projectId,who.id,['owner']);
+        if(req.method==='GET'&&parts.length===5){
+          responseJSON(res,200,managed?managed.list(projectId,who):{enabled:false,mode:'disabled',workers:[],agents:store.listManagedAgents(projectId).map(r=>({...r.snapshot,providerVerified:false,connection:'detached'}))});return;
+        }
+        if(req.method==='POST'&&parts.length===5){
+          if(!managed)fail(503,'managed_agents_disabled','Managed agents are disabled until explicitly configured');
+          const result=await managed.open(projectId,who,await readBody(req));
+          responseJSON(res,result.httpStatus,result.body);return;
+        }
+        if(!parts[5])fail(404,'not_found','Not found');
+        const sid=id(decodePath(parts[5]),'sessionId');
+        if(req.method==='GET'&&parts.length===6){
+          responseJSON(res,200,{agent:managed?managed.get(projectId,who,sid):{...store.getManagedAgent(projectId,sid).snapshot,providerVerified:false,connection:'detached'}});return;
+        }
+        if(!managed)fail(503,'managed_agents_disabled','Managed agents are disabled until explicitly configured');
+        if(req.method==='POST'&&parts.length===7&&parts[6]==='resume'){
+          const result=await managed.resume(projectId,who,sid,await readBody(req));
+          responseJSON(res,result.httpStatus,result.body);return;
+        }
+        if(req.method==='POST'&&parts.length===7&&['submit','steer','queue','interrupt','advance','cancel-queued','detach'].includes(parts[6]??'')){
+          const op=parts[6] as Exclude<ManagedOperation,'open'|'resume'|'approval'>;
+          const result=await managed.control(projectId,who,sid,op,await readBody(req));
+          responseJSON(res,result.httpStatus,result.body);return;
+        }
+        if(parts[6]==='approvals'&&parts[7]){
+          const approvalId=id(decodePath(parts[7]),'approvalId');
+          if(req.method==='GET'&&parts.length===8){responseJSON(res,200,{approval:managed.approval(projectId,who,sid,approvalId)});return;}
+          if(req.method==='POST'&&parts[8]==='decide'&&parts.length===9){
+            const result=await managed.decide(projectId,who,sid,approvalId,await readBody(req));
+            responseJSON(res,result.httpStatus,result.body);return;
+          }
+        }
+        fail(404,'not_found','Not found');
       }
       if(parts[4]==='members'&&parts.length===5){
         store.requireRole(projectId,who.id,['owner']);
@@ -338,8 +380,9 @@ export function createCoreServer(options:CoreServerOptions) {
   });
 
   return {
-    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,
     async stop():Promise<void>{
+      await managed?.close();
       for(const close of [...liveClosers])close();
       for(const ws of wss.clients)ws.terminate();
       await new Promise<void>((resolve)=>wss.close(()=>resolve()));
