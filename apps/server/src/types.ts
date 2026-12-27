@@ -27,3 +27,34 @@ export interface ActionOutcome { state?: JsonObject; result: JsonObject }
 export type ActionHandler = (input: Readonly<JsonObject>, surface: Readonly<Surface>) => ActionOutcome;
 export interface RegisteredAction { mutates: boolean; handle: ActionHandler }
 export interface ActionReceipt { id: string; surface: Surface; result: JsonObject; event: Event; replayed: boolean }
+
+
+/** The private adapter record stays in FileSessionStore. Core stores only
+ * this bounded public snapshot and the operator-owned worker binding hashes. */
+export interface ManagedAgentSnapshot {
+  provider: 'codex';
+  mode: 'fixture' | 'live';
+  sessionId: string;
+  projectId: string;
+  workerId: string;
+  threadId: string;
+  activeTurnId: string | null;
+  lastTurnId: string | null;
+  phase: 'idle' | 'starting' | 'running' | 'cancel-requested' | 'completed' | 'failed' | 'interrupted' | 'disconnected' | 'uncertain';
+  queue: {id:string; status:'queued'|'dispatching'|'uncertain'}[];
+  updatedAt: string;
+  providerVerified: boolean;
+}
+export interface ManagedAgentRecord {
+  snapshot: ManagedAgentSnapshot;
+  ownerId: string;
+  bindingHash: string;
+  workspaceHash: string;
+}
+export interface ManagedAgentState extends ManagedAgentSnapshot {
+  connection: 'attached' | 'detached' | 'lost';
+}
+export interface ManagedOperationResponse {
+  httpStatus: number;
+  body: JsonObject;
+}

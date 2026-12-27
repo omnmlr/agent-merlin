@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { openManagedCodex, FileSessionStore } from "../src/index.ts";
+import { openManagedCodex, FileSessionStore, TurnMismatchError } from "../src/index.ts";
 import { openFixtureCodex } from "../src/testing.ts";
 import type { AgentEvent, AdapterOpenOptions, ApprovalAuthorizer } from "../src/types.ts";
 import type { CodexAdapter } from "../src/codex.ts";
@@ -102,14 +102,120 @@ test("queue dispatches only after terminal completion; steer uses expected runni
 
 test("interrupt is distinct from terminal confirmation and holds queued work",async(t)=>{
   const s=await setup(t);const a=await s.adapter();
-  await a.submit("hold");const queued=await a.submit("not yet",{mode:"queue"});
-  assert.equal(await a.interrupt(),"requested");
+  const first=await a.submit("hold");const queued=await a.submit("not yet",{mode:"queue",expectedTurnId:first.turnId!});
+  assert.equal(await a.interrupt(first.turnId!),"requested");
   await until(()=>a.snapshot().phase==="interrupted");
   const names=s.events.map(e=>e.type);
   assert.ok(names.indexOf("agent.turn.cancelRequested")<names.indexOf("agent.turn.interrupted"));
   assert.equal(a.snapshot().queue[0]?.id,queued.submissionId);
   assert.equal((await s.trace()).filter(w=>w.method==="turn/start").length,1);
   await a.advanceQueue();await until(()=>a.snapshot().phase==="completed");
+});
+
+
+// Test the actual exported error, including the stable machine-readable code used by Core.
+function isTurnMismatch(error: unknown): boolean {
+  return error instanceof TurnMismatchError && error.code === "TURN_MISMATCH";
+}
+
+test("bound steer, queue and interrupt cannot silently start work from an idle or terminal turn",async(t)=>{
+  const s=await setup(t); const a=await s.adapter();
+  await assert.rejects(a.submit("stale queue",{mode:"queue",expectedTurnId:"old-turn"}),isTurnMismatch);
+  await assert.rejects(a.submit("stale steer",{mode:"steer",expectedTurnId:"old-turn"}),isTurnMismatch);
+  await assert.rejects(a.interrupt("old-turn"),isTurnMismatch);
+  await assert.rejects(a.submit("invalid",{mode:"start",expectedTurnId:"old-turn"}),/applies only/);
+  assert.equal(a.snapshot().phase,"idle");
+  assert.ok(!(await s.trace()).some(w=>w.method?.startsWith("turn/")));
+  const first=await a.submit("build");
+  await until(()=>a.snapshot().phase==="completed"&&s.events.some(e=>e.type==="agent.turn.completed"));
+  await assert.rejects(a.submit("old queue",{mode:"queue",expectedTurnId:first.turnId!}),isTurnMismatch);
+  await assert.rejects(a.submit("old steer",{mode:"steer",expectedTurnId:first.turnId!}),isTurnMismatch);
+  await assert.rejects(a.interrupt(first.turnId!),isTurnMismatch);
+  assert.equal(await a.interrupt(),"already-terminal"); // explicit legacy, unbound call
+  assert.equal(a.snapshot().phase,"completed");
+  assert.equal(a.snapshot().queue.length,0);
+  assert.equal((await s.trace()).filter(w=>w.method?.startsWith("turn/")).length,1);
+});
+
+test("turn-bound mutations recheck inside serializer after queued turn advances",async(t)=>{
+  const s=await setup(t); const a=await s.adapter();
+  const first=await a.submit("hold"); const oldTurn=first.turnId!;
+  const queued=await a.submit("hold",{mode:"queue",expectedTurnId:oldTurn});
+  assert.equal(queued.disposition,"queued");
+  // Pause the durable terminal write before persistedState is updated. At the
+  // moment stale actions are submitted, the public snapshot still says oldTurn
+  // is running. They must be checked only once the serialized new turn begins.
+  const save=s.store.save.bind(s.store);
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  let blocked=false;
+  s.store.save=async(record)=>{
+    if(record.phase==="completed"&&record.lastTurnId===oldTurn){
+      blocked=true;
+      await gate;
+    }
+    await save(record);
+  };
+  try {
+    assert.equal((await a.submit("finish",{mode:"steer",expectedTurnId:oldTurn})).turnId,oldTurn);
+    await until(()=>blocked);
+    assert.equal(a.snapshot().phase,"running");
+    assert.equal(a.snapshot().activeTurnId,oldTurn);
+    const stale=Promise.all([
+      assert.rejects(a.submit("stale steer",{mode:"steer",expectedTurnId:oldTurn}),isTurnMismatch),
+      assert.rejects(a.submit("stale queue",{mode:"queue",expectedTurnId:oldTurn}),isTurnMismatch),
+      assert.rejects(a.interrupt(oldTurn),isTurnMismatch)
+    ]);
+    release();
+    await stale;
+    const current=a.snapshot();
+    assert.equal(current.phase,"running");
+    assert.notEqual(current.activeTurnId,oldTurn);
+    assert.ok(current.activeTurnId);
+    assert.equal(current.queue.length,0);
+    const wire=await s.trace();
+    assert.equal(wire.filter(w=>w.method==="turn/start").length,2);
+    assert.equal(wire.filter(w=>w.method==="turn/steer").length,1);
+    assert.equal(wire.filter(w=>w.method==="turn/interrupt").length,0);
+    assert.equal(s.events.filter(e=>e.type==="agent.turn.completed").length,1);
+    assert.equal(s.events.filter(e=>e.type==="agent.submission.queued").length,1);
+    // Explicitly bound requests for the actual new turn still succeed.
+    await a.submit("new queue",{mode:"queue",expectedTurnId:current.activeTurnId});
+    await a.submit("do not finish",{mode:"steer",expectedTurnId:current.activeTurnId});
+    assert.equal(await a.interrupt(current.activeTurnId),"requested");
+    await until(()=>a.snapshot().phase==="interrupted");
+    assert.equal(a.snapshot().queue.length,1);
+    const after=await s.trace();
+    assert.equal(after.filter(w=>w.method==="turn/steer")[1]?.params.expectedTurnId,current.activeTurnId);
+    assert.equal(after.filter(w=>w.method==="turn/interrupt")[0]?.params.turnId,current.activeTurnId);
+  } finally {release();}
+});
+
+test("repeated bound interrupt shares one acknowledgement without claiming a terminal outcome",async(t)=>{
+  const s=await setup(t,{flags:"ack-only-interrupt"}); const a=await s.adapter();
+  const {turnId}=await a.submit("hold");
+  const outcomes=await Promise.all([a.interrupt(turnId!),a.interrupt(turnId!)]);
+  assert.deepEqual(outcomes,["requested","requested"]);
+  assert.equal(await a.interrupt(turnId!),"requested");
+  await assert.rejects(a.interrupt("wrong-turn"),isTurnMismatch);
+  assert.equal(a.snapshot().phase,"cancel-requested");
+  assert.equal(a.snapshot().activeTurnId,turnId);
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/interrupt").length,1);
+  assert.equal(s.events.filter(e=>e.type==="agent.turn.cancelRequested").length,1);
+  assert.equal(s.events.filter(e=>e.type==="agent.turn.cancelAcknowledged").length,1);
+  assert.ok(!s.events.some(e=>e.type==="agent.turn.interrupted"||e.type==="agent.turn.completed"));
+});
+
+test("lost bound interrupt remains uncertain and is not reissued",async(t)=>{
+  const s=await setup(t,{flags:"lost-interrupt",timeout:250}); const a=await s.adapter();
+  const {turnId}=await a.submit("hold");
+  const outcomes=await Promise.all([a.interrupt(turnId!),a.interrupt(turnId!)]);
+  assert.deepEqual(outcomes,["uncertain","uncertain"]);
+  assert.equal(await a.interrupt(turnId!),"uncertain");
+  assert.equal(a.snapshot().phase,"cancel-requested");
+  assert.equal((await s.trace()).filter(w=>w.method==="turn/interrupt").length,1);
+  assert.equal(s.events.filter(e=>e.type==="agent.turn.cancelUncertain").length,1);
+  assert.ok(!s.events.some(e=>e.type==="agent.turn.interrupted"||e.type==="agent.turn.completed"));
 });
 
 test("durable managed IDs resume exact thread and reject cross-project/worker scope before spawn",async(t)=>{

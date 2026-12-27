@@ -8,7 +8,7 @@ The first implementation uses the documented newline-delimited JSON-RPC app-serv
 
 - Long-lived subprocess transport with `initialize` / `initialized`, checked account status, bounded JSON lines and pending RPCs, timeouts, and explicit disconnects.
 - `thread/start` and `thread/resume` for **Merlin-owned** sessions. A resume uses a Merlin-generated session ID stored against its project, worker, workspace and dedicated home binding. No arbitrary thread lookup, personal history, or attachment to unrelated desktop sessions.
-- `turn/start`, active-turn-preconditioned `turn/steer`, and `turn/interrupt`. A local explicit queue advances only after confirmed successful completion, not after interruption or failure. Unknown admission/steer outcomes are not automatically replayed. A resumed queue is held until an explicit advance or subsequent authorized submission.
+- `turn/start`, active-turn-preconditioned `turn/steer`, and `turn/interrupt`. Core can bind steer, queue and interrupt to the exact turn the user saw. The precondition is checked inside the adapter serializer before any effect. Repeated cancellation of the same pending turn reuses the original request's outcome. A local explicit queue advances only after confirmed successful completion, not after interruption or failure. Unknown admission/steer outcomes are not automatically replayed. A resumed queue is held until an explicit advance or subsequent authorized submission.
 - Observable project-local turn and item lifecycle, safe metadata for file changes and commands, assistant text *opt-in only* for a private project event stream; raw chain-of-thought, tool arguments/results, private prompts, raw command output, raw diffs, and unrelated threads are never forwarded by the mapper.
 - Separate, in-memory one-time command approval previews, exact digest binding and injected Core owner authorization. No session-wide approval, policy amendment, or auto-approval. Incomplete file/network approvals cannot be accepted in v0; unknown server requests are explicitly rejected; expired approvals are cancelled.
 - Atomic, private session snapshots with `FileSessionStore`. Core must enforce one writer/lease per managed session; this is not a distributed lock or job scheduler.
@@ -47,14 +47,18 @@ if (opened.status === "unavailable") {
   // Store session.sessionId. Send prompts only with explicit authorization
   // to consume the configured Codex plan/model usage:
   const admission = await opened.adapter.submit("Inspect this isolated project");
-  // Later: submit("... ", {mode:"steer"}) or {mode:"queue"}.
+  // Later, bind user-directed actions to the active turn ID displayed by the UI.
+  // submit("... ", {mode:"steer", expectedTurnId: observedTurnId})
+  // submit("... ", {mode:"queue", expectedTurnId: observedTurnId})
+  // interrupt(observedTurnId)
   // Admission/interrupt acknowledgement is not turn completion.
 }
 ```
 
 - `snapshot()`: durable session metadata; queue messages are not included in the public snapshot. `providerVerified` is false at setup; it only becomes true after the adapter observes a completed live turn in the current connection.
-- `submit(prompt, {mode:"start" | "steer" | "queue"})`: start a turn if no active turn, explicitly steer a confirmed active turn, or queue for completion. No fallback from unsupported steer to a new prompt.
-- `interrupt()`: reports `requested`, `already-terminal`, or `uncertain`; the actual outcome comes from `agent.turn.completed`, `agent.turn.interrupted` or `agent.turn.failed`.
+- `submit(prompt, {mode:"start" | "steer" | "queue", expectedTurnId?: string})`: start a turn if no active turn, explicitly steer a confirmed active turn, or queue for completion. No fallback from unsupported steer to a new prompt. A bound queue is strictly a queue action, never a fresh turn. `expectedTurnId` does not apply to start.
+- `interrupt(expectedTurnId?: string)`: reports `requested`, `already-terminal`, or `uncertain`; the actual outcome comes from `agent.turn.completed`, `agent.turn.interrupted` or `agent.turn.failed`. Same-turn cancellation requests while cancel-requested share the first acknowledgement/uncertainty, with no duplicate RPC.
+- **Core must require the observed turn ID for every user-directed steer, queue or interrupt.** A stale or terminal bound ID throws the exported `TurnMismatchError` (code `TURN_MISMATCH`) before sending an RPC or modifying the queue. The check uses live state within the serializer, not a potentially stale public snapshot. Optional IDs preserve compatibility for trusted legacy internal callers only.
 - `advanceQueue()`, `cancelQueued(id)`: explicit management. An uncertain queued admission must be inspected rather than blindly cancelled/resubmitted.
 - `getPendingApproval(id)`: **server-only**, exact approval context (may contain private command details); Core must expose it only to its authorized owner. Public event contains only request metadata. `decideApproval({approvalId,expectedDigest,actorId,decision})`: requires the injected authorization callback. This callback must validate an actual owner decision, not trust a boolean from a browser. Only one-time choices.
 - `close()`: disconnect the child. **This does not prove the turn stopped**. Reopen with `resumeSessionId: session.sessionId` and the same authorized scope; the managed worker's Codex history must still exist.
@@ -89,4 +93,4 @@ npm test
 
 Tests use a deliberately named synthetic app-server subprocess over real stdio that writes a synthetic HTML artifact, emits observable events, and persists synthetic thread state. The fixture entry point is separate (`@agent-merlin/agent-adapters/testing`) and always emits mode=fixture. Do not present its outputs as Codex work.
 
-Validated on Node 24.24.0: TypeScript typecheck and 15 local tests pass, covering transport/auth gating, artifact event mapping, private-content filtering, queue/steer/interrupt races, durable resume and unauthorized scope denial, approvals/expiration, unsupported methods, uncertain admission, disconnected states, and malformed protocol messages. The installed Codex CLI 0.172.0-alpha.2 generated its schema in an isolated directory without inference. An additional **real, signed-out app-server handshake** in a new empty dedicated home correctly returned authorization unavailable; it never submitted a prompt.
+Validated on Node 24.24.0: TypeScript typecheck and 19 local tests pass, covering transport/auth gating, artifact event mapping, private-content filtering, turn-bound queue/steer/interrupt races, duplicate/uncertain cancellation, durable resume and unauthorized scope denial, approvals/expiration, unsupported methods, uncertain admission, disconnected states, and malformed protocol messages. The installed Codex CLI 0.172.0-alpha.2 generated its schema in an isolated directory without inference. An additional **real, signed-out app-server handshake** in a new empty dedicated home correctly returned authorization unavailable; it never submitted a prompt.

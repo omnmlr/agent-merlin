@@ -15,7 +15,8 @@
   "dependencies": {
     "ws": "^8.18.3",
     "@merlin/protocol": "0.0.1",
-    "@merlin/demo-message-service": "0.0.1"
+    "@merlin/demo-message-service": "0.0.1",
+    "@agent-merlin/agent-adapters": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

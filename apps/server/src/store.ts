@@ -3,7 +3,9 @@ import { parseEvent as sharedEvent, parseSelection as sharedSelection, parseRequ
 import { DatabaseSync } from 'node:sqlite';
 import { fail } from './errors.ts';
 import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, protocolBoundary, revision, str, surface as parseSurface } from './validation.ts';
-import type { ActionReceipt, Event, JsonObject, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
+import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOperationResponse, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
+import type { AgentEvent } from '@agent-merlin/agent-adapters';
+import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
 
 type Row = Record<string, unknown>;
 type StoredAction = { subject_id: string; fingerprint: string; receipt: string };
@@ -39,7 +41,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>1){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>2){this.db.close();throw new Error('Database schema is newer than this Core version');}
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0),
@@ -75,7 +77,23 @@ export class CoreStore {
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, id TEXT NOT NULL,
         revision INTEGER NOT NULL CHECK(revision >= 0), data TEXT NOT NULL, PRIMARY KEY(project_id,id)
       );
-      PRAGMA user_version = 1;
+      CREATE TABLE IF NOT EXISTS managed_agents (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        owner_id TEXT NOT NULL, binding_hash TEXT NOT NULL, workspace_hash TEXT NOT NULL UNIQUE, snapshot TEXT NOT NULL,
+        UNIQUE(project_id,id)
+      );
+      CREATE TABLE IF NOT EXISTS managed_adapter_events (
+        origin_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL REFERENCES managed_agents(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL REFERENCES events(id), fingerprint TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS managed_operations (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        id TEXT NOT NULL, subject_id TEXT NOT NULL, operation TEXT NOT NULL, session_id TEXT,
+        fingerprint TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','complete','uncertain')), response TEXT,
+        PRIMARY KEY(project_id,id)
+      );
+      PRAGMA user_version = 2;
     `);
   }
   close(): void { this.listeners.clear(); this.db.close(); }
@@ -185,9 +203,11 @@ export class CoreStore {
   appendInternalEvent(projectId:string,source:Exclude<Source,'user'>,type:string,payload:unknown):Event {
     if(!['merlin','agent','system'].includes(source)) fail(400,'invalid_source','Internal event source is not supported');
     // Only canonical transactional mutation methods may emit state receipts.
-    if(['surface.created','surface.updated','action.completed','requirement.proposed','requirement.approved'].includes(type))
+    if(['surface.created','surface.updated','action.completed','requirement.proposed','requirement.approved','agent.session.detached'].includes(type))
       fail(400,'reserved_event_type','State events must be emitted by the authoritative Core mutation');
-    return this.write(events=>this.append(projectId,source,type,payload,events));
+    const body=asObject(payload,'internal event');
+    if(Object.hasOwn(body,'adapterEventId')||Object.hasOwn(body,'adapterTimestamp'))fail(400,'reserved_event_payload','Managed adapter provenance is assigned only by durable managed ingestion');
+    return this.write(events=>this.append(projectId,source,type,body,events));
   }
   private assertCurrentSelection(projectId:string, raw:unknown):void {
     const selection=asObject(raw,'selection');
@@ -384,6 +404,92 @@ export class CoreStore {
       return {session:s,event};
     });
   }
+  private managedRow(row:Row):ManagedAgentRecord {
+    return {ownerId:String(row.owner_id),bindingHash:String(row.binding_hash),workspaceHash:String(row.workspace_hash),snapshot:decoded<ManagedAgentRecord['snapshot']>(row,'snapshot')};
+  }
+  getManagedAgent(projectId:string,sid:string):ManagedAgentRecord {
+    const row=this.db.prepare('SELECT * FROM managed_agents WHERE project_id=? AND id=?').get(projectId,sid) as Row|undefined;
+    if(!row)fail(404,'managed_agent_not_found','Managed agent not found');
+    return this.managedRow(row);
+  }
+  listManagedAgents(projectId:string):ManagedAgentRecord[] {
+    this.projectRow(projectId);
+    return (this.db.prepare('SELECT * FROM managed_agents WHERE project_id=? ORDER BY rowid').all(projectId) as Row[]).map(row=>this.managedRow(row));
+  }
+  findManagedWorkspace(workspaceHash:string):ManagedAgentRecord|null {
+    const row=this.db.prepare('SELECT * FROM managed_agents WHERE workspace_hash=?').get(workspaceHash) as Row|undefined;
+    return row?this.managedRow(row):null;
+  }
+  private checkManagedBinding(existing:ManagedAgentRecord,record:ManagedAgentRecord):void {
+    const a=existing.snapshot,b=record.snapshot;
+    if(existing.ownerId!==record.ownerId||existing.bindingHash!==record.bindingHash||existing.workspaceHash!==record.workspaceHash||a.projectId!==b.projectId||a.sessionId!==b.sessionId||a.workerId!==b.workerId||a.threadId!==b.threadId||a.mode!==b.mode)
+      fail(403,'managed_scope_mismatch','Managed agent binding does not match its durable owner');
+  }
+  /** Trusted, exact adapter event ingestion, with snapshot and event in one commit. */
+  ingestManagedAdapterEvent(record:ManagedAgentRecord,raw:AgentEvent):Event {
+    const snapshot=validateManagedSnapshot(record.snapshot);
+    id(record.ownerId,'ownerId');
+    if(!/^[a-f0-9]{64}$/.test(record.bindingHash)||!/^[a-f0-9]{64}$/.test(record.workspaceHash))fail(400,'invalid_agent_binding','Managed worker binding hashes are invalid');
+    record={...record,snapshot};
+    const normalized=normalizeManagedEvent(raw,snapshot);
+    const hash=fingerprint(jsonObject(normalized));
+    return this.write(events=>{
+      this.requireRole(snapshot.projectId,record.ownerId,['owner']);
+      const prior=this.db.prepare('SELECT * FROM managed_agents WHERE id=?').get(snapshot.sessionId) as Row|undefined;
+      if(prior)this.checkManagedBinding(this.managedRow(prior),record);
+      const duplicate=this.db.prepare('SELECT event_id,fingerprint FROM managed_adapter_events WHERE origin_id=?').get(normalized.originId) as Row|undefined;
+      if(duplicate){
+        if(duplicate.fingerprint!==hash)fail(409,'adapter_event_conflict','Managed adapter event identity conflicts with an earlier receipt');
+        const e=this.getEvent(snapshot.projectId,String(duplicate.event_id));
+        if(!e||e.payload.sessionId!==snapshot.sessionId)fail(409,'adapter_event_conflict','Managed adapter event belongs to a different session');
+        return e;
+      }
+      if(!prior) {
+        if(normalized.type!=='agent.session.created')fail(409,'managed_agent_not_initialized','First managed event must be a confirmed session creation');
+        if(this.findManagedWorkspace(record.workspaceHash))fail(409,'managed_workspace_claimed','Managed workspace already has an owned session');
+        this.db.prepare('INSERT INTO managed_agents(id,project_id,owner_id,binding_hash,workspace_hash,snapshot) VALUES(?,?,?,?,?,?)').run(snapshot.sessionId,snapshot.projectId,record.ownerId,record.bindingHash,record.workspaceHash,JSON.stringify(snapshot));
+      } else {
+        this.db.prepare('UPDATE managed_agents SET snapshot=? WHERE id=? AND project_id=?').run(JSON.stringify(snapshot),snapshot.sessionId,snapshot.projectId);
+      }
+      const event=this.append(snapshot.projectId,normalized.source,normalized.type,normalized.payload,events);
+      this.db.prepare('INSERT INTO managed_adapter_events(origin_id,project_id,session_id,event_id,fingerprint) VALUES(?,?,?,?,?)').run(normalized.originId,snapshot.projectId,snapshot.sessionId,event.id,hash);
+      return event;
+    });
+  }
+  /** Trusted connection-close record, not proof a provider turn was cancelled. */
+  recordManagedDetach(record:ManagedAgentRecord):void {
+    const snapshot=validateManagedSnapshot(record.snapshot);record={...record,snapshot};
+    this.write(events=>{
+      const existing=this.getManagedAgent(snapshot.projectId,snapshot.sessionId);
+      this.checkManagedBinding(existing,record);
+      this.db.prepare('UPDATE managed_agents SET snapshot=? WHERE id=? AND project_id=?').run(JSON.stringify({...snapshot,providerVerified:false}),snapshot.sessionId,snapshot.projectId);
+      this.append(snapshot.projectId,'system','agent.session.detached',{provider:'codex',mode:snapshot.mode,sessionId:snapshot.sessionId,threadId:snapshot.threadId,phase:snapshot.phase},events);
+    });
+  }
+  /** Durable admission fence: pending/uncertain requests are never automatically replayed. */
+  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string):ManagedOperationResponse|null {
+    return this.write(()=>{
+      this.requireRole(projectId,subjectId,['owner']);
+      const old=this.db.prepare('SELECT * FROM managed_operations WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
+      if(old){
+        if(old.subject_id!==subjectId||old.operation!==operation||old.session_id!==sid||old.fingerprint!==requestFingerprint)fail(409,'idempotency_conflict','Managed operation ID was previously used with different content');
+        if(old.status!=='complete')fail(409,'operation_uncertain','Previous operation may have reached the worker; inspect or reattach before issuing a new request');
+        return decoded<ManagedOperationResponse>(old,'response');
+      }
+      this.db.prepare('INSERT INTO managed_operations(project_id,id,subject_id,operation,session_id,fingerprint,status) VALUES(?,?,?,?,?,?,?)').run(projectId,requestId,subjectId,operation,sid,requestFingerprint,'pending');
+      return null;
+    });
+  }
+  completeManagedOperation(projectId:string,requestId:string,response:ManagedOperationResponse):void {
+    this.write(()=>{
+      const r=this.db.prepare("UPDATE managed_operations SET status='complete',response=? WHERE project_id=? AND id=? AND status='pending'").run(JSON.stringify(response),projectId,requestId);
+      if(Number(r.changes)!==1)fail(409,'operation_uncertain','Operation receipt is no longer pending');
+    });
+  }
+  uncertainManagedOperation(projectId:string,requestId:string):void {
+    this.write(()=>{this.db.prepare("UPDATE managed_operations SET status='uncertain' WHERE project_id=? AND id=? AND status='pending'").run(projectId,requestId);});
+  }
+
   getView(projectId:string,subjectId:string): ProjectView {
     const role=this.requireRole(projectId,subjectId,['owner','collaborator','viewer']);
     const project=this.getProject(projectId);

@@ -4,6 +4,19 @@ export type SessionPhase = "idle" | "starting" | "running" | "cancel-requested" 
   "completed" | "failed" | "interrupted" | "disconnected" | "uncertain";
 export type RunMode = "live" | "fixture";
 export type SubmissionMode = "start" | "steer" | "queue";
+/** Bind a steer or queue to the turn the user saw. A bound request must never start a fresh turn. */
+export interface SubmitOptions {
+  mode?: SubmissionMode;
+  expectedTurnId?: string;
+}
+export type InterruptResult = "requested" | "already-terminal" | "uncertain";
+export class TurnMismatchError extends Error {
+  readonly code = "TURN_MISMATCH";
+  constructor() {
+    super("Expected turn is no longer active; refresh the session.");
+    this.name = "TurnMismatchError";
+  }
+}
 export type ApprovalDecision = "accept" | "decline" | "cancel";
 
 export interface AgentEvent {
@@ -84,8 +97,8 @@ export type ApprovalAuthorizer = (request: ApprovalCommand & {
 
 export interface ManagedAgentAdapter {
   snapshot(): SessionSnapshot;
-  submit(prompt: string, options?: {mode?: SubmissionMode}): Promise<SubmitResult>;
-  interrupt(): Promise<"requested" | "already-terminal" | "uncertain">;
+  submit(prompt: string, options?: SubmitOptions): Promise<SubmitResult>;
+  interrupt(expectedTurnId?: string): Promise<InterruptResult>;
   advanceQueue(): Promise<SubmitResult | null>;
   cancelQueued(submissionId: string): Promise<boolean>;
   close(): Promise<void>;

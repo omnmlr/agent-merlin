@@ -4,11 +4,11 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { StdioAppServer, RpcFailure } from "./rpc.ts";
 import type { AppServerTransport, WireNotification, WireRequest } from "./rpc.ts";
 import { validSessionRecord } from "./store.ts";
-import { asRecord, asString, isRpcId } from "./types.ts";
+import { asRecord, asString, isRpcId, TurnMismatchError } from "./types.ts";
 import type {
   AdapterOpenOptions, AgentEvent, ApprovalCommand, ApprovalDecision, ApprovalPreview,
   JsonRecord, LiveOpenOptions, ManagedAgentAdapter, OpenResult, QueuedSubmission, RpcId, RunMode,
-  SessionPhase, SessionRecord, SessionSnapshot, SubmissionMode, SubmitResult, UnavailableReason
+  SessionPhase, SessionRecord, SessionSnapshot, SubmitOptions, SubmitResult, InterruptResult, UnavailableReason
 } from "./types.ts";
 
 const TERMINAL = new Set(["completed", "interrupted", "failed"]);
@@ -100,6 +100,7 @@ export class CodexAdapter implements ManagedAgentAdapter {
   private queueAdvanceAllowed = false;
   private approvalMap = new Map<string, PendingApproval>();
   private seenItems = new Set<string>();
+  private pendingInterrupt: {turnId: string; completion: Promise<InterruptResult>} | null = null;
 
   constructor(options: AdapterOpenOptions, transport: AppServerTransport, state: SessionRecord) {
     this.options = options;
@@ -173,12 +174,22 @@ export class CodexAdapter implements ManagedAgentAdapter {
     if (this.closed || this.disconnected || this.authChanged || this.faulted) throw new Error("Managed agent connection is not ready; reconnect or resolve the blocker.");
     if (this.state.phase === "uncertain" || this.state.phase === "disconnected") throw new Error("Turn state is uncertain; reconnect and reconcile before sending more work.");
   }
-  async submit(prompt: string, options: {mode?: SubmissionMode} = {}): Promise<SubmitResult> {
+  /** Must only be called from inside the state serializer, never against a caller snapshot. */
+  private assertExpectedTurn(expectedTurnId: string | undefined): void {
+    if (expectedTurnId === undefined) return; // trusted legacy caller, unbound operation
+    if (!safeIdentifier(expectedTurnId) || !ACTIVE.has(this.state.phase) || this.state.activeTurnId !== expectedTurnId) {
+      throw new TurnMismatchError();
+    }
+  }
+  async submit(prompt: string, options: SubmitOptions = {}): Promise<SubmitResult> {
     verifyPrompt(prompt);
     const mode = options.mode ?? "start";
+    const expectedTurnId = options.expectedTurnId;
     if (!["start", "steer", "queue"].includes(mode)) throw new Error("Unknown submission mode.");
+    if (mode === "start" && expectedTurnId !== undefined) throw new Error("expectedTurnId applies only to steer or queue.");
     return this.serial(async () => {
       this.assertReady();
+      this.assertExpectedTurn(expectedTurnId);
       const id = randomUUID();
       const active = ACTIVE.has(this.state.phase);
       if (mode === "queue" && active) {
@@ -256,8 +267,9 @@ export class CodexAdapter implements ManagedAgentAdapter {
   async cancelQueued(submissionId: string): Promise<boolean> {
     return this.serial(async () => {
       const index = this.state.queue.findIndex(q => q.id === submissionId);
-      if (index < 0) return false;
-      if (this.state.queue[index].status !== "queued") throw new Error("Cannot silently cancel a possibly dispatched prompt.");
+      const found = this.state.queue[index];
+      if (!found) return false;
+      if (found.status !== "queued") throw new Error("Cannot silently cancel a possibly dispatched prompt.");
       this.state.queue.splice(index, 1);
       await this.persist();
       await this.emit("agent.submission.queueCancelled", {submissionId}, "system");
@@ -265,32 +277,44 @@ export class CodexAdapter implements ManagedAgentAdapter {
     });
   }
 
-  async interrupt(): Promise<"requested" | "already-terminal" | "uncertain"> {
+  async interrupt(expectedTurnId?: string): Promise<InterruptResult> {
     // The interrupt RPC can wait for turn/completed. Release the state serializer while waiting
     // so terminal events, approvals and cancellation updates may still be processed.
-    const pending = await this.serial(async () => {
+    const pending = await this.serial<{completion: Promise<InterruptResult>} | {result: InterruptResult}>(async () => {
       this.assertReady();
+      this.assertExpectedTurn(expectedTurnId);
       const turnId = this.state.activeTurnId;
-      if (!turnId || !ACTIVE.has(this.state.phase)) return null;
+      if (!turnId || !ACTIVE.has(this.state.phase)) return {result: "already-terminal" as const};
+      if (this.state.phase === "cancel-requested") {
+        // Never repeat an interrupt with an ambiguous outcome. Reuse the same request's
+        // acknowledgement/uncertainty, or report uncertainty if no local request remains.
+        return this.pendingInterrupt?.turnId === turnId
+          ? {completion: this.pendingInterrupt.completion}
+          : {result: "uncertain" as const};
+      }
       this.state.phase = "cancel-requested"; this.queueAdvanceAllowed = false;
       await this.persist();
       await this.emit("agent.turn.cancelRequested", {turnId}, "system");
       // Wrap acknowledgement to prevent the serializer from waiting on this request.
-      const rpc = this.transport.request("turn/interrupt", {threadId: this.state.threadId, turnId});
-      return {turnId, rpc};
+      // Install one completion promise per turn; concurrent callers cannot send another RPC
+      // or emit duplicate acknowledgement/uncertainty events.
+      const completion = this.transport.request("turn/interrupt", {threadId: this.state.threadId, turnId}).then(
+        () => this.serial(async () => {
+          await this.emit("agent.turn.cancelAcknowledged", {turnId}, "system");
+          return "requested" as const; // terminal status comes only from the lifecycle event.
+        }),
+        () => this.serial(async () => {
+          if (this.state.activeTurnId !== turnId && this.state.lastTurnId === turnId && TERMINAL.has(this.state.phase)) {
+            return "already-terminal" as const;
+          }
+          await this.emit("agent.turn.cancelUncertain", {turnId}, "system");
+          return "uncertain" as const;
+        })
+      );
+      this.pendingInterrupt = {turnId, completion};
+      return {completion};
     });
-    if (!pending) return "already-terminal";
-    try {
-      await pending.rpc;
-      await this.serial(() => this.emit("agent.turn.cancelAcknowledged", {turnId: pending.turnId}, "system"));
-      return "requested"; // terminal status is only established by the turn lifecycle event.
-    } catch {
-      return this.serial(async () => {
-        if (this.state.activeTurnId !== pending.turnId && TERMINAL.has(this.state.phase)) return "already-terminal";
-        await this.emit("agent.turn.cancelUncertain", {turnId: pending.turnId}, "system");
-        return "uncertain";
-      });
-    }
+    return "completion" in pending ? pending.completion : pending.result;
   }
 
   private async finishTurn(turnId: string, status: string): Promise<void> {

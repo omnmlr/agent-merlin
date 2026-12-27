@@ -112,3 +112,57 @@ The integrated Core cross-checks the shared `@merlin/protocol` surface, action, 
 - Generated programs/HTML run outside this trusted Core. Artifact URIs are inert references, not permission to fetch/render them. No shell execution route, default public credential, provider account operation, or outbound connector call exists here. The core rejects known credential keys and private-reasoning event types/fields from trusted adapter events, but adapters must still redact secrets and never upload real personal data without authorization.
 - A cancelled-request state is not a confirmed cancellation. Managed-session statuses are durable and validated. Only the authorized adapter should report actual completion/failed/cancelled state in real usage. Local fixture sessions test transition rules only.
 - Tests run actual localhost HTTP, WebSocket and SSE endpoints, reopen a file-backed SQLite database, and launch the standalone entry point. They use random ephemeral fixture credentials and synthetic data; no public endpoint, paid inference or live sponsor is invoked.
+
+## Managed Codex wiring (explicit opt-in)
+
+This server now connects the actual `@agent-merlin/agent-adapters` package, including its turn-bound queue/steer/interrupt extension. The managed routes are **disabled by default**. There is no automatic model call, no arbitrary desktop-session attach, and no fallback from live to a fixture. Start creates a managed thread, not a prompt or a claim of completed work.
+
+### API — owner-only
+
+All paths below start with `/api/projects/:projectId`; authenticate with the existing Core mechanism. Nonmembers cannot discover a session in another project. Collaborators/viewers may subscribe to that project's bounded activity events, but cannot call these managed-agent control/state/approval routes. Each POST requires a unique `requestId`; retrying the exact same completed request returns a historical receipt with `replayed:true` (use GET for current state). Reusing an ID with different scope/content is rejected. Pending or ambiguous requests are never automatically replayed.
+
+| Method / path | JSON body | Meaning |
+|---|---|---|
+| GET /agents | — | {enabled,mode,workers,agents}; discover only the project's operator-configured worker IDs. |
+| POST /agents | {requestId,workerId} | Open a new managed thread on the configured dedicated worker. |
+| GET /agents/:sessionId | — | {agent} including observed phase, active/last turn ID, queue IDs/status, mode and connection. |
+| POST /agents/:sessionId/submit | {requestId,prompt} | Submit a turn only when no active turn exists. |
+| POST /agents/:sessionId/steer | {requestId,prompt,expectedTurnId} | Steer precisely the confirmed running turn; mismatch is rejected inside the adapter serializer before RPC. |
+| POST /agents/:sessionId/queue | {requestId,prompt,expectedTurnId} | Queue against precisely the active turn; cannot silently start a new turn if that ID has become stale. |
+| POST /agents/:sessionId/interrupt | {requestId,expectedTurnId} | Request cancellation of that turn. Acknowledgment is **not** terminal confirmation. |
+| POST /agents/:sessionId/advance | {requestId} | Explicitly advance a queued prompt when permitted by observed turn state. |
+| POST /agents/:sessionId/cancel-queued | {requestId,submissionId} | Remove only an undispatched queued submission. |
+| POST /agents/:sessionId/detach | {requestId} | Close the managed worker connection and retain session state. A detached running turn is **not** proof it stopped. |
+| POST /agents/:sessionId/resume | {requestId} | Explicitly reattach the exact durable, owned session and reconcile the provider's thread state. |
+| GET /agents/:sessionId/approvals/:approvalId | — | {approval} with the exact pending command context, digest, expiry, thread/turn/item IDs and canAccept. Owner only; non-cached. |
+| POST /agents/:sessionId/approvals/:approvalId/decide | {requestId,expectedDigest,decision} | One-time accept/decline/cancel bound to that actual active approval. Does not accept unsupported file-change/network/policy amendments. |
+
+A successful control POST responds with `{operation,result,agent,replayed}`. Submit/steer/queue results include disposition, submissionId and turnId; cancellation returns the adapter's acknowledgement/outcome, not a fabricated completion. Stale turns return 409 `turn_mismatch`. An operation with an ambiguous admission returns 409 `managed_operation_uncertain`; an exact retry remains 409 `operation_uncertain` until the user explicitly inspects/reconciles the state. Do not substitute a new request ID merely to repeat potentially accepted work. Restore the existing session instead.
+
+The managed state uses the adapter phase (idle, starting, running, cancel-requested, completed, failed, interrupted, disconnected, uncertain). Connection is attached, detached or lost. When detached, phase is **last observed**, not a claim of continued activity. `providerVerified` is false for synthetic fixtures, detached connections, and initial live handshakes; only a completed real live turn on a current connection can verify it.
+
+Managed progress uses the existing authenticated SSE/WebSocket and event cursor. Core validates the exact adapter event type/source and scope, strips private session fields, and atomically stores a normalized public snapshot plus event. Such events carry `payload.adapterEventId` and `payload.adapterTimestamp` alongside the Core-generated ID, sequence and timestamp. The trusted legacy synthetic event API cannot manufacture those managed provenance markers. Raw assistant text, prompts, commands, diffs, credentials and private reasoning are not streamed. `agent.session.detached` is a Core-generated lifecycle record. Do not treat any of these as authoritative surface or requirement receipts.
+
+### Explicit local synthetic fixture (no model usage)
+
+First launch Core in ordinary local fixture auth mode, create a synthetic project, save the returned project ID, then stop Core. Configure a **dedicated** disposable work directory and private sibling state directory outside the Core repository (this example uses a newly created temporary directory). Keep the same Core SQLite database and fixture owner identity across restarts.
+
+```sh
+demo_root="$(mktemp -d)"
+mkdir -m 700 "$demo_root/workspace" "$demo_root/private-state"
+export MERLIN_MANAGED_AGENT_MODE=fixture
+export MERLIN_MANAGED_PROJECT_ID='<ID of the existing synthetic owner project>'
+export MERLIN_MANAGED_WORKSPACE_DIR="$demo_root/workspace"
+export MERLIN_MANAGED_STATE_DIR="$demo_root/private-state"
+npm run start --workspace @merlin/server
+```
+
+The loopback CLI will wire the real adapter's explicit `openFixtureCodex` testing entry point to its deterministic **synthetic** app-server subprocess. POST /agents with workerId `fixture-worker`, then submit a synthetic prompt. The fixture actually writes `preview.html` into the disposable workspace, emits bounded item/turn events and persists its synthetic thread state. It is not live Codex. Its private trace records synthetic inputs; never use personal information, real credentials or sensitive footage with this test mode. To test steering/queue/cancel, submit `hold` then use the current turn ID; steering with `finish` completes the test fixture. To test the one-time approval route, use synthetic prompt `approve`. No mode is selected implicitly.
+
+The service holds an exclusive `.merlin-managed-core.lock` in the private state directory, and Core permits one durable managed session per dedicated workspace. A second Core instance cannot attach to it. On clean shutdown the adapter is disconnected, snapshot retained and lease released. A crash can leave a lease; an operator must independently confirm the old Core/worker is no longer running and reconcile its state before recovering the lease. Never delete a lock simply because a managed request timed out. This is intentionally single-Core-process on one filesystem, not a cross-host distributed lease. Private queued prompts are retained only in the adapter's private FileSessionStore outside the repository; SQLite stores sanitized public state and hashed request receipts. Adapter event replay across a process crash is best effort; reattachment reconciles the durable owned thread without automatic submission.
+
+### Future live worker configuration
+
+The standalone CLI does **not** turn on live managed mode. The trusted host can inject `managedAgents: {mode:'live', stateDirectory, workers, authorizeLiveOperation}` into createCoreServer only with an external Authenticator. Worker records contain operator-selected project/workspace/worker ID, dedicated worker and Codex homes, an explicitly confirmed provider authorization and optional trusted provider configuration. The browser supplies only worker ID and operation data. The operator callback must affirmatively authorize each actual live operation (including queue permission for a later single dispatch after completed work) for its actor, worker, request fingerprint and exact operation; it defaults to refusal. A connected account does not itself authorize inference spending. No live authorization, WorkOS verification, Fly/Sprite connector qualification, or actual Codex turn has been performed by these tests. Before public exposure use independently verified external auth, approved worker isolation, credential-free worker scope, bounded budgets, explicit action approvals and private project/storage permissions.
+
+The managed HTTP tests run the real adapter's synthetic stdio subprocess, exercise authenticated current/stale turn operations and exact approval digests, verify live WebSocket events are committed in SQLite, test restart/reattach/one-writer denial and ambiguous operation deduplication, and boot the actual standalone CLI with explicit fixture configuration. Live policy refusal is tested without spawning a real provider. Root npm lockfile must be regenerated when integrating this workspace dependency and the separate turn-bound adapter change.
