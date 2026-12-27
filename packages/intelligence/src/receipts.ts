@@ -8,11 +8,11 @@ import { block, job, surface } from './workspace.ts';
 export function validateReceipt(c: Command, raw: Receipt, s: State): Receipt {
   const r = parseJson(raw) as unknown as Receipt;
   if (r.status === 'unknown') return r;
+  check(r.requestId === c.requestId, 'receipt_mismatch');
   if (r.status === 'rejected') {
     check(['denied', 'stale', 'unavailable', 'invalid'].includes(r.code), 'unknown_rejection');
     return r;
   }
-  check(r.requestId === c.requestId, 'receipt_mismatch');
   if (c.kind === 'action') {
     check(r.status === 'applied', 'unconfirmed_action');
     const e = parseEvent(r.event);
@@ -42,6 +42,8 @@ export function applyReceipt(s: State, c: Command, result: Receipt) {
   s.pending = null;
   if (result.status === 'unknown') {
     s.uncertain = c;
+    const unresolved = job(s, c.jobId);
+    if (unresolved && c.kind !== 'resume') unresolved.phase = 'unknown';
     flag(s, 'unknown_admission', c.jobId);
     return;
   }
@@ -53,11 +55,15 @@ export function applyReceipt(s: State, c: Command, result: Receipt) {
   }
   const j = job(s, c.jobId);
   check(j, 'unknown_job');
+  if (c.kind === 'steer' || c.kind === 'interrupt') j.phase = j.stoppingFor ? 'stopping' : 'running';
+  else if (j.stoppingFor) j.phase = j.stoppingFor === 'replace' ? 'superseded' : 'cancelled';
+  else if (j.phase === 'unknown') j.phase = 'queued';
   if (result.status === 'rejected') {
     if (c.kind === 'interrupt' || c.kind === 'steer') {
       // The turn may still be running. Prevent automatic control retries.
-      j.reason = 'control_' + result.code;
-      flag(s, j.reason, j.id);
+      const reason = 'control_' + result.code;
+      if (c.kind !== 'steer' || !j.stoppingFor) j.reason = reason;
+      flag(s, reason, j.id);
     } else if (j.phase === 'queued') block(s, j, 'admission_' + result.code);
     return;
   }

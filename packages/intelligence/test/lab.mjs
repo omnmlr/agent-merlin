@@ -30,7 +30,7 @@ export class Lab {
       assert.equal(req.surfaceId, 'reel');
       assert.equal(req.actionId, 'clip.trim');
       const surface = w.surfaces[1];
-      if (surface.revision !== req.expectedRevision) return { status: 'rejected', code: 'stale' };
+      if (surface.revision !== req.expectedRevision) return { status: 'rejected', requestId, code: 'stale' };
       surface.state.objects.clip.out = req.input.frame;
       surface.revision++;
       w.project.revision++;

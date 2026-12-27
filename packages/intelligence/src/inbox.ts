@@ -37,7 +37,10 @@ export class Inbox {
     this.#timeout = timeout;
   }
 
-  cancel() { this.#controller?.abort(); }
+  cancel() {
+    this.#controller?.abort();
+    this.#controller = undefined;
+  }
 
   notice(raw: Event) {
     const e = parseEvent(raw);
@@ -61,8 +64,6 @@ export class Inbox {
   #handle(s: State, id: string, body: Direction): string | undefined {
     if (body.kind === 'voice') {
       const old = s.speech;
-      if (old && (body.utterance < old.utterance ||
-        (body.utterance === old.utterance && (old.closed || body.part <= old.part)))) return;
       const anchor = body.utterance === old?.utterance ? old.anchor : contextKey(s);
       s.speech = { utterance: body.utterance, part: body.part, closed: body.final, anchor };
       if (!body.final) return;
@@ -76,6 +77,15 @@ export class Inbox {
     if (body.kind === 'voice' || body.kind === 'text') {
       const parsed = interpret(s, this.#registry, body.text);
       if (parsed) direct(s, this.#registry, id, parsed);
+      else if (/\bor\b/i.test(body.text)) {
+        const parts = body.text.split(/\s+or\s+/i);
+        const choices = parts.length >= 2 && parts.length <= 4 ?
+          parts.map(part => interpret(s, this.#registry, part)) : [];
+        if (choices.length && choices.every((p): p is z.infer<typeof proposal> =>
+          p?.kind === 'work' || p?.kind === 'show' || p?.kind === 'use')) {
+          ask(s, 'Which alternative should I follow?', choices);
+        } else ask(s, 'Which alternative do you want? Give one complete instruction.');
+      }
       else if (this.#model) {
         s.question = null;
         s.planning = id;
@@ -84,7 +94,7 @@ export class Inbox {
     } else direct(s, this.#registry, id, body);
   }
 
-  async receive(raw: UserInput) {
+  async receive(raw: UserInput, fresh: boolean) {
     const db = this.#db;
     const input = parseInput(raw);
     const { projectId, actorId, id, seq, body } = input;
@@ -92,6 +102,16 @@ export class Inbox {
     const hash = digest(input);
     if (db.seen('owner', id, hash) || db.seen('owner_seq', String(seq), hash)) return;
     if (seq <= db.current.lastUserSeq) return;
+    const old = db.current.speech;
+    if (body.kind === 'voice' && old && (body.utterance < old.utterance ||
+      (body.utterance === old.utterance && (old.closed || body.part <= old.part)))) return;
+    if (!fresh) {
+      // Offline status and an explicit stop remain available. Never approve or bind
+      // new work against the projection restored from a previous session.
+      check(body.kind === 'stop' || body.kind === 'status' ||
+        (body.kind === 'text' && ['stop', 'status'].includes(interpret(db.current, this.#registry, body.text)?.kind ?? '')),
+        'refresh_required');
+    }
     let text: string | undefined;
     db.write('owner.' + body.kind, s => {
       s.lastUserSeq = seq;
@@ -111,7 +131,8 @@ export class Inbox {
     } catch {
       // Raw model errors and invalid payloads never enter the journal or UI.
     }
-    if (db.current.planning !== id) return;
+    if (db.current.planning !== id || this.#controller !== controller) return;
+    this.#controller = undefined;
     db.write('interpretation', s => {
       s.planning = null;
       if (key !== contextKey(s)) {

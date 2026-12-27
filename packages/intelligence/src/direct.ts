@@ -16,12 +16,20 @@ function goal(s: State, id?: string) {
 }
 
 function stop(s: State, j: Job, why: 'replace' | 'stop') {
+  if (s.pending?.jobId === j.id || s.uncertain?.jobId === j.id) {
+    j.stoppingFor = why;
+    if (j.phase === 'running') j.phase = 'stopping';
+    return;
+  }
   if (j.phase === 'running' || j.phase === 'stopping') {
     j.phase = 'stopping';
     j.stoppingFor = why;
+    if (j.reason?.startsWith('control_')) {
+      delete j.reason;
+      j.attempt++;
+    }
   } else if (!['verified', 'regressed'].includes(j.phase)) {
     j.phase = why === 'replace' ? 'superseded' : 'cancelled';
-    if (s.pending?.jobId === j.id) j.stoppingFor = why;
   }
 }
 
@@ -150,12 +158,15 @@ export function direct(s: State, r: Registry, id: string, p: Direction) {
       else {
         s.paused = true;
         s.resumeSession = null;
-        for (const j of s.jobs) if (['running', 'queued', 'stopping'].includes(j.phase)) stop(s, j, 'stop');
+        for (const j of s.jobs) if (['running', 'queued', 'stopping', 'unknown'].includes(j.phase)) stop(s, j, 'stop');
       }
       break;
     }
     case 'resume':
-      if (p.sessionId) check(agent(s, p.sessionId), 'unrecognized_session');
+      if (p.sessionId) {
+        const worker = agent(s, p.sessionId);
+        check(worker && worker.connection !== 'attached', 'session_not_detached');
+      }
       s.resumeSession = p.sessionId ?? null;
       s.paused = false;
       break;
@@ -232,7 +243,7 @@ export function interpret(s: State, r: Registry, raw: string): Direction | undef
   const text = raw.trim().replace(/^(?:please\s+)/i, '').replace(/[.!]$/, '');
   if (/^(?:stop|cancel|pause)(?: all(?: work)?)?$/i.test(text)) return { kind: 'stop' };
   if (/^(status|what is running|what's running)\??$/i.test(text)) return { kind: 'status' };
-  if (/(?:\b(?:and|or|but|maybe|unless|if|until|then|actually|instead of)|[,?:…])$/i.test(text)) return;
+  if (/(?:\b(?:and|or|but|maybe|unless|if|until|then|actually|instead of|with|without|to|the)|[,?:.…-])$/i.test(text)) return;
   const show = /^(?:show|switch to|open) ([\w.:-]+)(?: in (compare|edit|timeline|inspect))?$/i.exec(text);
   if (show && surface(s, show[1])) return proposal.parse({ kind: 'show', surfaceId: show[1], mode: show[2]?.toLowerCase() ?? 'inspect' });
   const use = /^use ([\w.:-]+)(?: (\{.*\}))?$/i.exec(text);
@@ -241,6 +252,7 @@ export function interpret(s: State, r: Registry, raw: string): Direction | undef
     catch { return; }
   }
   const current = job(s, s.goalId);
+  if (/\b(?:or|maybe|perhaps|possibly|either|unsure|not sure|unless|what if|might|could you)\b|[?…]/i.test(text)) return;
   const redirect = /^(instead|change direction|actually|correction|after that|then)[,:]?\s+(.+)$/i.exec(text);
   let task = redirect?.[2] ?? text;
   const prefix = redirect?.[1]?.toLowerCase();

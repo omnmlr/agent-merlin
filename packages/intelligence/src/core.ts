@@ -128,10 +128,10 @@ export class CoreHost implements Host {
         path = this.#base + '/actions';
         body = parseJsonRecord(request);
       } else {
-        if (this.#options.managed !== 'fixture') return { status: 'rejected', code: 'denied' };
+        if (this.#options.managed !== 'fixture') return { status: 'rejected', requestId, code: 'denied' };
         path = this.#base + '/agents';
         const directory = await this.#get(path, signal);
-        if (directory.mode !== 'fixture' || directory.enabled !== true) return { status: 'rejected', code: 'unavailable' };
+        if (directory.mode !== 'fixture' || directory.enabled !== true) return { status: 'rejected', requestId, code: 'unavailable' };
         body = { requestId };
         if (c.kind === 'open') {
           check(Array.isArray(directory.workers) && directory.workers.some(w =>
@@ -163,17 +163,17 @@ export class CoreHost implements Host {
       }
     } catch {
       // No mutation has been sent.
-      return { status: 'rejected', code: 'stale' };
+      return { status: 'rejected', requestId, code: 'stale' };
     }
-    if (signal.aborted) return { status: 'rejected', code: 'stale' };
+    if (signal.aborted) return { status: 'rejected', requestId, code: 'stale' };
     const reply = await this.#options.request(path, { method: 'POST', signal, body });
     const result = response(reply.body);
     if (![200, 201].includes(reply.status)) {
       const code = result.error && response(result.error).code;
       if (['stale_revision', 'turn_mismatch', 'managed_agent_detached', 'stale_selection', 'unverified_selection'].includes(String(code))) {
-        return { status: 'rejected', code: 'stale' };
+        return { status: 'rejected', requestId, code: 'stale' };
       }
-      if (reply.status === 401 || reply.status === 403) return { status: 'rejected', code: 'denied' };
+      if (reply.status === 401 || reply.status === 403) return { status: 'rejected', requestId, code: 'denied' };
       return { status: 'unknown' };
     }
     if (c.kind === 'action') {

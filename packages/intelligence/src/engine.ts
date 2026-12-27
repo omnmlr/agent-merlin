@@ -22,7 +22,7 @@ export class Intelligence {
   #busy = false;
   #closed = false;
   #generation = 0;
-  #active?: AbortController;
+  #preflight?: AbortController;
 
   constructor(options: Options) {
     this.#registry = parseCatalog(options.catalog);
@@ -52,7 +52,10 @@ export class Intelligence {
 
   async input(input: UserInput): Promise<Next> {
     check(!this.#closed, 'closed');
-    await this.#inbox.receive(input);
+    const seq = this.#state.lastUserSeq;
+    const receiving = this.#inbox.receive(input, this.#fresh && this.#state.frontier === this.#state.workspace?.cursor);
+    if (seq !== this.#state.lastUserSeq) this.#preflight?.abort();
+    await receiving;
     return this.next();
   }
   notice(event: Event) { this.#inbox.notice(event); }
@@ -88,11 +91,13 @@ export class Intelligence {
 
   async #verify(next: Extract<Next, { kind: 'verify' }>) {
     const j = job(this.#state, next.jobId)!;
+    const seq = this.#state.lastUserSeq;
     const revision = surface(this.#state, j.target?.surfaceId)!.revision;
     const controller = new AbortController();
-    this.#active = controller;
+    this.#preflight = controller;
     const result = await bounded(this.#timeout, controller, signal => replay(this.#state, j, this.#host, signal))
       .catch(() => null);
+    if (controller.signal.aborted && this.#state.lastUserSeq !== seq) return;
     await this.refresh();
     const fresh = this.next();
     if (fresh.kind !== 'verify' || fresh.jobId !== j.id || fresh.basis !== next.basis) return;
@@ -123,7 +128,6 @@ export class Intelligence {
 
   async #receipt(c: Command, lookup: boolean): Promise<Receipt> {
     const controller = new AbortController();
-    this.#active = controller;
     try {
       const raw = await bounded(this.#timeout, controller, signal => lookup ?
         this.#host.lookup!(structuredClone(c), signal) : this.#host.execute(structuredClone(c), signal));
@@ -144,7 +148,6 @@ export class Intelligence {
       return await this.refresh();
     } finally {
       this.#busy = false;
-      this.#active = undefined;
     }
   }
 
@@ -161,14 +164,19 @@ export class Intelligence {
       if (next.kind !== 'dispatch') return next;
       const c = next.command, seq = this.#state.lastUserSeq;
       const controller = new AbortController();
-      this.#active = controller;
+      this.#preflight = controller;
       const allowed = this.#authorize && await bounded(this.#timeout, controller, signal => this.#authorize!({
         actorId: this.#state.actorId, command: structuredClone(c), revision: this.#state.workspace!.project.revision,
       }, signal)).catch(() => false);
+      if (seq !== this.#state.lastUserSeq) return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
       if (allowed !== true) return { kind: 'blocked', reason: 'policy_denied', jobId: c.jobId };
       await this.refresh();
       if (seq !== this.#state.lastUserSeq || !commandMatches(this.next(), c)) {
         return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
+      }
+      this.#preflight = undefined;
+      if (this.#db.seen('dispatch', c.requestId, digest(c))) {
+        return { kind: 'blocked', reason: 'already_dispatched', jobId: c.jobId };
       }
       this.#db.write('reserved.' + c.kind, s => {
         s.pending = c;
@@ -179,7 +187,7 @@ export class Intelligence {
       return await this.refresh();
     } finally {
       this.#busy = false;
-      this.#active = undefined;
+      this.#preflight = undefined;
     }
   }
 
@@ -217,7 +225,7 @@ export class Intelligence {
     check(!this.#busy, 'cycle_in_progress');
     this.#closed = true;
     this.#generation++;
-    this.#active?.abort();
+    this.#preflight?.abort();
     this.#inbox.cancel();
     this.#db.close();
   }

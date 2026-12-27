@@ -97,12 +97,17 @@ function ready(s: State, r: Registry, j: Job): Next {
   // Prefer a connected specialist with context on this surface. Avoid starting an extra worker
   // when the same skill is already available on an idle session.
   const pool = specialists.map(w => s.workspace!.agents.find(a => a.workerId === w.workerId));
-  const idle = pool.filter((a): a is Agent => !!a && available(a));
+  if (j.sessionId && !pool.some(a => a && a.sessionId === j.sessionId && a.threadId === j.threadId)) {
+    return blocked('reconcile_session', j);
+  }
+  const idle = pool.filter((a): a is Agent => !!a && available(a) &&
+    (!j.sessionId || j.sessionId === a.sessionId) && !s.jobs.some(other =>
+      other.sessionId === a.sessionId && ['running', 'stopping'].includes(other.phase)));
   const a = idle.find(worker => s.jobs.some(other => other.sessionId === worker.sessionId &&
     other.target?.surfaceId === j.target?.surfaceId)) ?? idle[0];
   if (!a) {
     const free = specialists.find((_, i) => !pool[i]);
-    if (free) return { kind: 'dispatch', command: { ...ticket(s, j.id, 'open'), kind: 'open', workerId: free.workerId } };
+    if (!j.sessionId && free) return { kind: 'dispatch', command: { ...ticket(s, j.id, 'open'), kind: 'open', workerId: free.workerId } };
     if (pool.some(worker => worker?.connection !== 'attached')) return blocked('detached', j);
     return quiet('queued_for_specialist');
   }
@@ -119,10 +124,11 @@ export function decide(s: State, r: Registry): Next {
   if (!s.workspace || s.frontier > s.workspace.cursor) return blocked('refresh_required');
   if (s.uncertain) return blocked('unknown_admission');
   if (s.pending) return quiet('dispatch_in_flight');
-  if (s.resumeSession) {
+  if (s.resumeSession && !s.paused && s.speech?.closed !== false && !s.question && !s.planning) {
     const worker = agent(s, s.resumeSession);
     if (!worker) return blocked('unknown_session');
-    return { kind: 'dispatch', command: { ...ticket(s, s.resumeSession, 'resume'), kind: 'resume',
+    if (worker.connection === 'attached') return blocked('already_attached');
+    return { kind: 'dispatch', command: { ...ticket(s, s.resumeSession, 'resume:' + s.lastUserSeq), kind: 'resume',
       sessionId: worker.sessionId, threadId: worker.threadId } };
   }
   let held: Next | undefined;

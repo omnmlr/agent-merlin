@@ -62,7 +62,7 @@ export type Command = {
 } & (Managed | { kind: 'action'; request: ActionRequest });
 
 export type Receipt =
-  | { status: 'rejected'; code: 'denied' | 'stale' | 'unavailable' | 'invalid' }
+  | { status: 'rejected'; requestId: string; code: 'denied' | 'stale' | 'unavailable' | 'invalid' }
   | { status: 'unknown' }
   | { status: 'accepted'; requestId: string; agent: Agent; turnId?: string }
   | { status: 'applied'; requestId: string; event: Event };

@@ -57,16 +57,24 @@ export class Journal {
       this.#state = JSON.parse(String(row.body)) as State;
       check(this.#state.version === 1 && this.#state.projectId === projectId && this.#state.actorId === actorId,
         'incompatible_journal');
-      if (this.#state.pending || this.#state.planning) {
+      if (this.#state.pending || this.#state.planning || this.#state.speech?.closed === false) {
         this.write('recovered', s => {
           if (s.pending) {
             s.uncertain = s.pending;
             s.pending = null;
+            const job = s.jobs.find(j => j.id === s.uncertain?.jobId);
+            if (job && s.uncertain.kind !== 'resume') job.phase = 'unknown';
             flag(s, 'unknown_admission', s.uncertain.jobId);
           }
           if (s.planning) {
             s.planning = null;
+            s.paused = true;
             flag(s, 'interrupted_interpretation');
+          }
+          if (s.speech && !s.speech.closed) {
+            s.paused = true;
+            s.speech.closed = true;
+            flag(s, 'interrupted_speech');
           }
         });
       }
