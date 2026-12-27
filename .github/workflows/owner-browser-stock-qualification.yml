@@ -93,8 +93,12 @@ jobs:
             test "$(dpkg-deb -f "$archive" Version)" = "$version"
             # Root extracts the authentic package directly, not a copied runner binary.
             # Preserve package modes, no chmod or sandbox policy modifications.
-            sudo dpkg-deb -x "$archive" "$stock/extracted"
+            sudo bash -c 'set -euo pipefail; /usr/bin/dpkg-deb --fsys-tarfile "$1" | /usr/bin/tar -x --same-owner --same-permissions --numeric-owner --no-overwrite-dir -f - -C "$2"' merlin-extract "$archive" "$stock/extracted"
             export CHROMIUM_PATH="$stock/extracted/opt/google/chrome/chrome"
+            member=$(dpkg-deb --fsys-tarfile "$archive" | tar -tf - | awk '$0=="./opt/google/chrome/chrome"||$0=="opt/google/chrome/chrome" {print}')
+            test -n "$member"
+            binary_hash=$(dpkg-deb --fsys-tarfile "$archive" | tar -xOf - "$member" | sha256sum | awk '{print $1}')
+            printf '%s  %s\n' "$binary_hash" "$CHROMIUM_PATH" | sha256sum --check -
             namei -l "$CHROMIUM_PATH"
             stat -Lc 'stock extraction type=%F mode=%a owner=%U:%G uid=%u gid=%g inode=%i' "$CHROMIUM_PATH"
             trust
@@ -116,7 +120,15 @@ jobs:
             assert.deepEqual(argv.filter(a=>/^--(?:no-sandbox|disable-setuid-sandbox|disable-namespace-sandbox|disable-seccomp-filter-sandbox)(?:=|$)/.test(a)),[]);
             const page=await browser.newPage({offline:true});await page.setContent('<button>Sandbox fixture</button>');
             assert.equal(await page.getByRole('button').textContent(),'Sandbox fixture');
-            console.log('Official executable launched with required sandbox, no weakening flags.');
+            const sandbox=await browser.newPage();
+            await sandbox.goto('chrome://sandbox/');
+            const report=await sandbox.locator('body').innerText();
+            console.log('Actual Chrome sandbox diagnostics:\n'+report);
+            assert.match(report,/Namespace Sandbox\s+Yes/i);
+            assert.match(report,/PID namespaces\s+Yes/i);
+            assert.match(report,/Seccomp-BPF sandbox\s+Yes/i);
+            assert.match(report,/adequately sandboxed/i);
+            console.log('Official executable launched with required namespace and seccomp sandbox, no weakening flags.');
           } finally {await browser.close();}
           NODE
       - name: Run unchanged owner design guard and actual guarded browser test
