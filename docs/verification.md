@@ -6,9 +6,7 @@ deployment is connected. The [Quality gates workflow](../.github/workflows/ci.ym
 runs on pushes to main, pull requests targeting main, and manual dispatch, using
 a standard GitHub-hosted Ubuntu runner, Node 24.24.0, the committed npm lockfile,
 and no provider credentials. Missing dependencies, tests or browser
-installation fail the job. The standalone canvas, authenticated loopback Core,
-managed synthetic subprocess and intent layout evidence are exercised in actual
-Chromium. The Sprite kit is checked offline and with a private loopback fixture.
+installation fail the job. The standalone canvas, authenticated loopback Core, managed synthetic subprocess and intent layout evidence are exercised in actual Chromium. Sandbox-required gates explicitly launch a qualified browser with sandbox enabled. The Sprite kit is checked offline and with a private loopback fixture.
 
 ## Reproduce locally
 
@@ -75,7 +73,15 @@ npm run test:browser:preview-canvas
 ```
 
 The browser scripts support an explicitly installed Chromium executable via
-`CHROMIUM_PATH`. CI uses ephemeral runner storage and does not upload artifacts.
+`CHROMIUM_PATH`. For the intent, evidence-runtime, intelligence evidence,
+intent-evidence Core host and presence browser gates, use a maintained
+installation that can launch with Chromium sandbox enabled. CI uses the
+Ubuntu runner's installed Google Chrome at `/opt/google/chrome/chrome` for
+these gates and first requires a real offline sandbox-enabled launch with no
+sandbox-disabling flags. Other browser gates retain the locked Playwright
+browser. Do not change OS policy, weaken sandboxing, or silently skip a failed
+browser gate. See [Chromium's explanation of Ubuntu AppArmor profiles](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
+and the [runner software inventory](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md). CI uses ephemeral runner storage and does not upload artifacts.
 Browser download or assertion failures are not ignored.
 
 ## Offline Sprite kit
@@ -132,7 +138,7 @@ exit as success.
 
 ## Evidence limits and review
 
-- The initial workflow is not itself proof that GitHub Actions has run. Inspect
+- A workflow file is not proof that all hosted gates passed. [Run #24 at main 277c991](https://github.com/omnmlr/agent-merlin/actions/runs/52079943951) passed install, build, workspace/integration/Sprite and early browser gates, then failed launching the sandboxed Playwright developer Chromium on Ubuntu. Later browser gates were skipped. Inspect
   the [actual run for the reviewed commit](https://github.com/omnmlr/agent-merlin/actions/workflows/ci.yml).
 - Local fixture, browser rendering and deterministic model/provider transport
   tests are distinct from actual authenticated model/provider calls. The

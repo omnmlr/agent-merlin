@@ -127,11 +127,47 @@ jobs:
         timeout-minutes: 5
         run: npm run test:browser:managed
 
+      # Ubuntu's installed Chrome has the supported AppArmor profile. The
+      # downloaded Playwright developer binary may lack usable user namespaces.
+      # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+      # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md
+      - name: Qualify installed Chrome for sandbox-required local evidence
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH=/opt/google/chrome/chrome
+          test -x "$CHROMIUM_PATH"
+          "$CHROMIUM_PATH" --version
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {chromium} from 'playwright';
+          const browser = await chromium.launch({
+            executablePath: process.env.CHROMIUM_PATH,
+            headless: true,
+            chromiumSandbox: true,
+            args: ['--enable-automation', '--disable-background-networking'],
+            timeout: 15000,
+          });
+          try {
+            const cdp = await browser.newBrowserCDPSession();
+            const {arguments: argv} = await cdp.send('Browser.getBrowserCommandLine');
+            assert.ok(Array.isArray(argv));
+            assert.deepEqual(argv.filter(a => /^--(?:no-sandbox|disable-setuid-sandbox|disable-namespace-sandbox|disable-seccomp-filter-sandbox)(?:=|$)/.test(a)), []);
+            const page = await browser.newPage({offline: true});
+            await page.setContent('<button>Sandbox fixture</button>');
+            assert.equal(await page.getByRole('button').textContent(), 'Sandbox fixture');
+            console.log('Required sandbox launch succeeded for an offline fixture; no sandbox-disabling flags.');
+          } finally {
+            await browser.close();
+          }
+          NODE
+          echo "MERLIN_SANDBOX_CHROMIUM=$CHROMIUM_PATH" >> "$GITHUB_ENV"
+
       - name: Browser QA against intent layout evidence
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:intent
 
@@ -139,7 +175,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           export MERLIN_WEB_DIST="$PWD/apps/web/dist"
           npm run test:browser:evidence
@@ -208,7 +244,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:intelligence
 
@@ -216,7 +252,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           node assets/brand/verify.mjs
           npm run test:browser --workspace @merlin/presence-visual
@@ -225,7 +261,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:intent-evidence
 
