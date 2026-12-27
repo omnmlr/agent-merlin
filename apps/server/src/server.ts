@@ -8,6 +8,8 @@ import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
 import { ManagedAgentManager } from './managed-agents.ts';
 import { SponsorHost } from './sponsor-host.ts';
+import { WorkspacePreviewHost } from './preview-host.ts';
+import type { WorkspacePreviewHostConfig } from './preview-host.ts';
 import { isVoiceCaptureUpload,VOICE_CAPTURE_MAX_JSON_BYTES } from './voice-ingress.ts';
 import type { SponsorHostConfig } from './sponsor-host.ts';
 import type { ManagedAgentsConfig, ManagedOperation } from './managed-agents.ts';
@@ -24,6 +26,8 @@ export interface CoreServerOptions {
   managedAgents?:ManagedAgentsConfig;
   /** Explicit trusted sponsor host config. Default disabled. */
   sponsorHost?:SponsorHostConfig;
+  /** Explicit scoped host-owned preview staging. Default disabled. */
+  previewHost?:WorkspacePreviewHostConfig;
 }
 
 const ALL_ROLES=['owner','collaborator','viewer'] as const;
@@ -102,6 +106,7 @@ export function createCoreServer(options:CoreServerOptions) {
   const fixtureMode=auth.mode==='local-fixture';
   const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
   const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
+  const previews=options.previewHost?new WorkspacePreviewHost(store,auth,managed,options.previewHost):null;
   const registry=new Map<string,RegisteredAction>();
   if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
   for(const [key,handler] of options.actions??[]) {
@@ -232,6 +237,7 @@ export function createCoreServer(options:CoreServerOptions) {
     secureHeaders(res);
     let voiceUpload=false;
     try{
+      if(previews&&await previews.serve(req,res))return;
       const url=parseTarget(req.url);const path=url.pathname;
       voiceUpload=isVoiceCaptureUpload(req.method,path);
       cors(req,res);
@@ -299,6 +305,24 @@ export function createCoreServer(options:CoreServerOptions) {
         requireProjectRole(projectId,who,['owner']);
         const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
+      }
+      if(parts[4]==='previews'){
+        requireProjectRole(projectId,who,['owner']);
+        if(req.method==='GET'&&parts.length===5){responseJSON(res,200,previews?previews.capabilities(projectId,who):{enabled:false,publishEnabled:false,mode:'disabled'});return;}
+        if(!previews)fail(503,'preview_disabled','Workspace previews are disabled until explicitly configured');
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        if(req.method==='POST'&&parts.length===6&&parts[5]==='publish'){
+          const result=await previews.publish(projectId,who,await bodyOnce(),reauthorize);responseJSON(res,result.replayed?200:201,result);return;
+        }
+        if(req.method==='POST'&&parts.length===6&&parts[5]==='session'){
+          const ticket=await previews.issueFixtureTicket(projectId,who,await bodyOnce(),req.headers,reauthorize);
+          res.setHeader('Set-Cookie',ticket.cookie);responseJSON(res,200,ticket.body);return;
+        }
+        fail(404,'not_found','Not found');
       }
       if(parts[4]==='sponsors'){
         requireProjectRole(projectId,who,['owner']);
@@ -491,13 +515,14 @@ export function createCoreServer(options:CoreServerOptions) {
   });
 
   return {
-    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,
     async stop():Promise<void>{
       await managed?.close();
       for(const close of [...liveClosers])close();
       for(const ws of wss.clients)ws.terminate();
       await new Promise<void>((resolve)=>wss.close(()=>resolve()));
       await new Promise<void>((resolve,reject)=>server.close(err=>err&&server.listening?reject(err):resolve()));
+      previews?.close();
     }
   };
 }
