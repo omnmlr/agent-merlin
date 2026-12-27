@@ -3,11 +3,13 @@ import { HttpWorkspace, ApiError } from './api';
 import { MerlinBackground } from './Background';
 import { Presence } from './Presence';
 import { observedWork,presenceState,compactPresenceLabel } from './presence';
-import type { VoicePresentation } from './presence';
+import type { VoicePresentation, PresenceState } from './presence';
 import { Modal } from './Modal';
 import { VoicePanel } from './VoicePanel';
 import { callReducer, idleCall, callRehearsalAllowed } from './call-rehearsal';
 import { CallRehearsalControls, callRehearsalPresence } from './CallRehearsalControls';
+import { ScopedCallWorkspaceControls } from './ScopedCallWorkspaceControls';
+import { scopedWorkspaceCallAllowed, scopedWorkspaceCallPresence } from './scoped-call-workspace';
 import { christmasIntent } from './christmas';
 import { ChristmasDecor, ChristmasSweater } from './ChristmasDecor';
 import { WorkspacePreviewFrame } from './WorkspacePreview';
@@ -108,6 +110,11 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [createOpen,setCreateOpen]=useState(false);
   const [voiceOpen,setVoiceOpen]=useState(false);
   const [call,sendCall]=useReducer(callReducer,idleCall);
+  const [scopedCallOpen,setScopedCallOpen]=useState(false);
+  const [scopedCallPresence,setScopedCallPresence]=useState<PresenceState|null>(null);
+  const scopedCallStop=useRef<(()=>void)|null>(null);
+  const scopedCallPin=useRef<{client:WorkspaceClient;projectId:string;epoch:number;generation:number}|null>(null);
+  const scopedCallGeneration=useRef(0);
   const [christmas,setChristmas]=useState(false);
   const [christmasAnnouncement,setChristmasAnnouncement]=useState('');
   const [composerOpen,setComposerOpen]=useState(false);
@@ -145,7 +152,13 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const festive=isFixture&&christmas;
   const setHoliday=(on:boolean)=>{setChristmas(on);setChristmasAnnouncement(on?'Christmas mode on.':'Christmas mode off.');};
   const callAllowed=isFixture&&callRehearsalAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,window.location.search);
-  const callActive=callAllowed&&call.phase!=='idle';
+  const scopedCallAllowed=import.meta.env.DEV&&isFixture&&scopedWorkspaceCallAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,import.meta.env.VITE_MERLIN_SCOPED_CALL_FIXTURE,window.location);
+  const scopedCallActive=scopedCallAllowed&&scopedCallOpen;
+  const simulatedCallActive=callAllowed&&!scopedCallAllowed&&call.phase!=='idle';
+  const callActive=scopedCallActive||simulatedCallActive;
+  const scopedCallValid=()=>{const p=scopedCallPin.current;return !!p&&p.client.mode==='fixture'&&latestClient.current===p.client&&epoch.current===p.epoch&&snapRef.current?.project.id===p.projectId&&scopedWorkspaceCallAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,import.meta.env.VITE_MERLIN_SCOPED_CALL_FIXTURE,window.location);};
+  const closeScopedCall=()=>{scopedCallPin.current=null;scopedCallStop.current?.();scopedCallStop.current=null;setScopedCallOpen(false);setScopedCallPresence(null);};
+  const openScopedCall=()=>{if(!scopedCallAllowed||!client||!snapshot||busy||snapshot.project.id!==snapRef.current?.project.id)return;scopedCallPin.current={client,projectId:snapshot.project.id,epoch:epoch.current,generation:++scopedCallGeneration.current};setScopedCallPresence(null);setComposerOpen(false);setScopedCallOpen(true);};
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
   const scopedStatus:LinkStatus=workspaceChanging?'connecting':status;
   const [designDiscovery,setDesignDiscovery]=useState<{client:OwnerDesignClient;cap:DesignCapability}|null>(null);
@@ -172,7 +185,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const scope=voiceScope.current;
     if(voiceOpen&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role))closeVoice();
   },[voiceOpen,client,snapshot?.project.id,snapshot?.role]);
-  const clearContext=()=>{setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+  const clearContext=()=>{closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -375,7 +388,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     document.addEventListener('pointerdown',pointer,true);document.addEventListener('keydown',keyboard,true);
     return()=>{document.removeEventListener('pointerdown',pointer,true);document.removeEventListener('keydown',keyboard,true);};
   },[]);
-  const endCall=()=>{sendCall({type:'hangup'});requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
+  const endCall=()=>{closeScopedCall();sendCall({type:'hangup'});requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
   const openComposer=()=>{if(callActive)return;setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
   useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen]);
   useEffect(()=>{
@@ -428,11 +441,11 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   },[terminalEvent?.id,status,snapshot?.project.id]);
   const approvalWaiting=status==='live'&&!!observedWork(snapshot?.events||[])?.approvals.size;
   const workPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
-  const presence=callActive?callRehearsalPresence(call):workPresence;
+  const presence=scopedCallActive?(scopedCallPresence??scopedWorkspaceCallPresence(null)):simulatedCallActive?callRehearsalPresence(call):workPresence;
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined} data-christmas={festive?'true':undefined}>
+  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
     <span className="sr-only" role="status">{christmasAnnouncement}</span>
     <header className="app-header">
       <div className="workspace-identity">
@@ -473,7 +486,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
         {approvalWaiting&&panel!=='agents'&&<button className="approval-callout" onClick={()=>{setPanel('agents');closeInspector();}}><span className="approval-pin"/> Review waiting approval <Icon name="arrow" size={13} style={{transform:'rotate(90deg)'}}/></button>}
         <div className="command-dock presence-dock" data-open={composerOpen?'true':'false'}>
-          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
+          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={scopedCallActive?'Local transport call status':callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
           {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
           <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.detail}><strong>Merlin</strong><span className="presence-status-line">{compactPresenceLabel(presence)}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={13}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
@@ -486,9 +499,10 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
             }}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
           <div className="composer-foot">{isFixture?'Local fixture · no agent':'Draft only'}</div>
-          {callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
+          {scopedCallAllowed?<button type="button" className="call-rehearsal-entry" onClick={openScopedCall}>Open local transport call</button>:callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
-        {callActive&&<CallRehearsalControls call={call} send={sendCall} onEnd={endCall}/>}
+        {simulatedCallActive&&<CallRehearsalControls call={call} send={sendCall} onEnd={endCall}/>}
+        {scopedCallActive&&scopedCallPin.current&&<ScopedCallWorkspaceControls key={scopedCallPin.current.generation} projectId={scopedCallPin.current.projectId} generation={scopedCallPin.current.generation} valid={scopedCallValid} stopRef={scopedCallStop} onPresence={setScopedCallPresence} onEnd={endCall}/>}
         </div>
       </div>
     </main>
