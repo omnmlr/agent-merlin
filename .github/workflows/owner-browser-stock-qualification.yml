@@ -1,0 +1,109 @@
+name: Owner guard protected Chrome qualification
+on:
+  push:
+    branches: [mira/owner-browser-stock-qualification]
+permissions:
+  contents: read
+jobs:
+  owner:
+    if: github.repository == 'omnmlr/agent-merlin' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHROMIUM_PATH: /opt/google/chrome/chrome
+      MERLIN_OWNER_DESIGN_TEST_CHROMIUM: /opt/google/chrome/chrome
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Inspect actual stock executable and trust path
+        run: |
+          set -euo pipefail
+          realpath "$CHROMIUM_PATH"
+          namei -l "$CHROMIUM_PATH"
+          stat -Lc 'browser type=%F mode=%a owner=%U:%G uid=%u gid=%g inode=%i' "$CHROMIUM_PATH"
+          /usr/bin/dpkg-query -S "$CHROMIUM_PATH" || echo 'Not recognized as a package-owned executable.'
+          /usr/bin/dpkg-query -W google-chrome-stable || echo 'Chrome package not registered.'
+          /usr/bin/apt-cache policy google-chrome-stable
+      - name: Require genuinely protected executable; signed official reinstall only if needed
+        run: |
+          set -euo pipefail
+          trust() {
+            node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const requested=process.env.CHROMIUM_PATH;
+          const real=fs.realpathSync(requested), file=fs.lstatSync(real);
+          const guard=file.isFile()&&(file.mode&0o111)!==0&&(file.mode&0o022)===0;
+          let protectedPath=true;
+          for(const candidate of new Set([requested,real])){
+            for(let parent=path.dirname(candidate);;parent=path.dirname(parent)){
+              const st=fs.lstatSync(parent);
+              console.log(parent, 'uid='+st.uid, 'mode='+((st.mode&0o7777).toString(8)));
+              if(!st.isDirectory()||st.uid!==0||(st.mode&0o022)!==0)protectedPath=false;
+              if(parent==='/')break;
+            }
+          }
+          console.log(JSON.stringify({requested,real,regular:file.isFile(),uid:file.uid,mode:(file.mode&0o7777).toString(8),guard,protectedPath}));
+          process.exit(guard&&file.uid===0&&protectedPath?0:1);
+          NODE
+          }
+          if trust; then
+            echo 'Existing binary already meets owner trust requirements; no reinstall.'
+            /usr/bin/dpkg-query -S "$CHROMIUM_PATH"
+          else
+            # Signed, official Google Linux repository, scoped to one source.
+            # Public primary fingerprint: https://www.google.com/linuxrepositories/
+            # No unsigned packages, trusted=yes, permission rewriting or copied executable.
+            scratch=$(mktemp -d "$RUNNER_TEMP/google-stock-XXXXXX")
+            mkdir -m 0700 "$scratch/gpg"
+            curl --fail --silent --show-error --proto '=https' https://dl.google.com/linux/linux_signing_key.pub -o "$scratch/google.pub"
+            gpg --homedir "$scratch/gpg" --batch --import "$scratch/google.pub"
+            fingerprint=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+            gpg --homedir "$scratch/gpg" --batch --with-colons --fingerprint "$fingerprint" | grep -Fx "fpr:::::::::$fingerprint:"
+            gpg --homedir "$scratch/gpg" --batch --export "$fingerprint" > "$scratch/google.gpg"
+            test -s "$scratch/google.gpg"
+            sudo install -o root -g root -m 0644 "$scratch/google.gpg" /usr/share/keyrings/merlin-google-stock.gpg
+            printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/merlin-google-stock.gpg] https://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/merlin-google-stock.list >/dev/null
+            opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/merlin-google-stock.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false)
+            sudo apt-get "${opts[@]}" update
+            apt-cache "${opts[@]}" policy google-chrome-stable
+            version=$(apt-cache "${opts[@]}" madison google-chrome-stable | awk -F'|' '$3 ~ /https:\/\/dl\.google\.com\/linux\/chrome\/deb/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')
+            test -n "$version"
+            echo "Installing official signed Google Chrome package $version"
+            sudo apt-get "${opts[@]}" install --no-install-recommends --reinstall -y "google-chrome-stable=$version"
+            /usr/bin/dpkg-query -W google-chrome-stable
+            /usr/bin/dpkg-query -S "$CHROMIUM_PATH"
+            /usr/bin/dpkg -V google-chrome-stable
+            namei -l "$CHROMIUM_PATH"
+            stat -Lc 'post-install type=%F mode=%a owner=%U:%G uid=%u gid=%g inode=%i' "$CHROMIUM_PATH"
+            trust
+          fi
+      - name: Independently verify sandbox is active without disabling flags
+        run: |
+          set -euo pipefail
+          test -x "$CHROMIUM_PATH"
+          "$CHROMIUM_PATH" --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {chromium} from 'playwright';
+          const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,chromiumSandbox:true,args:['--enable-automation','--disable-background-networking'],timeout:15000});
+          try {
+            const session=await browser.newBrowserCDPSession(),{arguments:argv}=await session.send('Browser.getBrowserCommandLine');
+            assert.deepEqual(argv.filter(a=>/^--(?:no-sandbox|disable-setuid-sandbox|disable-namespace-sandbox|disable-seccomp-filter-sandbox)(?:=|$)/.test(a)),[]);
+            const page=await browser.newPage({offline:true});await page.setContent('<button>Sandbox fixture</button>');
+            assert.equal(await page.getByRole('button').textContent(),'Sandbox fixture');
+            console.log('Official executable launched with required sandbox, no weakening flags.');
+          } finally {await browser.close();}
+          NODE
+      - name: Run unchanged owner design guard and actual guarded browser test
+        run: |
+          set -euo pipefail
+          npm run build --workspace @merlin/evidence-runtime
+          node --experimental-strip-types --test --test-name-pattern='Owner structured design' apps/server/test/workos-auth.test.ts
