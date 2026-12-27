@@ -171,3 +171,26 @@ test("HTTP response errors are sanitized, no automatic retry after unknown and n
   assert.equal(r.phase,"uncertain");assert.equal(r.errorCode,"sponsor_outcome_uncertain");assert.doesNotMatch(JSON.stringify(r),/PRIVATE_PROVIDER_DETAIL/);
   await assert.rejects(s.submit(),/fresh/);assert.equal(n,1);s.dispose();assert.equal(s.snapshot().phase,"uncertain");
 });
+
+test("explicit capability discovery returns operator-tightened limits; recording honors them without provider probe",async()=>{
+  let requests=0;
+  const host=new HttpVoiceHost(PROJECT,{request:async(input,init)=>{
+    requests++;assert.equal(String(input),"/api/projects/project-1/sponsors");assert.equal(init?.method,"GET");
+    return new Response(JSON.stringify({enabled:true,mode:"fixture",deepgram:true,streamingSpeech:false,
+      voiceCapture:{maxBytes:81920,maxDurationMs:2500,maxJsonBytes:Math.ceil(81920/3)*4+4096}}),{headers:{"Content-Type":"application/json"}});
+  }});
+  const caps=await host.capabilities();assert.equal(requests,1);assert.equal(caps.enabled,true);
+  if(!caps.enabled)throw Error("Fixture caps unavailable");
+  const x=fixtureHost(),src:RecordingSource={async begin(signal,progress,limits){
+    assert.equal(limits?.maxDurationMs,2500);assert.equal(limits?.maxBytes,81920);
+    const d=deferred<MonoRecording>();
+    return {result:d.promise,stop(){d.resolve(synthetic(3));},cancel(){d.reject(new VoiceRuntimeError("cancelled","cancel"));}};
+  }};
+  const s=new VoiceSession({host:x.host,source:src,limits:caps.limits,expectedMode:caps.mode,canApprove:()=>true});
+  await s.start();s.stop();await until(()=>s.snapshot().phase==="error");
+  assert.equal(s.snapshot().errorCode,"capture-limit");assert.deepEqual(x.calls,[]);s.dispose();
+});
+test("expected provider mode mismatch does not disguise synthetic fixture as live",async()=>{
+  const x=fixtureHost(),s=new VoiceSession({host:x.host,source:new FixtureSource(),canApprove:()=>true,expectedMode:"live"});
+  await preview(s);s.confirm(approval(s));const r=await s.submit();assert.equal(r.phase,"uncertain");assert.equal(r.errorCode,"mode-mismatch");assert.equal(r.transcript,undefined);s.dispose();
+});
