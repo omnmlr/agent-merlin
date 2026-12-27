@@ -100,3 +100,50 @@ exact route sequencing, no pre-consent request, no automatic playback, actual
 play clock advancement and local Blob URL disposal. This is a synthetic test,
 not model-generated speech, provider validation, a real microphone or a live
 paid request.
+
+### Actual authenticated Core qualification
+
+The separate integration suite also runs the **unmodified local Core**, including
+its real durable SQLite-backed sponsor admission/usage records, fixture
+authentication and strict `resolveSponsorOperator` configuration. It enables
+only the built-in finite synthetic Deepgram `speak-reply` fixture with a
+two-operation lifetime logical ceiling. A test-only loopback static proxy
+forwards the exact real Core request and response, including fixture
+authentication; it does not supply replacement sponsor responses, bypass
+authorization or alter route JSON.
+
+From the repository root:
+
+```sh
+npm run build --workspace @merlin/evidence-runtime
+npm run typecheck -w @merlin/voice-runtime
+MERLIN_CHROMIUM_EXECUTABLE=/path/to/chromium node --experimental-strip-types packages/voice-runtime/test/reply-core-browser.mjs
+```
+
+The suite proves:
+
+- An authenticated viewer cannot approve text even if a local UI predicate
+  wrongly says it is an owner; unauthenticated discovery is rejected.
+- No remote mutation or playback occurs during local review/confirmation.
+  Actual owner-only Core approve/grant/speak/revoke return 201/200/200/200.
+  The actual evidence and receipt match scope, exact Unicode-text SHA,
+  approval ID, request ID, fixture mode and validated audio metadata.
+- The shipping Core fixture returns a **silent** 3,244-byte, 100-ms mono
+  16-kHz PCM WAV. Chromium actually decodes and plays it on a real user
+  click; the media clock reaches 0.1 seconds and every PCM sample is zero.
+  This is an audio transport/decoder qualification, **not real synthesized
+  speech or audible provider quality**. The separate synthetic tone
+  fixture above provides nonzero-sample playback coverage. Natural end
+  revokes the local Blob URL; an explicit Core revoke discards the WAV.
+- A separately reviewed second reply completes in actual Core and its
+  response is intentionally discarded by the test. The client marks it
+  uncertain, refuses resubmit, and makes a single read-only original
+  operation lookup to reach `complete-no-audio`, without obtaining or
+  replaying audio. The exact two-operation logical fixture usage is
+  confirmed by Core; this is not a provider bill.
+- Core's built-in connector mode is verified synthetic-only and injected.
+  Node external fetches are refused and counted; the browser route allows
+  only its loopback test origin and local Blob/data URLs. The passing
+  suite observes zero external requests and zero live provider calls.
+  Only disposable test tokens are used, held in memory and omitted from
+  reports. No live account, provider credential or inference is required.
