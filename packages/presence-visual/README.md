@@ -1,58 +1,106 @@
-# Merlin's Familiar · original procedural presence
+# Merlin approved blue presence
 
-An original small, magical 3D wizard character for the Merlin workspace. The latest design supersedes the earlier Lumen filament study (kept in Git history). A bent velvet wizard hat, sculpted brim, pearl gemstone, subtle cape and translucent luminous crystal torso form a recognizable toy silhouette. Actual signed-distance raymarching creates 3D surface normals and lighting, plus refracted internal volume samples for moving chromatic caustics. Two restrained pearly eyes, a tiny floating star and a handful of bounded sparks provide personality. No stock emoji, model, static raster, external runtime dependency, remote shader or generic sphere-only gradient.
+This package renders the **exact blue character approved by the project's owner**.
+It does not redraw the character with a shader, substitute a generic orb, alter
+its palette, or claim that a two-dimensional illustration is a live 3D mesh.
+The source art is transparent. The host controls placement and actual status.
+
+## Artwork provenance and delivery
+
+- `assets/merlin-approved-blue.png` is the unchanged approved original,
+  1216 × 1293 RGBA, 1,315,814 bytes.
+  SHA-256 `a76e4ab8e27265f780d4d65a81be1b6735bf8b96a70c0ff4301cf9cd4f5caa8c`.
+- `assets/merlin-approved-blue.webp` is a lossless delivery derivative, 875,028
+  bytes (33.5% smaller). It was encoded by Pillow with lossless, quality 100,
+  method 6, exact transparent RGB; comparing the entire decoded RGBA byte
+  arrays establishes equality, including transparent pixels.
+  SHA-256 `e13216d0e29af8f77ddbbc783fed2a8d4784515faff75fffa7039c854f395863`.
+- The original remains in the source repository. The built client uses just the
+  lossless derivative. Vite resolves the static asset URL and hashes the
+  resulting same-origin file. No external image/CDN/provider request.
+  `APPROVED_ARTWORK_URL` is available for an approved still-image fallback.
+
+The project owner approved the original artwork for Merlin. No third-party
+art assets, fonts, audio, external modules, generative runtime or GPU shaders
+are needed by this package.
 
 ## Host API
 
-Mount inside an explicit-sized host container. Compact 78–88×66–76px recommended for the workspace, with useful 40/64px variants; choose `hero` for an explicitly expanded 140–360px figure. The canvas is transparent, inert, aria-hidden, fills its container and does not attach click handlers. The host owns the accessible status label and whether tapping reveals input; this package creates **no composer, permanent input, fake agent activity or microphone access**.
-
 ```ts
-import { mountPresence } from '@merlin/presence-visual';
+import { mountPresence, APPROVED_ARTWORK_URL } from '@merlin/presence-visual';
 
-const presence = mountPresence(container, {layout:'compact', state:'idle', quality:'auto'});
-// Only supply real locally observed or authoritative Core state.
-presence.setState('working');
+const presence = mountPresence(element, {
+  layout: 'compact', // or 'hero'
+  state: 'idle',
+  quality: 'auto', // high / low / static also available
+});
 presence.setState('listening');
-presence.setLevel(measuredNormalizedInputLevel); // optional actual 0..1 only
+presence.setLevel(hostMeasuredNormalizedLevel); // only affects listening
+presence.setState('working');
 presence.setState('approval');
-presence.setVisible(false); // hidden panel
-presence.setVisible(true);
-const observed = presence.metrics(); // renderer measurements, not model telemetry
+presence.setVisible(false); // preserve rendered pose; pause all work
+presence.setVisible(true);  // resume/reassess when host actually allows motion
 presence.dispose();
 ```
 
-The four host states are idle (soft lavender), listening (cyan; actual optional level), working (vivid refractive chromatic caustics), and approval (restrained warm gold). Smooth transitions are purely visual, and leaving a state clears any previous listening level. No simulated agent or scheduled/automatic recording. By default the host/system reduced-motion preference is respected: static rendering, no RAF, state and actual level still update. `quality:'static'` explicitly opts out of continuous motion. `backend:'canvas2d'` selects a deliberate cheaper original vector/gradient fallback (different from the real GL render) and WebGL loss automatically switches to that fallback. `dispose()` releases observers, animation, native program and context.
+Supply **actual host** state; these names are appearance states, not evidence
+that a model ran, heard speech, or approved anything. When listening level is
+not available, leave its value at zero. The standalone demo uses explicitly
+declared visual states and never connects an agent.
 
-Runtime has zero third-party dependencies. A native WebGL2 full-screen triangle uses one draw call, fixed ray/interior sample budgets, actual analytic 3D SDF shape/materials, conservative backing pixel limits and no loaded assets. Compact auto chooses low quality: cap 30fps during real working/listening, 24fps idle/approval, DPR ≤1.75, ≤90k backing pixels. Hero budgets ≤420k high/220k low backing pixels. Renderer pauses when hidden, offscreen or zero-sized. Hardware performance varies; no universal mobile or GPU speed claims.
+The interface is compatible with earlier callers. `renderer` is **canvas2d**
+by design. Legacy mesh/shader counters return zero, rather than attributing
+the former procedural engine to the approved artwork. The canvas preserves
+the `data-merlin-presence` selector and uses `data-artwork` to report loading,
+ready, or error. `metrics()` includes actual asset readiness and pinned
+canonical SHA-256. A missing asset fails closed (no generated approximation).
+Use the same approved asset if the host provides a static fallback.
 
-## Run actual standalone demonstration
+## Motion and reduced-motion behavior
 
-Package-local verification (does not mutate another package or root lock):
+- Alpha intact, aspect ratio preserved, no hue/saturation filters. Only
+  uniform translation and at most ~1.2% hover scale. The blue source design
+  stays unchanged in every state.
+- Slow bob plus very small eased mouse parallax; touch navigation is not
+  intercepted. A handful of deterministic blue/cyan/ice pixels flow behind
+  the original lower trail. State changes adjust particle intensity/speed;
+  actual listening level adds a tiny local cyan accent. Approval uses a quiet
+  ice-blue pause-like cadence, not the former gold/purple artwork.
+- One source image decode per document. Raster once at actual backing size,
+  then each frame composites one small cached bitmap over bounded particles.
+  Compact low tier uses at most five particles/90k backing pixels, low hero
+  at most 14/220k pixels. No external dependency or WebGL context.
+- Offscreen, hidden document and `setVisible(false)` stop scheduling; reduced
+  motion and explicit static quality retain a readable pose with real
+  state updates. Eight consecutive >100 ms render intervals cause an adaptive
+  still pose, protecting responsiveness; explicit visibility resume reassesses.
+  This is an animation safeguard, not actual battery/CPU telemetry.
+- Use a compact near-square 48–72px stage and at least 48px accessible host
+  tap region; hero 260–360px near-square. No wrapper, border, logo, textbox
+  or layout supplied by renderer.
+
+## Reproducible local verification
 
 ```sh
-cd packages/presence-visual
-npm install --workspaces=false --package-lock=false --ignore-scripts
-npm run typecheck --workspaces=false
-npm test --workspaces=false
-CHROMIUM_PATH=/path/to/sandbox-capable/chromium npm run test:browser --workspaces=false
-# Optional browser-only video: actual canvas capture, no audio or provider
-CHROMIUM_PATH=/path/to/chromium MERLIN_PRESENCE_RECORD=1 npm run test:browser --workspaces=false
-npm run demo --workspaces=false
+npm run typecheck -w @merlin/presence-visual
+npm test -w @merlin/presence-visual
+CHROMIUM_PATH=/path/to/chromium npm run test:browser -w @merlin/presence-visual
+# optional actual canvas-only silent recording
+MERLIN_PRESENCE_RECORD=1 CHROMIUM_PATH=/path/to/chromium npm run test:browser -w @merlin/presence-visual
 ```
 
-After workspace integration use the normal locked root install and run package scripts with `--workspace @merlin/presence-visual`. The root integration owner must refresh the root lock for the new workspace. The visual demo labels explicitly declared demo states; no model connection. Optional screenshot output `MERLIN_PRESENCE_SCREENSHOTS`; generated output is ignored from source.
+The browser suite builds the actual package/demo with Vite, serves a closed
+localhost static origin, keeps Chromium sandbox enabled, checks delivered
+asset SHA-256, actual animated screenshot difference, blue-spectrum readable
+48px and 72px renders, reduced-motion stability and real level update,
+visibility/offscreen stop, disposal, missing-asset behavior, 4× mobile CPU
+throttle, and no external requests/errors. Optional recording contains no
+audio track. Output belongs to ignored local test results.
 
-## Verified local render
-
-2026-12-27, Node 24.24.0, actual sandbox-enabled Chromium 158.0.8127.0 (software rendering on available cloud environment). Strict typecheck and **3/3** unit checks passed. Actual full local browser suite passed: WebGL2 qualification, animated frames, visible 40px mark, distinct four states, responsive mobile, static reduced-motion, listening level changes on a static frame, explicit CPU fallback, actual WebGL context loss recovery to Canvas2D, visibility pause, cleanup, **zero external requests/browser errors**.
-
-| Isolated actual test | Observed |
-|---|---|
-| Compact 88×76 CSS px, DPR 1.75 | 154×133 (20,482 backing pixels), **29.82 rendered frames/second** over ~2 seconds, one draw, 40 ray steps / 5 interior samples max |
-| Hero 360×360 CSS px (DPR 1) | **32.95 rendered frames/second** over ~1.8 seconds, one draw, 64 ray steps / 9 interior samples max |
-| 40×40 CSS px visual check | 507/1,600 screenshot pixels brighter than 45/255 in at least one channel, peak 238/255; tiny hat/crystal visually inspected |
-| CPU frame submission p95, isolated compact/hero | 0.2 ms / 0.2 ms; **not GPU execution or device battery measurement** |
-
-Measurements are small local samples, not claims about phone battery, all browsers or native GPU throughput. The final browser test generated actual idle/listening/working/approval screenshots, handset-scale captures, CPU fallback image, and a real **silent** canvas-stream motion recording of the declared states. These are rendered artifacts from the implemented code, not illustrations or generative video.
-
-Design/reference research (non-copying) in [ART-DIRECTION.md](ART-DIRECTION.md). No third-party code/assets incorporated.
+Independent actual software Chromium 158 run (not a physical phone benchmark):
+360px low hero ~19.90 rendered frames/s, p95 CPU submission 3.7ms; 72px low
+DPR2 mobile 4× CPU throttle ~18.84 rendered frames/s, p95 CPU submission 5.1ms,
+15,876 backing pixels. At true 48px 783/2304 screenshot pixels >45/255, all
+visible pixels verified blue-spectrum by channel ordering, peak 249. These
+are observed renderer frames and CPU submission cost, not GPU throughput
+or promises about actual handset performance.

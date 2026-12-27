@@ -1,28 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {budget,stateFor,interpolateState} from '../src/geometry.ts';
-import {pixelSize} from '../src/index.ts';
-test('explicit states, actual listening level only, controlled color and motion',()=>{
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {particleBudget,stateFor,interpolateState,fitArtwork} from '../src/geometry.ts';
+import {APPROVED_ARTWORK_SHA256,DELIVERY_ARTWORK_SHA256,pixelSize} from '../src/index.ts';
+test('canonical approved PNG and exact derivative bytes remain pinned',()=>{
+ const hash=(file:string)=>createHash('sha256').update(readFileSync(new URL('../assets/'+file,import.meta.url))).digest('hex');
+ assert.equal(hash('merlin-approved-blue.png'),APPROVED_ARTWORK_SHA256);
+ assert.equal(hash('merlin-approved-blue.webp'),DELIVERY_ARTWORK_SHA256);
+});
+test('states use only real listening level and blue-spectrum accents',()=>{
  assert.equal(stateFor('working',1).level,0);assert.equal(stateFor('idle',1).level,0);
  assert.equal(stateFor('listening',8).level,1);assert.equal(stateFor('listening',NaN).level,0);
- const from=stateFor('idle'),target=stateFor('working');
- const progress=interpolateState(from,target,.1);
- assert(progress.motion>from.motion&&progress.motion<target.motion);
- assert(stateFor('approval').flow<stateFor('idle').flow);
- assert(stateFor('working').chroma>stateFor('idle').chroma);
- assert.notEqual(stateFor('listening').hue,stateFor('approval').hue);
+ assert(stateFor('listening',1).brightness>stateFor('listening',0).brightness);
+ const from=stateFor('idle'),target=stateFor('working'),progress=interpolateState(from,target,.1);
+ assert(progress.bob>from.bob&&progress.bob<target.bob);
+ assert(stateFor('approval').speed<stateFor('idle').speed);
+ for(const state of ['idle','working','listening','approval'] as const){
+  const tone=stateFor(state);assert(tone.blue>=tone.green&&tone.green>=tone.red);
+ }
  assert.throws(()=>stateFor('arbitrary' as never));
 });
-test('fixed ray budget compact vs rich hero and static still supplies meaningful state',()=>{
- const hero=budget('high','hero'),compact=budget('low','compact');
- assert(hero.steps<=64&&hero.interiorSamples<=9&&hero.sparks<=12);
- assert(compact.steps<hero.steps&&compact.interiorSamples<hero.interiorSamples&&compact.sparks<hero.sparks);
- assert(budget('static','compact').steps>0);
+test('approved image keeps aspect ratio and particle work stays bounded',()=>{
+ const hero=particleBudget('high','hero'),compact=particleBudget('low','compact');
+ assert(hero<=22&&compact<=5&&compact<hero);
+ const p=fitArtwork(72,72,1216,1293);
+ assert(p.width<=72&&p.height<=72&&Math.abs(p.width/p.height-1216/1293)<.02);
 });
-test('backing buffer resolution remains limited at extreme sizes and density',()=>{
+test('backing buffer resolution remains limited at extreme sizes',()=>{
  for(const args of [[1600,900,3],[390,844,4],[88,76,3],[99999999,99999999,50],[0,0,2]] as const){
   const p=pixelSize(args[0],args[1],args[2],'high','hero');assert(p.width*p.height<=420_000&&p.width<=2048&&p.height<=2048);
  }
  assert(pixelSize(64,64,3,'low','compact').dpr<=1.75);
- assert(pixelSize(3000,3000,3,'low','compact').width*pixelSize(3000,3000,3,'low','compact').height<=90_000);
+ const c=pixelSize(3000,3000,3,'low','compact');assert(c.width*c.height<=90_000);
 });
