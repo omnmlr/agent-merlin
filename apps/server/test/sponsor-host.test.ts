@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { createHash,randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GatewayClient,pineconeNamespace } from '@merlin/integrations';
+import type { FetchLike,SponsorAuthorization,SponsorLimit } from '@merlin/integrations';
+import { createFixtureAuthenticator } from '../src/auth.ts';
+import { CoreStore } from '../src/store.ts';
+import { createCoreServer } from '../src/server.ts';
+import type { SponsorHostConfig } from '../src/sponsor-host.ts';
+import { sponsorTenant } from '../src/sponsor-state.ts';
+import type { Authenticator,Surface } from '../src/types.ts';
+
+const sha=(value:string|Uint8Array)=>createHash('sha256').update(value).digest('hex');
+const uuid=()=>randomUUID();
+const owner='fixture-owner',other='fixture-other',viewer='fixture-viewer',collab='fixture-collab';
+const identities=[owner,other,viewer,collab].map(id=>({id,token:id+'-'+uuid(),canCreateProject:id===owner||id===other}));
+const auth=createFixtureAuthenticator(identities);
+const token=(id:string)=>identities.find(v=>v.id===id)!.token;
+const base=(p:string)=>'http://sprite.internal/v1/gateway/'+p+'/synthetic';
+const json=(x:unknown,status=200)=>Response.json(x,{status});
+const limit:SponsorLimit={maxOperations:10,maxBytes:2_000_000,maxRecords:100,maxAudioMs:5000,maxSpeechChars:1000};
+function wav(ms=500):Buffer {
+  const count=ms*16, dataBytes=count*2,b=Buffer.alloc(44+dataBytes);
+  b.write('RIFF');b.writeUInt32LE(36+dataBytes,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);
+  b.writeUInt16LE(1,22);b.writeUInt32LE(16000,24);b.writeUInt32LE(32000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);
+  b.write('data',36);b.writeUInt32LE(dataBytes,40);return b;
+}
+async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Record<'box'|'pinecone'|'deepgram',Partial<SponsorLimit>>>;now?:()=>number}={}){
+  const tmp=await mkdtemp(join(tmpdir(),'merlin-sponsor-core-')),db=join(tmp,'db.sqlite');
+  const first=new CoreStore(db),project=first.createProject('Synthetic studio',owner),foreign=first.createProject('Other synthetic tenant',other);
+  first.setMember(project.id,owner,viewer,'viewer');first.setMember(project.id,owner,collab,'collaborator');
+  const scope={projectId:project.id,tenantId:sponsorTenant(null,owner)};
+  const prefix='/api/projects/'+project.id,sponsor=prefix+'/sponsors';
+  const artifact=Buffer.from('PRIVATE_SYNTHETIC_ARTIFACT_CONTENT');
+  const recording=wav(),speech=wav(100);
+  const wire:{provider:string;path:string;method:string}[]=[];
+  const policyCalls:SponsorAuthorization[]=[];
+  const index=new Map<string,Record<string,unknown>>();let boxFile:{id:string;name:string;folder:string;bytes:Buffer}|null=null;
+  const controls:{failUpload:boolean;tamperDownload:boolean;denyStage:string;policyHook?:(a:SponsorAuthorization)=>Promise<void>|void;transcribeHook?:()=>Promise<void>;searchHook?:()=>Promise<void>}={failUpload:false,tamperDownload:false,denyStage:''};
+  const makeFetch=(provider:string):FetchLike=>async(url,init)=>{
+    // Deliberately finite in-process transport: any unknown path fails rather
+    // than falling back to a network or consuming credentials.
+    assert(url.startsWith(base(provider)));assert.equal(init?.redirect,'manual');
+    for(const key of ['authorization','api-key','x-api-key','cookie'])assert(!new Headers(init?.headers).has(key));
+    const path=url.slice(base(provider).length);wire.push({provider,path,method:init?.method??'GET'});
+    if(provider==='box'){
+      if(path.startsWith('/upload/files/content')){
+        if(controls.failUpload)throw Error('PRIVATE_VENDOR_ERROR');
+        assert(init?.body instanceof Uint8Array);
+        const text=Buffer.from(init!.body).toString('utf8');const attrs=text.match(/\r\n\r\n(\{[^\r\n]+\})\r\n/);
+        assert(attrs);const meta=JSON.parse(attrs[1]!);assert.equal(meta.parent.id,'42');assert(text.includes(artifact.toString()));
+        boxFile={id:'123456',name:meta.name,folder:'42',bytes:Buffer.from(artifact)};return json({entries:[{id:boxFile.id}]},201);
+      }
+      assert(boxFile);
+      if(path.startsWith('/2.0/files/123456?fields='))return json({id:boxFile.id,name:boxFile.name,parent:{id:boxFile.folder},size:boxFile.bytes.length,sha1:createHash('sha1').update(boxFile.bytes).digest('hex')});
+      if(path==='/2.0/files/123456/content'){const out=new Uint8Array(boxFile.bytes);if(controls.tamperDownload)out[0]!^=1;return new Response(out);}
+    }
+    if(provider==='pinecone'){
+      assert(path.startsWith('/indexes/merlin-memory/namespaces/'+pineconeNamespace(scope)+'/documents/'));
+      const body=JSON.parse(String(init?.body));
+      if(path.endsWith('/upsert')){for(const d of body.documents){assert.equal(d.tenantId,scope.tenantId);assert.equal(d.projectId,scope.projectId);index.set(d._id,d);}return json({upserted_count:body.documents.length},202);}
+      if(path.endsWith('/search')){
+        assert.deepEqual(body.filter.$and.slice(0,2),[{tenantId:{$eq:scope.tenantId}},{projectId:{$eq:scope.projectId}}]);
+        await controls.searchHook?.();
+        return json({namespace:pineconeNamespace(scope),matches:[...index.values()].map(d=>({...d,_score:.9}))});
+      }
+    }
+    if(provider==='deepgram'){
+      const params=new URL(url).searchParams;assert.equal(params.get('mip_opt_out'),'true');
+      if(path.startsWith('/v1/listen?')){
+        assert.deepEqual(Buffer.from(init!.body as Uint8Array),recording);assert.equal(new Headers(init!.headers).get('content-type'),'audio/wav');
+        await controls.transcribeHook?.();
+        return json({metadata:{request_id:'PRIVATE_VENDOR_ID'},results:{channels:[{alternatives:[{transcript:'PRIVATE_TRANSCRIPT_SENTINEL',words:[{word:'Private',start:.1,end:.2,confidence:.95,speaker:0},{word:'transcript',start:.2,end:.4,confidence:.9,speaker:0}]}]}]}});
+      }
+      if(path.startsWith('/v1/speak?')){assert.equal(JSON.parse(String(init!.body)).text,'PRIVATE_REPLY_SENTINEL');return new Response(new Uint8Array(speech),{headers:{'content-type':'audio/wav'}});}
+    }
+    throw Error('Unexpected synthetic route');
+  };
+  const config:SponsorHostConfig={mode:'fixture',projects:[{projectId:project.id,ownerId:owner,connectors:{
+    box:{gateway:new GatewayClient('box',base('box'),makeFetch('box')),folderId:'42'},
+    pinecone:{gateway:new GatewayClient('pinecone',base('pinecone'),makeFetch('pinecone')),indexName:'merlin-memory'},
+    deepgram:{gateway:new GatewayClient('deepgram',base('deepgram'),makeFetch('deepgram'))}},
+    limits:{box:{...limit,...opts.budget?.box},pinecone:{...limit,...opts.budget?.pinecone},deepgram:{...limit,...opts.budget?.deepgram}}}],
+    authorize:async(a)=>{policyCalls.push(a);await controls.policyHook?.(a);return a.actorId===owner&&a.stage!==controls.denyStage;},now:opts.now??(()=>Date.parse('2026-12-27T06:00:00Z'))};
+  const open=async(store:CoreStore)=>{
+    const core=createCoreServer({store,auth:opts.auth??auth,sponsorHost:config});core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
+    const address=core.server.address();assert(address&&typeof address==='object');const origin='http://127.0.0.1:'+address.port;
+    async function req(path:string,body?:unknown,actor=owner){
+      const response=await fetch(origin+path,{headers:{authorization:'Bearer '+token(actor),...(body===undefined?{}:{'content-type':'application/json'})},method:body===undefined?'GET':'POST',...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(5000)});
+      return {status:response.status,data:await response.json() as any,cache:response.headers.get('cache-control')};
+    }
+    return {core,store,req,origin,close:async()=>{await core.stop();store.close();}};
+  };
+  let x=await open(first),closed=false;t.after(async()=>{if(!closed)await x.close();await rm(tmp,{recursive:true,force:true});});
+  const restart=async()=>{await x.close();closed=true;x=await open(new CoreStore(db));closed=false;return x;};
+  async function approveArtifact(){
+    const surface:Surface={id:'preview',projectId:project.id,kind:'preview',title:'Synthetic artifact',revision:0,state:{},actions:[],artifact:{id:'artifact',kind:'image',uri:'artifact://preview',revision:2,sha256:sha(artifact)}};
+    x.core.registerSurface(project.id,surface);
+    const result=await x.req(sponsor+'/artifacts/approve',{surfaceId:surface.id,expectedSurfaceRevision:0,filename:'test.txt',mimeType:'text/plain',bytesBase64:artifact.toString('base64')});
+    assert.equal(result.status,201,JSON.stringify(result.data));return {surface,approval:result.data.artifact};
+  }
+  async function requirement(spec:any={kind:'correction',direction:'Keep the button target visible'}){
+    const e=await x.req(prefix+'/events',{type:'user.direction',payload:{text:'Synthetic approved requirement evidence'}});
+    assert.equal(e.status,201);
+    const r=await x.req(prefix+'/requirements',{title:'Approved correction',spec,evidenceIds:[e.data.event.id]});
+    assert.equal(r.status,201);
+    const approved=await x.req(prefix+'/requirements/'+r.data.requirement.id+'/approve',{});
+    assert.equal(approved.status,200);
+    return {requirementId:r.data.requirement.id,expectedRevision:approved.data.event.seq};
+  }
+  return {current:()=>x,restart,project,foreign,prefix,sponsor,scope,config,artifact,recording,speech,wire,index,controls,policyCalls,approveArtifact,requirement};
+}
+
+test('Core sponsor routes are disabled by default, scoped to owner, and fixture cannot masquerade as live',async(t)=>{
+  const h=await setup(t);const x=h.current(),p=h.sponsor;
+  assert.equal((await x.req(p)).data.enabled,true);assert.equal((await x.req(p)).data.mode,'fixture');
+  assert.equal((await x.req(p,undefined,viewer)).status,403);assert.equal((await x.req(p+'/memory/search',{requestId:uuid(),query:'test'},collab)).status,403);
+  assert.equal((await x.req('/api/projects/'+h.project.id+'/sponsors',undefined,other)).status,404);
+  assert.equal((await x.req('/api/projects/'+h.foreign.id+'/sponsors',undefined,other)).data.mode,'disabled');
+  assert.throws(()=>createCoreServer({store:x.store,auth,sponsorHost:{...h.config,mode:'live'}}),/authentication mode/);
+  const disabledStore=new CoreStore(':memory:');const disabledProject=disabledStore.createProject('Disabled',owner),disabled=createCoreServer({store:disabledStore,auth});
+  disabled.server.listen(0,'127.0.0.1');await once(disabled.server,'listening');
+  const addr=disabled.server.address();assert(addr&&typeof addr==='object');const origin='http://127.0.0.1:'+addr.port;
+  try{
+    const headers={authorization:'Bearer '+token(owner),'content-type':'application/json'};
+    const status=await fetch(origin+'/api/projects/'+disabledProject.id+'/sponsors',{headers});assert.equal((await status.json() as any).mode,'disabled');
+    const op=await fetch(origin+'/api/projects/'+disabledProject.id+'/sponsors/memory/search',{method:'POST',headers,body:JSON.stringify({requestId:uuid(),query:'denied'})});assert.equal(op.status,503);
+  }finally{await disabled.stop();disabledStore.close();}
+  assert.equal(h.wire.length,0);
+});
+
+test('Box archives only an owner-approved exact current Surface digest; pin readback, retrieve and stale approval are real HTTP',async(t)=>{
+  const h=await setup(t);const x=h.current(),p=h.sponsor;
+  const {surface,approval}=await h.approveArtifact();assert.equal(approval.sha256,sha(h.artifact));
+  const archive={requestId:uuid(),artifactId:'artifact',expectedRevision:2,bytesBase64:h.artifact.toString('base64')};
+  assert.equal((await x.req(p+'/artifacts/archive',{...archive,bytesBase64:Buffer.from('tampered').toString('base64')})).status,409);
+  assert.equal((await x.req(p+'/artifacts/archive',{...archive,folderId:'666'})).status,400);
+  assert.equal(h.wire.length,0);
+  const r=await x.req(p+'/artifacts/archive',archive);assert.equal(r.status,200,JSON.stringify(r.data));
+  assert.equal(r.data.evidence.result,'synthetic-fixture');assert.equal(r.data.evidence.mode,'fixture');assert.equal(r.data.evidence.refs[0].sha256,sha(h.artifact));
+  assert(!JSON.stringify(r.data).includes('123456'));assert(!JSON.stringify(r.data).includes('sprite.internal'));
+  const op=await x.req(p+'/operations/'+archive.requestId);assert.equal(op.data.operation.status,'complete');assert.deepEqual(op.data.operation.evidence,r.data.evidence);
+  assert.equal((await x.req(p+'/operations/'+archive.requestId,undefined,viewer)).status,403);
+  const downloaded=await x.req(p+'/artifacts/retrieve',{requestId:uuid(),artifactId:'artifact',expectedRevision:2});
+  assert.equal(downloaded.status,200);assert.equal(downloaded.cache,'no-store');assert.equal(downloaded.data.bytesBase64,h.artifact.toString('base64'));
+  assert.equal(downloaded.data.evidence.metrics.digestVerified,true);
+  assert.equal((await x.req(p+'/artifacts/archive',{...archive,requestId:uuid()})).status,409);
+  assert.equal(h.wire.filter(v=>v.path.startsWith('/upload/')).length,1);
+  h.controls.tamperDownload=true;assert.equal((await x.req(p+'/artifacts/retrieve',{requestId:uuid(),artifactId:'artifact',expectedRevision:2})).status,409);h.controls.tamperDownload=false;
+  // Trusted renderer advances the artifact surface; old exact approval no longer current.
+  x.core.registerSurface(h.project.id,{...surface,state:{changed:true}},0);
+  const before=h.wire.length;
+  assert.equal((await x.req(p+'/artifacts/retrieve',{requestId:uuid(),artifactId:'artifact',expectedRevision:2})).status,403);
+  assert.equal(h.wire.length,before);
+  const publicView=await x.req(h.prefix,undefined,collab);assert(!JSON.stringify(publicView.data).includes('PRIVATE_SYNTHETIC_ARTIFACT_CONTENT'));
+});
+
+test('uncertain archive is fenced by request and exact resource revision across Core restart; budget remains used',async(t)=>{
+  const h=await setup(t);let x=h.current(),p=h.sponsor;
+  await h.approveArtifact();h.controls.failUpload=true;
+  const body={requestId:uuid(),artifactId:'artifact',expectedRevision:2,bytesBase64:h.artifact.toString('base64')};
+  const r=await x.req(p+'/artifacts/archive',body);assert.equal(r.status,502,JSON.stringify(r.data));assert(!JSON.stringify(r.data).includes('PRIVATE_VENDOR_ERROR'));
+  assert.equal((await x.req(p+'/operations/'+body.requestId)).data.operation.status,'uncertain');
+  assert.equal((await x.req(p)).data.usage.box.operations,1);
+  x=await h.restart();h.controls.failUpload=false;
+  assert.equal((await x.req(p+'/operations/'+body.requestId)).data.operation.status,'uncertain');
+  assert.equal((await x.req(p+'/artifacts/archive',body)).status,409);
+  assert.equal((await x.req(p+'/artifacts/archive',{...body,requestId:uuid()})).status,409);
+  assert.equal(h.wire.filter(v=>v.path.startsWith('/upload/')).length,1);
+  assert.equal((await x.req(p)).data.usage.box.operations,1);
+});
+
+test('Pinecone indexes approved canonical requirement event revision only, with explicit memory approval, and never releases revoked hits',async(t)=>{
+  const h=await setup(t);const x=h.current(),p=h.sponsor;
+  const source=await h.requirement();
+  const indexBody={requestId:uuid(),...source};
+  assert.equal((await x.req(p+'/memory/index',indexBody)).status,409);
+  assert.equal((await x.req(p+'/memory/approve',{...source,expectedRevision:source.expectedRevision+1})).status,409);
+  assert.equal((await x.req(p+'/memory/approve',{...source,body:'INJECTED_TEXT'})).status,400);
+  const eligible=(await x.req(p+'/memory/sources')).data.sources;assert.equal(eligible[0].grantStatus,'not-approved-for-memory');
+  const grant=await x.req(p+'/memory/approve',source);assert.equal(grant.status,201);
+  const indexed=await x.req(p+'/memory/index',indexBody);assert.equal(indexed.status,200,JSON.stringify(indexed.data));
+  assert.equal(indexed.data.evidence.refs[0].id,source.requirementId);assert.equal(indexed.data.evidence.refs[0].approvalId,grant.data.approval.approvalId);
+  const captured=[...h.index.values()][0]!;assert.equal(captured.sourceId,source.requirementId);assert.match(String(captured.body),/Keep the button target visible/);
+  const search=await x.req(p+'/memory/search',{requestId:uuid(),query:'button'});assert.equal(search.status,200);assert.equal(search.data.hits.length,1);
+  assert.equal(search.data.hits[0].sourceId,source.requirementId);
+  const replay=await x.req(p+'/memory/index',{...indexBody,requestId:uuid()});assert.equal(replay.status,409);
+  await x.req(p+'/memory/revoke',source);
+  const revoked=await x.req(p+'/memory/search',{requestId:uuid(),query:'button'});assert.equal(revoked.status,200);assert.deepEqual(revoked.data.hits,[]);
+  assert.equal(h.wire.filter(v=>v.path.endsWith('/upsert')).length,1);
+  const secret=await h.requirement({kind:'correction',apiKey:'SYNTHETIC_DENIED_KEY'});
+  assert.equal((await x.req(p+'/memory/approve',secret)).status,409);
+});
+
+test('durable budget ceilings survive Core restart and deny provider dispatch before any extra POST',async(t)=>{
+  const h=await setup(t,{budget:{pinecone:{maxOperations:1}}});let x=h.current(),p=h.sponsor;
+  const source=await h.requirement();await x.req(p+'/memory/approve',source);
+  assert.equal((await x.req(p+'/memory/index',{requestId:uuid(),...source})).status,200);
+  x=await h.restart();assert.equal((await x.req(p)).data.usage.pinecone.operations,1);
+  const requestId=uuid(),denied=await x.req(p+'/memory/search',{requestId,query:'budget denial'});
+  assert.equal(denied.status,403,JSON.stringify(denied.data));
+  assert.equal(h.wire.filter(v=>v.provider==='pinecone').length,1);
+  assert.equal((await x.req(p+'/operations/'+requestId)).data.operation.status,'uncertain');
+});
+
+test('registered measured WAV and exact self-consent gate word-timed private transcript and approved private speech',async(t)=>{
+  const h=await setup(t);let x=h.current(),p=h.sponsor;
+  const capture={utteranceId:'take',revision:1,bytesBase64:h.recording.toString('base64'),selfRecorded:true};
+  assert.equal((await x.req(p+'/voice/captures/register',{...capture,durationMs:1})).status,400);
+  assert.equal((await x.req(p+'/voice/captures/register',{...capture,selfRecorded:false})).status,403);
+  const registered=await x.req(p+'/voice/captures/register',capture);assert.equal(registered.status,201,JSON.stringify(registered.data));
+  const c=registered.data.capture;assert.equal(c.durationMs,500);assert.equal(c.sha256,sha(h.recording));assert.equal(c.consentStatus,'pending');
+  const transcribe={requestId:uuid(),utteranceId:'take',expectedRevision:1,bytesBase64:h.recording.toString('base64')};
+  assert.equal((await x.req(p+'/voice/captures/transcribe',transcribe)).status,403);
+  assert.equal((await x.req(p+'/voice/consents/grant',{consentId:c.consentId,sha256:'0'.repeat(64),confirm:true})).status,409);
+  assert.equal((await x.req(p+'/voice/consents/grant',{consentId:c.consentId,sha256:c.sha256,confirm:true},collab)).status,403);
+  assert.equal(h.wire.length,0);
+  assert.equal((await x.req(p+'/voice/consents/grant',{consentId:c.consentId,sha256:c.sha256,confirm:true})).status,200);
+  x=await h.restart();
+  const transcriptResult=await x.req(p+'/voice/captures/transcribe',transcribe);assert.equal(transcriptResult.status,200,JSON.stringify(transcriptResult.data));assert.equal(transcriptResult.cache,'no-store');
+  assert.equal(transcriptResult.data.transcript.sourceMode,'fixture');assert.equal(transcriptResult.data.transcript.transcript,'PRIVATE_TRANSCRIPT_SENTINEL');
+  assert.deepEqual(transcriptResult.data.transcript.words.map((w:any)=>[w.start,w.end]),[[.1,.2],[.2,.4]]);
+  assert.equal(transcriptResult.data.transcript.speakerLabels,'unverified-acoustic-labels');assert.equal(transcriptResult.data.evidence.result,'synthetic-fixture');
+  const reply=await x.req(p+'/voice/replies/approve',{replyId:'reply',revision:1,text:'PRIVATE_REPLY_SENTINEL'});assert.equal(reply.status,201);
+  const s=reply.data.reply;
+  const speak={requestId:uuid(),replyId:'reply',expectedRevision:1};
+  assert.equal((await x.req(p+'/voice/replies/speak',speak)).status,403);
+  assert.equal((await x.req(p+'/voice/consents/grant',{consentId:s.consentId,sha256:s.sha256,confirm:true})).status,200);
+  const audio=await x.req(p+'/voice/replies/speak',speak);assert.equal(audio.status,200,JSON.stringify(audio.data));
+  assert.equal(audio.data.audioBase64,h.speech.toString('base64'));assert.equal(audio.data.evidence.result,'synthetic-fixture');
+  assert.equal((await x.req(p+'/voice/replies/speak',{...speak,requestId:uuid()})).status,409);
+  const publicView=await x.req(h.prefix,undefined,collab),events=await x.req(h.prefix+'/events',undefined,viewer),operation=await x.req(p+'/operations/'+transcribe.requestId);
+  for(const v of [publicView.data,events.data,operation.data])assert.doesNotMatch(JSON.stringify(v),/PRIVATE_TRANSCRIPT_SENTINEL|PRIVATE_REPLY_SENTINEL|PRIVATE_VENDOR_ID/);
+  assert.equal((await x.req(p+'/operations/'+transcribe.requestId,undefined,viewer)).status,403);
+  assert.equal((await x.req(p)).data.usage.deepgram.audioMs,500);
+});
+
+test('consent revoked while provider works releases no transcript, retains uncertain fence and cannot retry new ID',async(t)=>{
+  const h=await setup(t);const x=h.current(),p=h.sponsor;
+  const r=await x.req(p+'/voice/captures/register',{utteranceId:'take',revision:1,bytesBase64:h.recording.toString('base64'),selfRecorded:true});const c=r.data.capture;
+  await x.req(p+'/voice/consents/grant',{consentId:c.consentId,sha256:c.sha256,confirm:true});
+  h.controls.transcribeHook=async()=>{const revoked=await x.req(p+'/voice/consents/revoke',{consentId:c.consentId});assert.equal(revoked.status,200);};
+  const body={requestId:uuid(),utteranceId:'take',expectedRevision:1,bytesBase64:h.recording.toString('base64')};
+  const reply=await x.req(p+'/voice/captures/transcribe',body);assert.equal(reply.status,403,JSON.stringify(reply.data));
+  assert(!JSON.stringify(reply.data).includes('PRIVATE_TRANSCRIPT_SENTINEL'));
+  assert.equal((await x.req(p+'/operations/'+body.requestId)).data.operation.status,'uncertain');
+  assert.equal((await x.req(p+'/voice/captures/transcribe',{...body,requestId:uuid()})).status,403);
+  assert.equal(h.wire.filter(v=>v.path.startsWith('/v1/listen')).length,1);
+  assert.equal((await x.req(p+'/voice/consents/grant',{consentId:c.consentId,sha256:c.sha256,confirm:true})).status,409);
+});
+
+test('current owner ceiling rechecked after asynchronous host policy, so downgrade denies provider dispatch',async(t)=>{
+  let revoked=false;
+  const dynamic:Authenticator={...auth,async authenticate(headers){
+    const principal=await auth.authenticate(headers);
+    return principal&&principal.id===owner&&revoked?{...principal,roleCeiling:'viewer'}:principal;
+  }};
+  const h=await setup(t,{auth:dynamic}),x=h.current(),p=h.sponsor;
+  const source=await h.requirement();await x.req(p+'/memory/approve',source);
+  h.controls.policyHook=a=>{if(a.stage==='provider')revoked=true;};
+  const requestId=uuid();
+  const result=await x.req(p+'/memory/index',{...source,requestId});assert.equal(result.status,403,JSON.stringify(result.data));assert.equal(h.wire.length,0);
+  assert.equal((await x.req(p)).status,403);
+  revoked=false;h.controls.policyHook=undefined;
+  assert.equal((await x.req(p+'/operations/'+requestId)).data.operation.status,'uncertain');
+  assert.equal((await x.req(p+'/memory/index',{...source,requestId:uuid()})).status,409);
+});
+
+test('scoped external sponsor bindings deny another tenant and live policy defaults to no dispatch; injected/ambiguous configs rejected',async()=>{
+  const store=new CoreStore(':memory:');
+  const a=store.createProject('Tenant A','external-owner','tenant-a'),b=store.createProject('Tenant B','external-owner','tenant-b');
+  // Same local subject token string across two trusted synthetic tenants is
+  // intentionally used to prove scope is independent of raw membership.
+  const external:Authenticator={mode:'external',authenticate(headers){
+    if(headers.authorization==='Bearer tenant-a'||headers.authorization==='Bearer tenant-b')
+      return {id:'external-owner',authScope:headers.authorization.slice(7),canCreateProject:true,roleCeiling:'owner'};
+    return null;
+  }};
+  let attempted=0;const old=globalThis.fetch;
+  globalThis.fetch=async()=>{attempted++;throw Error('INERT_NATIVE_SENTINEL');};
+  let native:GatewayClient;try{native=new GatewayClient('pinecone',base('pinecone'));}finally{globalThis.fetch=old;}
+  const binding={projectId:a.id,ownerId:'external-owner',connectors:{pinecone:{gateway:native,indexName:'merlin-memory'}},limits:{box:limit,pinecone:limit,deepgram:limit}};
+  const config:SponsorHostConfig={mode:'live',projects:[binding],authorize:()=>false};
+  const fake=new GatewayClient('pinecone',base('pinecone'),async()=>{attempted++;return json({});});
+  assert.throws(()=>createCoreServer({store,auth:external,sponsorHost:{...config,projects:[{...binding,connectors:{pinecone:{gateway:fake,indexName:'merlin-memory'}}}]}}),/native gateway/);
+  assert.throws(()=>createCoreServer({store,auth:external,sponsorHost:{...config,projects:[binding,binding]}}),/Ambiguous/);
+  const core=createCoreServer({store,auth:external,sponsorHost:config});
+  core.server.listen(0,'127.0.0.1');await once(core.server,'listening');const address=core.server.address();assert(address&&typeof address==='object');
+  const origin='http://127.0.0.1:'+address.port,path='/api/projects/'+a.id+'/sponsors';
+  try{
+    const get=await fetch(origin+path,{headers:{authorization:'Bearer tenant-a'}});assert.equal(get.status,200);assert.equal((await get.json() as any).mode,'live');
+    assert.equal((await fetch(origin+path,{headers:{authorization:'Bearer tenant-b'}})).status,404);
+    assert.equal((await fetch(origin+'/api/projects/'+b.id+'/sponsors',{headers:{authorization:'Bearer tenant-a'}})).status,404);
+    const denied=await fetch(origin+path+'/memory/search',{method:'POST',headers:{authorization:'Bearer tenant-a','content-type':'application/json'},body:JSON.stringify({requestId:uuid(),query:'denied by operator'})});
+    assert.equal(denied.status,403);assert.equal(attempted,0);
+  }finally{await core.stop();store.close();}
+});
+test('expired consent, wrong recording bytes and unconfigured connectors cannot dispatch any provider operation',async(t)=>{
+  let now=Date.parse('2026-12-27T06:00:00Z');
+  const h=await setup(t,{now:()=>now}),x=h.current(),p=h.sponsor;
+  const result=await x.req(p+'/voice/captures/register',{utteranceId:'take',revision:1,bytesBase64:h.recording.toString('base64'),selfRecorded:true});const c=result.data.capture;
+  await x.req(p+'/voice/consents/grant',{consentId:c.consentId,sha256:c.sha256,confirm:true});
+  const changed=Buffer.from(h.recording);changed[changed.length-1]=1;
+  const body={requestId:uuid(),utteranceId:'take',expectedRevision:1,bytesBase64:h.recording.toString('base64')};
+  assert.equal((await x.req(p+'/voice/captures/transcribe',{...body,bytesBase64:changed.toString('base64')})).status,409);
+  now+=600001;
+  assert.equal((await x.req(p+'/voice/captures/transcribe',body)).status,409);
+  assert.equal(h.wire.length,0);
+  const missingStore=new CoreStore(':memory:'),project=missingStore.createProject('Missing connectors',owner);
+  const core=createCoreServer({store:missingStore,auth,sponsorHost:{mode:'fixture',authorize:()=>true,projects:[{projectId:project.id,ownerId:owner,connectors:{},limits:{box:limit,pinecone:limit,deepgram:limit}}]}});
+  core.server.listen(0,'127.0.0.1');await once(core.server,'listening');const address=core.server.address();assert(address&&typeof address==='object');
+  try{
+    const req=await fetch('http://127.0.0.1:'+address.port+'/api/projects/'+project.id+'/sponsors/memory/search',{method:'POST',headers:{authorization:'Bearer '+token(owner),'content-type':'application/json'},body:JSON.stringify({requestId:uuid(),query:'unconfigured'})});
+    assert.equal(req.status,503);
+  }finally{await core.stop();missingStore.close();}
+});

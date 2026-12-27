@@ -6,6 +6,7 @@ import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerpri
 import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOperationResponse, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
 import type { AgentEvent } from '@agent-merlin/agent-adapters';
 import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
+import { initSponsorSchema,SponsorState } from './sponsor-state.ts';
 import { providerInstruction, verifyCanonicalSelection } from './managed-lineage.ts';
 import type { ApprovalContext, InstructionRequest, PreparedInstruction } from './managed-lineage.ts';
 import type { ApprovalPreview } from '@agent-merlin/agent-adapters';
@@ -36,6 +37,7 @@ const legalTransitions: Record<SessionStatus, readonly SessionStatus[]> = {
 
 export class CoreStore {
   private readonly db: DatabaseSync;
+  readonly sponsorState:SponsorState;
   private readonly listeners = new Set<(event: Event) => void>();
   private deliveryQueue: Event[] = [];
   private delivering = false;
@@ -45,7 +47,7 @@ export class CoreStore {
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>4){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>5){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -118,8 +120,10 @@ export class CoreStore {
     // those projects under a new external tenant.
       const columns=this.db.prepare('PRAGMA table_info(projects)').all() as Row[];
       if(!columns.some(column=>column.name==='auth_scope'))this.db.exec('ALTER TABLE projects ADD COLUMN auth_scope TEXT;');
-      this.db.exec('PRAGMA user_version = 4; COMMIT;');
+      initSponsorSchema(this.db);
+      this.db.exec('PRAGMA user_version = 5; COMMIT;');
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
+    this.sponsorState=new SponsorState(this.db,this);
   }
   close(): void { this.listeners.clear(); this.db.close(); }
   subscribe(listener: (event:Event)=>void): ()=>void {

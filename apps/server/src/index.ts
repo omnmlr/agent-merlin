@@ -16,6 +16,7 @@ export type { WorkOSStagingConfig } from './workos-auth.ts';
 export { makeCounterFixture,counterFixtureActions } from './fixtures.ts';
 export { makeMessageFixture,messageFixtureActions } from './message-fixture.ts';
 export type * from './types.ts';
+export type { SponsorHostConfig, SponsorHostProject } from './sponsor-host.ts';
 export type { ApprovalContext, VerifiedApprovalContext } from './managed-lineage.ts';
 export type { ManagedAgentsConfig, FixtureManagedWorker, LiveManagedWorker, LiveOperationAuthorization, ManagedApprovalPreview } from './managed-agents.ts';
 
