@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import type { ReactNode } from 'react';
+import { WORKSPACE_PREVIEW_ID } from './preview-client';
 import type { ActionDescriptor, Data, Selection, Surface } from './types';
 import { asData, stringOf } from './types';
 import { Icon } from './icons';
@@ -77,6 +79,7 @@ function Simulator({surface,onSelect,onAction,busy,selection}:{surface:Surface;o
 export function SurfaceContent({surface,mode,selection,onSelect,onAction,busy,fixture=false}:{
   surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection)=>void;onAction:ActionFn;busy:boolean;fixture?:boolean
 }){
+  if(surface.id===WORKSPACE_PREVIEW_ID)return <div className="empty-surface"><h3>Preview unavailable</h3><p>This publication requires the protected managed preview renderer.</p></div>;
   if(surface.kind==='preview')return <PreviewFrame surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} localFixture={fixture&&surface.state.mode==='local-fixture'}/>;
   if(surface.kind==='simulator')return <Simulator surface={surface} onSelect={onSelect} onAction={onAction} busy={busy} selection={selection}/>;
   if(surface.kind==='document')return <div className="surface-document"><span className="tiny-label">Document</span><p>{stringOf(surface.state.text,'No document content has been published.')}</p>{surface.actions.map(action=><ActionControl key={action.id} action={action} busy={busy} onRun={input=>onAction(surface,action.id,input)}/>)}</div>;
@@ -93,8 +96,8 @@ export function SurfaceContent({surface,mode,selection,onSelect,onAction,busy,fi
 }
 
 export interface Position { x:number; y:number }
-export function SurfaceCard({surface,mode,selection,onSelect,onAction,busy,fixture,focused,onFocus,position,onMove}:{
-  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection)=>void;onAction:ActionFn;busy:boolean;fixture:boolean;focused:boolean;onFocus:()=>void;position:Position;onMove:(position:Position)=>void;
+export function SurfaceCard({surface,mode,selection,onSelect,onAction,busy,fixture,focused,onFocus,position,onMove,content}:{
+  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection)=>void;onAction:ActionFn;busy:boolean;fixture:boolean;focused:boolean;onFocus:()=>void;position:Position;onMove:(position:Position)=>void;content?:ReactNode;
 }){
   const [drag,setDrag]=useState<{x:number;y:number;originX:number;originY:number;minX:number;maxX:number;minY:number;maxY:number}|null>(null);
   const begin=(e:React.PointerEvent<HTMLButtonElement>)=>{
@@ -122,6 +125,6 @@ export function SurfaceCard({surface,mode,selection,onSelect,onAction,busy,fixtu
       <span className="surface-revision" title={'Surface revision '+surface.revision}>r{surface.revision}</span>
       <button className="icon-button focus-button" onClick={onFocus} aria-label={focused?'Exit surface focus':'Focus '+surface.title} title={focused?'Exit focus':'Focus surface'}><Icon name={focused?'layers':'focus'} size={15}/></button>
     </header>
-    <div className="surface-content"><SurfaceContent surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} busy={busy} fixture={fixture}/></div>
+    <div className="surface-content">{content??<SurfaceContent surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} busy={busy} fixture={fixture}/>}</div>
   </article>;
 }

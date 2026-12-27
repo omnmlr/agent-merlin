@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HttpWorkspace, ApiError } from './api';
 import { Icon } from './icons';
+import { WorkspacePreviewControls } from './WorkspacePreview';
+import type { WorkspacePreviewClient } from './preview-client';
 import { canAcceptPreview, contextReasons, pendingApprovals, preferredSession, previewMatches, previewNeedsRefresh, sameApproval } from './managed';
 import type { Agent, AgentList, Approval, ApprovalEvent, Decision, Operation } from './managed';
 import type { Data, LinkStatus, Selection, WorkspaceSnapshot } from './types';
@@ -8,6 +10,7 @@ import type { Data, LinkStatus, Selection, WorkspaceSnapshot } from './types';
 interface Props {
   client:HttpWorkspace|null; snapshot:WorkspaceSnapshot; status:LinkStatus; selection:Selection|null; visible:boolean;
   onClose:()=>void; onClear:()=>void; scopeGuard:()=>()=>boolean; onObservedState?:(agent:Agent|null)=>void;
+  previewClient:WorkspacePreviewClient|null; refreshWorkspace:(projectId:string)=>Promise<void>;
 }
 function errorText(e:unknown){return e instanceof Error?e.message:'Managed request could not be confirmed.';}
 const knownRejectedCodes=new Set(['live_operation_not_authorized','managed_workspace_claimed','turn_mismatch','managed_agent_detached','managed_scope_mismatch','managed_worker_not_found','managed_worker_unavailable','managed_approval_not_found','approval_digest_mismatch','approval_not_supported','stale_selection','unverified_selection','selection_required','approval_context_unavailable','approval_context_changed','approval_authorization_revoked','invalid_selection','forbidden','role_required']);
@@ -163,6 +166,8 @@ export function ManagedPanel(props:Props){
         {list!.agents.length>1&&<label className="field"><span>Owned session</span><select aria-label="Select managed session" value={sid} onChange={e=>selectSession(e.target.value)} disabled={busy}>{list!.agents.map(a=><option key={a.sessionId} value={a.sessionId}>{a.workerId} · {a.sessionId}</option>)}</select></label>}
         <div className={'managed-status'+(review?' managed-status-compact':'')} aria-live="polite"><span className="tiny-label">{ready&&status==='live'?'Observed Core state':'Last received state'}</span><strong>{agent.connection==='attached'?agent.phase:agent.connection+' · last phase '+agent.phase}</strong><span className="fine-print">{agent.mode==='fixture'?'Synthetic · not live Codex':agent.providerVerified?'Provider operation verified':'Provider not verified'} · {agent.connection}</span></div>
         {!review&&<dl className="managed-identifiers"><dt>Session</dt><dd data-testid="managed-session">{agent.sessionId}</dd><dt>Thread</dt><dd data-testid="managed-thread">{agent.threadId}</dd><dt>Active turn</dt><dd data-testid="managed-turn">{agent.activeTurnId??'None'}</dd><dt>Last turn</dt><dd>{agent.lastTurnId??'None'}</dd></dl>}
+        {!review&&agent.phase==='completed'&&<WorkspacePreviewControls client={props.previewClient} snapshot={snapshot}
+          agent={canOperate&&attached?agent:null} status={status} visible={visible} refreshWorkspace={props.refreshWorkspace}/>}
         {(!review||needsRefresh)&&pending.length>0&&<div className="managed-approvals"><h3><span className="approval-pin"/> Approval waiting</h3><p className="fine-print">Review the exact requested operation before deciding.</p>{pending.map(p=><button key={p.approvalId} className="button secondary full" disabled={!canOperate||!attached||Date.parse(p.expiresAt)<=Date.now()} onClick={()=>void inspect(p)}>Review approval · {p.method.includes('command')?'command':'file change'}</button>)}</div>}
         {!review&&(!attached?<button className="button primary full" disabled={!canOperate||!workerConfigured} onClick={()=>operation('resume')}>Reattach session</button>:<>
           <div className="managed-scope"><span className="tiny-label">Instruction context</span>{selection?<><strong>{selection.objectId} · r{selection.surfaceRevision}</strong><span className="fine-print">{selection.surfaceId}</span><button className="text-button" onClick={onClear} disabled={busy}>Clear managed selection</button></>:<span className="fine-print">No object selected · workspace direction</span>}<p className="fine-print">Core verifies the exact selection; unregistered or stale objects are rejected. Context is not additional permission.</p></div>

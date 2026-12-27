@@ -30,7 +30,9 @@
     "test:browser:preview": "npm run test:browser --workspace @merlin/workspace-preview",
     "test:browser:voice": "npm run test:browser --workspace @merlin/voice-runtime",
     "test:browser:visual": "npm run test:browser:visual --workspace @merlin/web",
-    "test:browser:voice-ui": "npm run test:browser:voice-ui --workspace @merlin/web"
+    "test:browser:voice-ui": "npm run test:browser:voice-ui --workspace @merlin/web",
+    "test:browser:preview-client": "npm run test:browser:preview-client --workspace @merlin/web",
+    "test:browser:preview-canvas": "npm run test:browser:preview-canvas --workspace @merlin/web"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

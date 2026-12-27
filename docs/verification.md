@@ -61,6 +61,19 @@ npm run test:browser:managed
 npm run test:browser:intent
 ```
 
+Protected workspace preview publication has two additional browser gates. The
+client harness checks the exact local Core authorization, revision, scoped
+ticket and immutable HTML contract. The production canvas suite starts two
+managed synthetic turns, explicitly publishes their actual deterministic HTML,
+checks revision history, handles project changes and delayed ticket responses,
+and proves viewer rejection and a disabled preview host remain honest. No
+live model or hosted service is contacted in either suite.
+
+```sh
+npm run test:browser:preview-client
+npm run test:browser:preview-canvas
+```
+
 The browser scripts support an explicitly installed Chromium executable via
 `CHROMIUM_PATH`. CI uses ephemeral runner storage and does not upload artifacts.
 Browser download or assertion failures are not ignored.
