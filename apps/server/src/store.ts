@@ -5,7 +5,7 @@ import { fail } from './errors.ts';
 import { actionRequest, asObject, checkInput, eventPayload, eventType, fingerprint, id, jsonObject, onlyKeys, protocolBoundary, revision, str, surface as parseSurface } from './validation.ts';
 import type { ActionReceipt, Event, JsonObject, ManagedAgentRecord, ManagedOperationResponse, ManagedSession, Project, ProjectView, RegisteredAction, Requirement, Role, SessionStatus, Source, Surface } from './types.ts';
 import type { AgentEvent } from '@agent-merlin/agent-adapters';
-import { normalizeManagedEvent } from './managed-events.ts';
+import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
 
 type Row = Record<string, unknown>;
 type StoredAction = { subject_id: string; fingerprint: string; receipt: string };
@@ -427,7 +427,10 @@ export class CoreStore {
   }
   /** Trusted, exact adapter event ingestion, with snapshot and event in one commit. */
   ingestManagedAdapterEvent(record:ManagedAgentRecord,raw:AgentEvent):Event {
-    const {snapshot}=record;
+    const snapshot=validateManagedSnapshot(record.snapshot);
+    id(record.ownerId,'ownerId');
+    if(!/^[a-f0-9]{64}$/.test(record.bindingHash)||!/^[a-f0-9]{64}$/.test(record.workspaceHash))fail(400,'invalid_agent_binding','Managed worker binding hashes are invalid');
+    record={...record,snapshot};
     const normalized=normalizeManagedEvent(raw,snapshot);
     const hash=fingerprint(jsonObject(normalized));
     return this.write(events=>{
@@ -455,7 +458,7 @@ export class CoreStore {
   }
   /** Trusted connection-close record, not proof a provider turn was cancelled. */
   recordManagedDetach(record:ManagedAgentRecord):void {
-    const {snapshot}=record;
+    const snapshot=validateManagedSnapshot(record.snapshot);record={...record,snapshot};
     this.write(events=>{
       const existing=this.getManagedAgent(snapshot.projectId,snapshot.sessionId);
       this.checkManagedBinding(existing,record);

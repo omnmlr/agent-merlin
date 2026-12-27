@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { WebSocket } from 'ws';
 import { CoreStore } from '../src/store.ts';
 import { createCoreServer } from '../src/server.ts';
 import { createFixtureAuthenticator } from '../src/auth.ts';
@@ -23,7 +25,6 @@ const identities=[
 ];
 const auth=createFixtureAuthenticator(identities);
 const [owner,collab,viewer,outsider]=identities.map(i=>i.token) as [string,string,string,string];
-const tokenFor=(subjectId:string)=>identities.find(i=>i.id===subjectId)!.token;
 
 async function http(core:ReturnType<typeof createCoreServer>){
   core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
@@ -240,4 +241,67 @@ test('fixture and live authorization modes fail closed; live policy denial makes
     assert.equal((await net.req('/api/projects/'+project.id+'/agents',undefined,'test-external-owner')).data.agents.length,0);
     assert.equal(await readFile(join(tmp,'state','.merlin-managed-core.lock'),'utf8').catch(()=>null),null);
   }finally{await core.stop();store.close();await rm(tmp,{recursive:true,force:true});}
+});
+
+test('managed events appear on authenticated websocket live stream with exact durable cursor and canonical receipt',async(t)=>{
+  const h=await setup(t);const x=h.current();const {route,sid}=await h.session();
+  const after=(await x.req(h.prefix)).data.latestSeq as number;
+  const socket=new WebSocket(x.base.replace('http:','ws:')+'/api/live?projectId='+h.project.id+'&after='+after,['merlin.v0','bearer.'+Buffer.from(viewer).toString('base64url')]);
+  const seen:Event[]=[];
+  socket.on('message',data=>seen.push(JSON.parse(data.toString()) as Event));
+  await once(socket,'open');
+  try{
+    const start=await x.req(route+'/submit',{requestId:ids(),prompt:'build preview'});
+    assert.equal(start.status,200);
+    await until(async()=>seen.some(e=>e.type==='agent.turn.completed'));
+    const filtered=seen.filter(e=>e.payload.sessionId===sid);
+    assert.ok(filtered.some(e=>e.type==='agent.item.started'));
+    assert.ok(filtered.some(e=>e.type==='agent.item.completed'&&e.payload.itemType==='fileChange'));
+    assert.deepEqual(seen.map(e=>e.seq),Array.from({length:seen.length},(_,i)=>after+i+1));
+    const durable=(await x.req(h.prefix+'/events?after='+after)).data.events as Event[];
+    assert.deepEqual(durable.slice(0,seen.length).map(e=>e.id),seen.map(e=>e.id));
+    assert.ok(filtered.every(e=>typeof e.payload.adapterEventId==='string'&&e.payload.mode==='fixture'));
+    // Trusted generic events cannot impersonate Core-issued managed provenance.
+    const record=x.store.getManagedAgent(h.project.id,sid);
+    const raw={id:ids(),projectId:h.project.id,timestamp:new Date().toISOString(),source:'system' as const,type:'agent.turn.completed',payload:{provider:'codex',mode:'fixture',sessionId:sid,threadId:record.snapshot.threadId,turnId:record.snapshot.lastTurnId,status:'completed'}};
+    assert.throws(()=>x.store.ingestManagedAdapterEvent(record,raw),/does not match its source/);
+    const leaked={...record,snapshot:{...record.snapshot,queue:[{id:ids(),status:'queued',prompt:'synthetic-private-prompt'}]}} as unknown as typeof record;
+    assert.throws(()=>x.store.ingestManagedAdapterEvent(leaked,{...raw,source:'agent'}),/unsupported field/);
+  }finally{const done=once(socket,'close');socket.close();await done;}
+});
+
+test('standalone Core CLI boots only explicit managed fixture and submits through actual localhost HTTP',async(t)=>{
+  const tmp=await mkdtemp(join(tmpdir(),'merlin-managed-cli-'));
+  const workspace=join(tmp,'demo-workspace');const state=join(tmp,'private-agent-state');const db=join(tmp,'workspace.sqlite');
+  await mkdir(workspace,{mode:0o700});
+  const store=new CoreStore(db);const project=store.createProject('Synthetic CLI managed project','fixture-owner');store.close();
+  const entry=fileURLToPath(new URL('../src/index.ts',import.meta.url));
+  const token='cli-fixture-'+ids();
+  const child=spawn(process.execPath,['--experimental-strip-types',entry],{
+    env:{...process.env,MERLIN_AUTH_MODE:'local-fixture',MERLIN_OWNER_TOKEN:token,MERLIN_HOST:'127.0.0.1',MERLIN_PORT:'0',MERLIN_DB_PATH:db,MERLIN_MANAGED_AGENT_MODE:'fixture',MERLIN_MANAGED_PROJECT_ID:project.id,MERLIN_MANAGED_STATE_DIR:state,MERLIN_MANAGED_WORKSPACE_DIR:workspace},
+    stdio:['ignore','pipe','pipe']
+  });
+  const exited=once(child,'exit');let output='';
+  try{
+    const port=await new Promise<number>((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(new Error('Managed fixture CLI did not start')),5000);
+      child.stdout.on('data',data=>{output+=data.toString();const m=/listening on 127\.0\.0\.1:(\d+)/.exec(output);if(m?.[1]){clearTimeout(timeout);resolve(Number(m[1]));}});
+      child.once('exit',code=>{clearTimeout(timeout);reject(new Error('CLI exited before listen: '+code));});
+      child.once('error',err=>{clearTimeout(timeout);reject(err);});
+    });
+    const base='http://127.0.0.1:'+port+'/api/projects/'+project.id+'/agents';
+    const headers={authorization:'Bearer '+token,'content-type':'application/json'};
+    const start=await fetch(base,{method:'POST',headers,body:JSON.stringify({workerId:'fixture-worker',requestId:ids()})});
+    const admitted=await start.json() as any;assert.equal(start.status,201,JSON.stringify(admitted));assert.equal(admitted.agent.mode,'fixture');
+    const route=base+'/'+admitted.agent.sessionId;
+    const submit=await fetch(route+'/submit',{method:'POST',headers,body:JSON.stringify({requestId:ids(),prompt:'build preview'})});
+    assert.equal(submit.status,200);await submit.json();
+    await until(async()=>((await (await fetch(route,{headers})).json()) as any).agent.phase==='completed');
+    assert.match(await readFile(join(workspace,'preview.html'),'utf8'),/Fixture only/);
+    assert.doesNotMatch(output,new RegExp(token));
+  }finally{
+    child.kill('SIGTERM');const [code]=await exited;assert.equal(code,0);
+    assert.equal(await readFile(join(state,'.merlin-managed-core.lock'),'utf8').catch(()=>null),null);
+    await rm(tmp,{recursive:true,force:true});
+  }
 });

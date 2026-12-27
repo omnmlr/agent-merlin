@@ -66,6 +66,28 @@ export function publicAgentSnapshot(record:SessionRecord,providerVerified:boolea
   };
 }
 
+/** Guard the persisted public representation even at trusted-call boundaries:
+ * a future integration cannot accidentally serialize private queued prompts. */
+export function validateManagedSnapshot(raw:unknown):ManagedAgentSnapshot {
+  const value=asObject(raw,'managed snapshot');
+  onlyKeys(value,['provider','mode','sessionId','projectId','workerId','threadId','activeTurnId','lastTurnId','phase','queue','updatedAt','providerVerified'],'managed snapshot');
+  if(value.provider!=='codex'||(value.mode!=='fixture'&&value.mode!=='live')||!phases.has(String(value.phase)))fail(400,'invalid_agent_state','Unrecognized managed-agent snapshot');
+  if(!Array.isArray(value.queue)||value.queue.length>20)fail(400,'invalid_agent_state','Managed-agent queue exceeds allowed limit');
+  const queue:ManagedAgentSnapshot['queue']=value.queue.map(rawEntry=>{
+    const entry=asObject(rawEntry,'public queue entry');onlyKeys(entry,['id','status'],'public queue entry');
+    if(entry.status!=='queued'&&entry.status!=='dispatching'&&entry.status!=='uncertain')fail(400,'invalid_agent_state','Unknown queued submission status');
+    return {id:id(entry.id,'submissionId'),status:entry.status as ManagedAgentSnapshot['queue'][number]['status']};
+  });
+  const verified=boolean(value.providerVerified,'providerVerified');
+  if(value.mode==='fixture'&&verified)fail(400,'invalid_agent_state','Synthetic fixtures cannot verify a live provider');
+  return {
+    provider:'codex',mode:value.mode,sessionId:id(value.sessionId,'sessionId'),projectId:id(value.projectId,'projectId'),workerId:id(value.workerId,'workerId'),
+    threadId:parseObservableId(value.threadId,'threadId'),activeTurnId:value.activeTurnId===null?null:parseObservableId(value.activeTurnId,'activeTurnId'),
+    lastTurnId:value.lastTurnId===null?null:parseObservableId(value.lastTurnId,'lastTurnId'),phase:value.phase as ManagedAgentSnapshot['phase'],
+    queue,updatedAt:timestamp(value.updatedAt,'updatedAt'),providerVerified:verified
+  };
+}
+
 export function normalizeManagedEvent(event:AgentEvent,snapshot:ManagedAgentSnapshot):{originId:string;source:'system'|'agent';type:string;payload:JsonObject}{
   const source=event.source; const type=event.type;
   if(source!=='agent'&&source!=='system')fail(400,'invalid_agent_source','Managed event source is not supported');
