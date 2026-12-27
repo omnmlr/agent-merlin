@@ -7,6 +7,7 @@ import { sponsorTenant } from './sponsor-state.ts';
 import type { SponsorBinding,SponsorState } from './sponsor-state.ts';
 import type { Authenticator,Principal } from './types.ts';
 import { asObject,id,onlyKeys,revision,str } from './validation.ts';
+import { decodeVoiceCapture,voiceCaptureJsonLimit,VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts';
 
 const HTTP_BYTES=80*1024;
 const sha=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -51,28 +52,6 @@ function fileName(value:unknown):string {
 function mimeType(value:unknown):string{
   const text=str(value,'MIME type',100);if(!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(text))fail(400,'invalid_mime','Invalid MIME type');return text;
 }
-/** This first HTTP slice measures actual PCM mono WAV frames, never trusts
- * client-reported durations. Other codecs need a trusted decoder first. */
-function wavDuration(b:Buffer):number{
-  if(b.length<44||b.toString('ascii',0,4)!=='RIFF'||b.toString('ascii',8,12)!=='WAVE'||b.readUInt32LE(4)+8!==b.length)
-    fail(400,'invalid_audio','Expected complete PCM WAV recording');
-  let pos=12,rate=0,frameBytes=0,dataBytes=-1;
-  while(pos+8<=b.length){
-    const name=b.toString('ascii',pos,pos+4),length=b.readUInt32LE(pos+4);pos+=8;
-    if(pos+length>b.length)fail(400,'invalid_audio','Truncated WAV chunk');
-    if(name==='fmt '){
-      if(rate||length!==16||b.readUInt16LE(pos)!==1||b.readUInt16LE(pos+2)!==1||b.readUInt16LE(pos+14)!==16)
-        fail(400,'invalid_audio','Expected mono 16-bit PCM WAV');
-      rate=b.readUInt32LE(pos+4);frameBytes=b.readUInt16LE(pos+12);
-      if(rate<8000||rate>48000||frameBytes!==2||b.readUInt32LE(pos+8)!==rate*frameBytes)fail(400,'invalid_audio','Invalid WAV sample rate or frame size');
-    } else if(name==='data'){
-      if(dataBytes!==-1)fail(400,'invalid_audio','Duplicate WAV data chunk');dataBytes=length;
-    }
-    pos+=length+(length%2);
-  }
-  if(pos!==b.length||!rate||dataBytes<=0||dataBytes%frameBytes!==0)fail(400,'invalid_audio','Invalid WAV frame data');
-  return Math.ceil((dataBytes/frameBytes)/rate*1000);
-}
 function mapped(error:unknown):never{
   if(error instanceof CoreError)throw error;
   if(error instanceof IntegrationError){
@@ -113,7 +92,7 @@ export class SponsorHost {
       if(this.#projects.has(projectId))throw new Error('Ambiguous sponsor configuration for project');
       const connectors=copyConnectors(item.connectors);
       const limits=Object.freeze(Object.fromEntries(providers.map(p=>[p,Object.freeze({...item.limits[p]})])) as Record<Providers,SponsorLimit>);
-      const caps=Object.freeze({...item.caps,artifactBytes:Math.min(HTTP_BYTES,item.caps?.artifactBytes??HTTP_BYTES),audioBytes:Math.min(HTTP_BYTES,item.caps?.audioBytes??HTTP_BYTES)});
+      const caps=Object.freeze({...item.caps,artifactBytes:Math.min(HTTP_BYTES,item.caps?.artifactBytes??HTTP_BYTES),audioBytes:Math.min(VOICE_CAPTURE_MAX_BYTES,item.caps?.audioBytes??VOICE_CAPTURE_MAX_BYTES),audioMs:Math.min(VOICE_CAPTURE_MAX_MS,item.caps?.audioMs??VOICE_CAPTURE_MAX_MS)});
       const project={binding,connectors,limits,caps};
       // Construction validates exact mode/connector type and numeric policy,
       // without calling any provider or exposing a raw gateway.
@@ -132,12 +111,14 @@ export class SponsorHost {
     if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
     this.#requireProject(p.binding.projectId,current);
   }
+  voiceUploadLimit(projectId:string,who:Principal):number{const p=this.#requireProject(projectId,who);return voiceCaptureJsonLimit(p.caps.audioBytes);}
   capabilities(projectId:string,who:Principal){
     const p=this.#projects.get(projectId);
     if(!p)return {enabled:false,mode:'disabled',box:false,pinecone:false,deepgram:false};
     this.#requireProject(projectId,who);
     return {enabled:true,mode:this.mode,box:!!p.connectors.box,pinecone:!!p.connectors.pinecone,deepgram:!!p.connectors.deepgram,
-      streamingSpeech:false,usage:new DurableBudget(this.#state,p.binding,p.limits).usage(),limits:p.limits};
+      streamingSpeech:false,voiceCapture:{maxBytes:p.caps.audioBytes,maxDurationMs:p.caps.audioMs,maxJsonBytes:voiceCaptureJsonLimit(p.caps.audioBytes)},
+      usage:new DurableBudget(this.#state,p.binding,p.limits).usage(),limits:p.limits};
   }
   async #run<T extends {evidence:SponsorEvidence}>(p:HostProject,who:Principal,reauthorize:Reauthorize,requestId:string,operation:(workflows:SponsorWorkflows,ctx:{projectId:string;tenantId:string;actorId:string;requestId:string})=>Promise<T>):Promise<T>{
     const b=p.binding,ctx={projectId:b.projectId,tenantId:b.tenantId,actorId:b.ownerId,requestId};let claimed=false;
@@ -223,13 +204,12 @@ export class SponsorHost {
         case 'voice/captures/register':{
           onlyKeys(body,['utteranceId','revision','bytesBase64','selfRecorded']);
           if(body.selfRecorded!==true)fail(403,'sponsor_consent_required','Register only your own self-recorded single-speaker WAV');
-          const bts=bytes(body.bytesBase64,p.caps.audioBytes),durationMs=wavDuration(bts);
-          if(durationMs>(p.caps.audioMs??60_000))fail(413,'sponsor_audio_limit','Recording exceeds configured duration');
+          const {bytes:bts,durationMs}=decodeVoiceCapture(body.bytesBase64,p.caps.audioBytes,p.caps.audioMs);
           return ok({capture:this.#state.registerCapture(b,{utteranceId:id(body.utteranceId,'utteranceId'),revision:revision(body.revision),sha256:sha(bts),size:bts.length,durationMs})},201);
         }
         case 'voice/captures/transcribe':{
           onlyKeys(body,['requestId','utteranceId','expectedRevision','bytesBase64']);
-          const bts=bytes(body.bytesBase64,p.caps.audioBytes);wavDuration(bts);
+          const {bytes:bts}=decodeVoiceCapture(body.bytesBase64,p.caps.audioBytes,p.caps.audioMs);
           const input={utteranceId:id(body.utteranceId,'utteranceId'),expectedRevision:expected(),bytes:bts};
           return ok(await this.#run(p,who,reauthorize,requestId(),(w,c)=>w.transcribeUtterance(c,input)));
         }

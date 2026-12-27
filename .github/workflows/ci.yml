@@ -143,3 +143,13 @@ jobs:
           test -x "$CHROMIUM_PATH"
           export MERLIN_WEB_DIST="$PWD/apps/web/dist"
           npm run test:browser:evidence
+
+      - name: Browser QA against immutable local workspace preview
+        timeout-minutes: 5
+        env:
+          MERLIN_PREVIEW_SCREENSHOTS: ${{ runner.temp }}/merlin-preview-screenshots
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:preview

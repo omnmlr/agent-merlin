@@ -17,6 +17,7 @@ export { makeCounterFixture,counterFixtureActions } from './fixtures.ts';
 export { makeMessageFixture,messageFixtureActions } from './message-fixture.ts';
 export type * from './types.ts';
 export type { SponsorHostConfig, SponsorHostProject } from './sponsor-host.ts';
+export { VOICE_CAPTURE_MAX_BYTES, VOICE_CAPTURE_MAX_MS, VOICE_CAPTURE_MAX_JSON_BYTES } from './voice-ingress.ts';
 export type { ApprovalContext, VerifiedApprovalContext } from './managed-lineage.ts';
 export type { ManagedAgentsConfig, FixtureManagedWorker, LiveManagedWorker, LiveOperationAuthorization, ManagedApprovalPreview } from './managed-agents.ts';
 
