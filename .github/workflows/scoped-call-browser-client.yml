@@ -1,0 +1,29 @@
+name: Scoped synthetic call client qualification
+on:
+  push:
+    branches: [mira/scoped-call-browser-client]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'omnmlr/agent-merlin' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Voice runtime strict typecheck and full test suite
+        run: |
+          npm run typecheck --workspace @merlin/voice-runtime
+          npm run build --workspace @merlin/voice-runtime
+          npm run test --workspace @merlin/voice-runtime
+      - name: Official protected Chrome and actual sandbox diagnostics
+        run: bash .github/scripts/qualify-owner-chrome.sh
+      - name: Actual local synthetic call browser transport and playback
+        run: node --experimental-strip-types packages/voice-runtime/test/scoped-call-browser.mjs
