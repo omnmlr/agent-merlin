@@ -22,6 +22,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build --workspace @merlin/evidence-runtime
           npm run build --workspace @merlin/web
+      - name: Install the standard Ubuntu FFmpeg package
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
       - name: Test and capture actual synthetic fixture in sandboxed Chrome
         env:
           CHROMIUM_PATH: /opt/google/chrome/chrome
