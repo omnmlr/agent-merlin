@@ -14,8 +14,9 @@ const seen={connections:0,closed:0,controls:[],errors:[],drains:0,generations:[]
 const packet=()=>Array.from(new Uint8Array(2560));
 let active;
 try{
- web=await createServer({root,configFile:false,optimizeDeps:{include:['react','react-dom/client','react/jsx-dev-runtime']},server:{host:'127.0.0.1',port:4969,strictPort:true,hmr:false}});
+ web=await createServer({root,configFile:false,optimizeDeps:{include:['react','react-dom/client','react/jsx-dev-runtime']},server:{host:'127.0.0.1',port:4969,strictPort:true,hmr:false,warmup:{clientFiles:['./src/main.tsx']}}});
  await web.listen();const origin='http://127.0.0.1:4969';
+ assert((await fetch(origin+'/?fixture=1',{signal:AbortSignal.timeout(7000)})).ok,'Local dev fixture HTTP ready');
  wss=new WebSocketServer({noServer:true,maxPayload:16384,perMessageDeflate:false});
  web.httpServer.on('upgrade',(req,socket,head)=>{if(req.url!=='/merlin-scoped-call-fixture'||req.headers.origin!==origin){socket.destroy();return;}wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws));});
  wss.on('connection',ws=>{
@@ -37,14 +38,14 @@ try{
  assert.deepEqual(argv.filter(a=>/^--(?:no-sandbox|disable-setuid-sandbox|disable-namespace-sandbox|disable-seccomp-filter-sandbox)(?:=|$)/.test(a)),[]);
  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
  const errors=[],external=[],api=[],sockets=[];
- await context.route('**/*',r=>{const u=new URL(r.request().url());if(![origin,'http://127.0.0.1:4970'].includes(u.origin)){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')){api.push(u.pathname);return r.abort();}return r.continue();});
+ await context.route('**/*',r=>{const u=new URL(r.request().url());if(u.protocol==='data:'||u.protocol==='blob:')return r.continue();if(![origin,'http://127.0.0.1:4970'].includes(u.origin)){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')){api.push(u.pathname);return r.abort();}return r.continue();});
  await context.addInitScript(()=>{
    window.scopedQa={mic:0,starts:0,stops:0};if(navigator.mediaDevices)Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:()=>{window.scopedQa.mic++;throw Error('forbidden');}});
    const start=AudioBufferSourceNode.prototype.start,stop=AudioBufferSourceNode.prototype.stop;
    AudioBufferSourceNode.prototype.start=function(...args){window.scopedQa.starts++;return Reflect.apply(start,this,args);};
    AudioBufferSourceNode.prototype.stop=function(...args){window.scopedQa.stops++;return Reflect.apply(stop,this,args);};
  });
- const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('websocket',ws=>sockets.push(ws.url()));
+ const page=await context.newPage();page.on('pageerror',e=>{errors.push(e.message);console.error('Fixture page error:',e.message);});page.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin)console.error('Local resource failure:',u.pathname,r.failure()?.errorText);});page.on('websocket',ws=>sockets.push(ws.url()));
  const open=()=>page.getByRole('button',{name:'Open Merlin controls'}).click();
  const transport=()=>page.getByRole('region',{name:'Local synthetic transport call'});
  const phase=async p=>{await page.waitForFunction(expected=>document.querySelector('.scoped-call-controls')?.getAttribute('data-call-phase')===expected,p);};
@@ -58,9 +59,9 @@ try{
    await transport().getByRole('checkbox').check();await transport().getByRole('button',{name:'Start local call'}).click();await phase('listening');
    assert.match(await page.getByRole('status',{name:'Merlin presence'}).innerText(),/Fixture input ready/);
  }
- await page.goto(origin+'/?fixture=1');await open();assert.equal(await page.getByRole('button',{name:'Open local transport call'}).count(),0);
- await page.goto(origin+'/?fixture=1&call-demo=1');await open();assert.equal(await page.getByRole('button',{name:'Open local transport call'}).count(),0);assert.equal(await page.getByRole('button',{name:'Start local call rehearsal'}).count(),1);
- await page.goto(origin+'/?fixture=1&call-demo=1&call-transport=1');await startCall(0);
+ await page.goto(origin+'/?fixture=1',{waitUntil:'domcontentloaded'});await open();assert.equal(await page.getByRole('button',{name:'Open local transport call'}).count(),0);
+ await page.goto(origin+'/?fixture=1&call-demo=1',{waitUntil:'domcontentloaded'});await open();assert.equal(await page.getByRole('button',{name:'Open local transport call'}).count(),0);assert.equal(await page.getByRole('button',{name:'Start local call rehearsal'}).count(),1);
+ await page.goto(origin+'/?fixture=1&call-demo=1&call-transport=1',{waitUntil:'domcontentloaded'});await startCall(0);
  const beforeStorage=await page.evaluate(()=>JSON.stringify(Object.entries(localStorage)));
  await transport().getByRole('button',{name:'Mute input'}).click();assert(await transport().getByRole('button',{name:'Synthetic turn'}).isDisabled());
  await transport().getByRole('button',{name:'Enable input'}).click();await transport().getByRole('button',{name:'Synthetic turn'}).click();await phase('speaking');await page.waitForFunction(()=>window.scopedQa.starts>=8);
@@ -82,7 +83,7 @@ try{
  process.env.VITE_MERLIN_PUBLIC_FIXTURE='1';
  const out=join(tmp,'public');await build({root,configFile:false,logLevel:'warn',mode:'production',build:{outDir:out,emptyOutDir:true}});
  publicWeb=await preview({root,configFile:false,build:{outDir:out},preview:{host:'127.0.0.1',port:4970,strictPort:true}});
- await page.goto('http://127.0.0.1:4970/?fixture=1&call-demo=1&call-transport=1');await open();
+ await page.goto('http://127.0.0.1:4970/?fixture=1&call-demo=1&call-transport=1',{waitUntil:'domcontentloaded'});await open();
  assert.equal(await page.getByRole('button',{name:'Open local transport call'}).count(),0);assert.equal(await page.getByRole('button',{name:'Start local call rehearsal'}).count(),0);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(api,[]);assert.equal(sockets.length,3);assert(sockets.every(u=>u==='ws://127.0.0.1:4969/merlin-scoped-call-fixture'));
  console.log(JSON.stringify({workspaceScopedTransport:true,actualLoopbackSockets:seen.connections,measuredWebAudioStops:true,explicitConsent:true,mutedInputPrevented:true,drainAckBeforeListening:seen.drains,interruptDisconnectAndProjectSwitch:true,publicBuildNoEntry:true,unarmedNoSocket:true,noMicProviderCore:true,externalRequests:external.length,pass:true}));
