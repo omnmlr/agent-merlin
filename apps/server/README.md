@@ -126,15 +126,15 @@ All paths below start with `/api/projects/:projectId`; authenticate with the exi
 | GET /agents | — | {enabled,mode,workers,agents}; discover only the project's operator-configured worker IDs. |
 | POST /agents | {requestId,workerId} | Open a new managed thread on the configured dedicated worker. |
 | GET /agents/:sessionId | — | {agent} including observed phase, active/last turn ID, queue IDs/status, mode and connection. |
-| POST /agents/:sessionId/submit | {requestId,prompt} | Submit a turn only when no active turn exists. |
-| POST /agents/:sessionId/steer | {requestId,prompt,expectedTurnId} | Steer precisely the confirmed running turn; mismatch is rejected inside the adapter serializer before RPC. |
-| POST /agents/:sessionId/queue | {requestId,prompt,expectedTurnId} | Queue against precisely the active turn; cannot silently start a new turn if that ID has become stale. |
+| POST /agents/:sessionId/submit | {requestId,prompt,selection} | Submit the original instruction and exact verified selection (or null) only when no active turn exists. |
+| POST /agents/:sessionId/steer | {requestId,prompt,selection,expectedTurnId} | Steer precisely the confirmed running turn; mismatch is rejected inside the adapter serializer before RPC. |
+| POST /agents/:sessionId/queue | {requestId,prompt,selection,expectedTurnId} | Queue against precisely the active turn; cannot silently start a new turn if that ID has become stale. |
 | POST /agents/:sessionId/interrupt | {requestId,expectedTurnId} | Request cancellation of that turn. Acknowledgment is **not** terminal confirmation. |
 | POST /agents/:sessionId/advance | {requestId} | Explicitly advance a queued prompt when permitted by observed turn state. |
 | POST /agents/:sessionId/cancel-queued | {requestId,submissionId} | Remove only an undispatched queued submission. |
 | POST /agents/:sessionId/detach | {requestId} | Close the managed worker connection and retain session state. A detached running turn is **not** proof it stopped. |
 | POST /agents/:sessionId/resume | {requestId} | Explicitly reattach the exact durable, owned session and reconcile the provider's thread state. |
-| GET /agents/:sessionId/approvals/:approvalId | — | {approval} with the exact pending command context, digest, expiry, thread/turn/item IDs and canAccept. Owner only; non-cached. |
+| GET /agents/:sessionId/approvals/:approvalId | — | {approval} with the exact pending command context, Core-bound digest, expiry, thread/turn/item IDs, adapterCanAccept and effective canAccept. Owner only; non-cached. |
 | POST /agents/:sessionId/approvals/:approvalId/decide | {requestId,expectedDigest,decision} | One-time accept/decline/cancel bound to that actual active approval. Does not accept unsupported file-change/network/policy amendments. |
 
 A successful control POST responds with `{operation,result,agent,replayed}`. Submit/steer/queue results include disposition, submissionId and turnId; cancellation returns the adapter's acknowledgement/outcome, not a fabricated completion. Stale turns return 409 `turn_mismatch`. An operation with an ambiguous admission returns 409 `managed_operation_uncertain`; an exact retry remains 409 `operation_uncertain` until the user explicitly inspects/reconciles the state. Do not substitute a new request ID merely to repeat potentially accepted work. Restore the existing session instead.
@@ -159,7 +159,7 @@ npm run start --workspace @merlin/server
 
 The loopback CLI will wire the real adapter's explicit `openFixtureCodex` testing entry point to its deterministic **synthetic** app-server subprocess. POST /agents with workerId `fixture-worker`, then submit a synthetic prompt. The fixture actually writes `preview.html` into the disposable workspace, emits bounded item/turn events and persists its synthetic thread state. It is not live Codex. Its private trace records synthetic inputs; never use personal information, real credentials or sensitive footage with this test mode. To test steering/queue/cancel, submit `hold` then use the current turn ID; steering with `finish` completes the test fixture. To test the one-time approval route, use synthetic prompt `approve`. No mode is selected implicitly.
 
-The service holds an exclusive `.merlin-managed-core.lock` in the private state directory, and Core permits one durable managed session per dedicated workspace. A second Core instance cannot attach to it. On clean shutdown the adapter is disconnected, snapshot retained and lease released. A crash can leave a lease; an operator must independently confirm the old Core/worker is no longer running and reconcile its state before recovering the lease. Never delete a lock simply because a managed request timed out. This is intentionally single-Core-process on one filesystem, not a cross-host distributed lease. Private queued prompts are retained only in the adapter's private FileSessionStore outside the repository; SQLite stores sanitized public state and hashed request receipts. Adapter event replay across a process crash is best effort; reattachment reconciles the durable owned thread without automatic submission.
+The service holds an exclusive `.merlin-managed-core.lock` in the private state directory, and Core permits one durable managed session per dedicated workspace. A second Core instance cannot attach to it. On clean shutdown the adapter is disconnected, snapshot retained and lease released. A crash can leave a lease; an operator must independently confirm the old Core/worker is no longer running and reconcile its state before recovering the lease. Never delete a lock simply because a managed request timed out. This is intentionally single-Core-process on one filesystem, not a cross-host distributed lease. Private queued prompts are retained only in the adapter's private FileSessionStore outside the repository; SQLite stores sanitized public state, hashed request receipts and a separate owner-private instruction admission journal; keep that database and its backups private. Adapter event replay across a process crash is best effort; reattachment reconciles the durable owned thread without automatic submission.
 
 ### Future live worker configuration
 
@@ -210,7 +210,7 @@ Use same-origin browser requests with cookies (e.g. `fetch('/api/projects',{cred
 ### Tenant authorization
 
 - A verified WorkOS organization + issuer/application namespace determines an immutable scope. The user subject derives from that scope and their verified WorkOS user ID; the same user in different organizations has distinct Merlin subjects.
-- SQLite schema v3 stores that scope for newly created projects. Pre-existing v2/local projects retain NULL scope. No implicit migration of old data into a WorkOS tenant is performed. Each HTTP read/write/stream requires a matching scope **and** specific project membership; extra WorkOS organizational roles alone cannot discover projects.
+- SQLite schema v4 retains that scope for newly created projects. Pre-existing v2/local projects retain NULL scope. No implicit migration of old data into a WorkOS tenant is performed. Each HTTP read/write/stream requires a matching scope **and** specific project membership; extra WorkOS organizational roles alone cannot discover projects.
 - Effective project role is the intersection of the persisted project ACL, the signed token's primary mapped role, and the currently returned active organization membership's primary role. A downgrade cannot retain earlier owner control, and a provider-side upgrade cannot elevate an older signed token. Unmapped or inactive roles, missing/suspended/revoked/expired/impersonated sessions, unknown issuer/client or custom audience, and malformed/provider failure responses reject access. Owner-only managed control/state/approval endpoints use this same effective role check, but actual agent operations still require independent operator configuration and authorization. There is no live managed operation enabled by this mode.
 - An owner can grant only collaborator or viewer rights to a subject in the **same verified tenant** whose current WorkOS primary role permits at least that level. The subject ID is obtained from authenticated `/api/whoami`, not typed email addresses. The grantor is rechecked after the target lookup and before the grant commits. An independent durable project ACL remains necessary even for users enrolled in the same organization.
 - Each protected HTTP request verifies the active provider session and membership. Cookie-authenticated live feeds recheck before new event delivery and on a five-second idle heartbeat; they close on failed verification rather than keep streaming. No stale authorization cache is used. For requests already admitted, a later remote revocation cannot retroactively undo an atomic DB commit or guarantee cancellation of an already authorized running worker.
@@ -221,3 +221,50 @@ Use same-origin browser requests with cookies (e.g. `fetch('/api/projects',{cred
 Automated tests use locally generated RSA keys and mock the documented WorkOS REST/JWKS endpoints; **no real WorkOS account, token exchange, user, organization, role, revocation, inference, payment, signup or deployment is exercised by them**. Actual localhost HTTP includes single-use callback races, PKCE binding, state expiry, signature/issuer/client/expiry/audience/role denials, tenant isolation, stale-role authorization, CSRF/logout, WS/SSE session revocation, schema migration and CLI startup. HTTP tests assert secure cookie attributes; the real HTTPS browser cookie round trip is a separate qualification.
 
 Before calling WorkOS integrated live: configure the actual staging application and trusted HTTPS ingress, verify an approved synthetic test sign-in end-to-end, verify a different organization/member cannot read that project, downgrade/revoke one staging test session using approved account administration, confirm ongoing streams close, and check the deployed browser's cookie, callback and origin behavior. No fixture result substitutes for that live qualification.
+
+
+## Managed approval lineage (Core authority, v1)
+
+For submit/steer/queue, send the **original** instruction text in `prompt` and the exact current `Selection` object (or explicit `null`) in `selection`. Do not append a client-generated selection block or send an alleged sourceEventId, submissionId, originalInstruction, or provenance field. Live mode requires the selection field explicitly; old local fixture callers without it are treated as workspace-level directions (null selection). The usual requestId and exact expectedTurnId requirements remain. Core validates selection and builds the actual provider input itself.
+
+A selection is verified only when its project, surface ID, object ID, revision and entire properties match the server-owned surface. A trusted renderer can register a revisioned object manifest in `surface.state.selectableObjects`, an object keyed by stable object IDs with each value equal to its canonical property dictionary. The actual message-service fixture derives the known message-case object and properties from the committed observation in `surface.state.turns`. An arbitrary DOM click, browser-only property dictionary, unregistered object, cross-project selection or stale revision cannot prove canonical context. Such a prompt request fails before a provider call. For a generic live preview, the trusted render/capture integration must publish the corresponding manifest; there is no synthetic fallback for missing live evidence.
+
+The sole source authority is a **private** SQLite v4 instruction-source event, generated by Core inside the pending managed-operation transaction and bound to authenticated owner, project/session/thread, request ID, operation, expected turn, exact instruction, canonical selection and provider-input fingerprint. Its `sourceEventId` is an opaque UUID in the private journal, not a public event cursor. Ordinary `user.managed-intent`, selection and feedback events have no admission authority; no arbitrary client event can substitute for this source. The private journal is never serialized into project snapshots, activity, ordinary HTTP events, SSE/WS, public managed-operation receipts or non-owner responses. The database remains operator-private data (including WAL and backups); it stores the original instruction in plaintext for an authenticated owner's later review. Protect the storage directory/backup/access and do not send credentials as prompt content.
+
+Core commits the exact resulting adapter submission ID, disposition and initial turn ID together with the operation receipt only when the corresponding trusted, project/session/thread-scoped adapter admission event is already durable. Pending/ uncertain operations or missing/ambiguous sources cannot authorize a later approval. An admitted queue has a null initial turn ID; either automatic or explicit queue dispatch is attributed only when a unique later canonical `agent.turn.accepted` event contains that precise queued submission ID and actual turn ID. The durable mapping is reconstructed after restart from these private-source and canonical-adapter rows, never from the latest message, current turn alone or an in-browser receipt. A previously terminated/expired/restarted provider approval is not resurrected: only an actual current pending request can be reviewed. Any admitted or potentially admitted steer on the same turn makes unique instruction attribution unavailable; a new approval review requires an unambiguous turn. This is exact turn admission provenance, not a claim that a specific model tool request was logically justified by the instruction. The human still reviews the exact command and scope and authorizes one decision only.
+
+Owner-only noncached `GET /api/projects/:projectId/agents/:sessionId/approvals/:approvalId` now supplies:
+
+```json
+{
+  "approval": {
+    "approvalId": "APPROVAL_ID",
+    "digest": "CORE_CONTEXT_DIGEST_64_HEX",
+    "projectId": "PROJECT_ID",
+    "sessionId": "SESSION_ID",
+    "threadId": "THREAD_ID",
+    "turnId": "ACTUAL_TURN_ID",
+    "itemId": "ITEM_ID",
+    "method": "item/commandExecution/requestApproval",
+    "details": {"command": "echo synthetic-approval", "cwd": "/dedicated/synthetic-workspace"},
+    "expiresAt": "2026-12-27T06:00:00.000Z",
+    "adapterCanAccept": true,
+    "canAccept": true,
+    "context": {
+      "status": "verified",
+      "originalInstruction": "Inspect the selected element",
+      "selection": null,
+      "requestId": "ORIGINAL_REQUEST_ID",
+      "submissionId": "ACTUAL_ADAPTER_SUBMISSION_ID",
+      "sourceEventId": "PRIVATE_CORE_EVENT_ID",
+      "turnId": "ACTUAL_TURN_ID"
+    }
+  }
+}
+```
+
+The previous public approval event's `canAccept` is the adapter capability; compare it to the preview's **adapterCanAccept**. The preview's effective `canAccept` is true only if both adapter capability and current verified private context permit it. Otherwise context is `{status:"unavailable",reason:"missing_admission"|"ambiguous_turn"|"stale_selection"|"unverified_approval"}` and effective accept is false. Owner may still decline or cancel the exact current pending request. Unsupported approval methods/patches remain non-acceptable.
+
+The browser should render only the authoritative `context` from that private preview, not a local tab-memory instruction or user event. Review the exact active session/thread/turn/item/approval/expiry and current digest, and require `context.status==='verified'` and effective `canAccept` for Accept. Re-fetch the current preview before deciding without silently substituting a changed digest. The Core digest commits to both the real adapter digest and the verified private context; the raw adapter digest is **not** sufficient for an HTTP decision. Any stale or changed selection, steering ambiguity or incomplete lineage invalidates acceptance. During the actual adapter serializer callback Core checks the current owner authentication/tenant/project role and recomputes the pending scoped digest. The worker still enforces the active turn, expiry and exact underlying digest before sending a one-time decision. No decision is automatically retried after an uncertain outcome. A provider-side revocation cannot retroactively unsend a previously admitted turn or revoke earlier authorized queue admission; no new approval is granted to a revoked owner, and manual control requests re-check ownership at admission.
+
+The synthetic HTTP tests use the actual fixture subprocess and exercise a canonical selected-object prompt (fixture's test recognizer allows instruction plus appended context), wire-observed exact submission, mismatched selector/properties/revision/project and forged source rejection, private WS/SSE/HTTP redaction, stale approval digest denial, exact auto-queued and restart/reattach/advance lineage, ambiguous steering, absent pre-v4 source, and role downgrade during the actual approval authorizer callback. No real Codex account, prompt or provider credential is accessed. This change does not independently qualify live WorkOS authentication, a live renderer manifest or provider inference/approvals.

@@ -109,6 +109,11 @@ export function normalizeManagedEvent(event:AgentEvent,snapshot:ManagedAgentSnap
     if(payload.status!==expected||snapshot.phase!==expected||snapshot.lastTurnId!==payload.turnId||snapshot.activeTurnId!==null)
       fail(400,'invalid_agent_event','Terminal event is not supported by the persisted worker state');
   }
+  if((type==='agent.turn.accepted'||type==='agent.submission.steered')&&
+    (payload.submissionId===undefined||payload.turnId!==snapshot.activeTurnId||snapshot.phase!=='running'))
+    fail(400,'invalid_agent_event','Submission admission does not match the confirmed running turn');
+  if(type==='agent.submission.queued'&&(typeof payload.submissionId!=='string'||!snapshot.queue.some(q=>q.id===payload.submissionId&&q.status==='queued')))
+    fail(400,'invalid_agent_event','Queued submission does not match the persisted provider queue');
   if(type==='agent.approval.requested'&&(payload.turnId!==snapshot.activeTurnId||payload.itemId===undefined||payload.method===undefined||payload.canAccept===undefined||payload.expiresAt===undefined))
     fail(400,'invalid_agent_event','Approval event lacks exact active operation metadata');
   if(payload.phase!==undefined&&!phases.has(String(payload.phase)))fail(400,'invalid_agent_event','Unknown session phase');

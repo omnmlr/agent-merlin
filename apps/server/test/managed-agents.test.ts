@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { WebSocket } from 'ws';
@@ -13,7 +14,7 @@ import { CoreStore } from '../src/store.ts';
 import { createCoreServer } from '../src/server.ts';
 import { createFixtureAuthenticator } from '../src/auth.ts';
 import type { ManagedAgentsConfig } from '../src/managed-agents.ts';
-import type { Authenticator, Event } from '../src/types.ts';
+import type { Authenticator, Event, Selection, Surface } from '../src/types.ts';
 
 const fake=fileURLToPath(new URL('../../../packages/agent-adapters/test/fixtures/fake-codex.mjs',import.meta.url));
 const ids=()=>randomUUID();
@@ -42,7 +43,7 @@ async function until(fn:()=>Promise<boolean>,ms=3500){
   const deadline=Date.now()+ms;
   while(!await fn()){if(Date.now()>=deadline)throw new Error('Timed out waiting for observable managed-agent state');await new Promise(r=>setTimeout(r,15));}
 }
-async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalTimeout?:number}={}){
+async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalTimeout?:number;contextAwareFixture?:boolean;authOverride?:Authenticator}={}){
   const tmp=await mkdtemp(join(tmpdir(),'merlin-managed-core-'));
   const workspaceRoot=join(tmp,'workspace');
   const stateDirectory=join(tmp,'private-state');
@@ -55,13 +56,24 @@ async function setup(t:TestContext,opts:{timeout?:number;flags?:string;approvalT
   first.setMember(project.id,'fixture-owner','fixture-viewer','viewer');
   const prefix='/api/projects/'+project.id;
   const tracePath=join(stateDirectory,'synthetic-trace.jsonl');
+  let fixtureProcess=fake;
+  if(opts.contextAwareFixture){
+    // The same synthetic app-server, with only its deterministic command
+    // recognizer accepting a first-line command plus contextual text.
+    // Its real wire trace still receives the complete Core-assembled prompt.
+    const source=await readFile(fake,'utf8');
+    const marker='const prompt = params.input?.[0]?.text;';
+    assert.equal(source.split(marker).length,2);
+    fixtureProcess=join(tmp,'context-aware-fixture.mjs');
+    await writeFile(fixtureProcess,source.replace(marker,"const rawPrompt = params.input?.[0]?.text; const prompt = typeof rawPrompt === 'string' ? rawPrompt.split('\\n')[0] : rawPrompt;"),{mode:0o600});
+  }
   const configs:ManagedAgentsConfig={mode:'fixture',stateDirectory,workers:[{
-    projectId:project.id,workerId:'fixture-worker',workspaceRoot,command:process.execPath,args:[fake],
+    projectId:project.id,workerId:'fixture-worker',workspaceRoot,command:process.execPath,args:[fixtureProcess],
     fixtureEnv:{FIXTURE_STATE_PATH:join(stateDirectory,'synthetic-provider.json'),FIXTURE_TRACE_PATH:tracePath,FIXTURE_FLAGS:opts.flags??''},
     requestTimeoutMs:opts.timeout??1500,approvalTimeoutMs:opts.approvalTimeout??3000,
   }]};
   const open=async(store:CoreStore)=>{
-    const core=createCoreServer({store,auth,managedAgents:configs});
+    const core=createCoreServer({store,auth:opts.authOverride??auth,managedAgents:configs});
     const net=await http(core);
     return {core,store,...net,close:async()=>{await core.stop();store.close();}};
   };
@@ -304,4 +316,212 @@ test('standalone Core CLI boots only explicit managed fixture and submits throug
     assert.equal(await readFile(join(state,'.merlin-managed-core.lock'),'utf8').catch(()=>null),null);
     await rm(tmp,{recursive:true,force:true});
   }
+});
+
+function selectedSurface(projectId:string):{surface:Surface;selection:Selection}{
+  const properties={label:'CTA button',color:'#123456',radius:8};
+  const surface:Surface={projectId,id:'lineage-preview',title:'Synthetic visual manifest',kind:'preview',revision:0,state:{selectableObjects:{'hero.cta':properties}},actions:[]};
+  return {surface,selection:{projectId,surfaceId:surface.id,objectId:'hero.cta',surfaceRevision:0,properties}};
+}
+async function pendingApproval(h:Awaited<ReturnType<typeof setup>>,route:string,turnId:string){
+  let found:Event|undefined;
+  await until(async()=>{found=(await h.events()).find(e=>e.type==='agent.approval.requested'&&e.payload.turnId===turnId);return !!found;});
+  return route+'/approvals/'+found!.payload.approvalId;
+}
+
+test('managed selection must resolve exact canonical object and original private instruction; forged public intent cannot bind it',async(t)=>{
+  const h=await setup(t,{contextAwareFixture:true});const x=h.current();const {route,sid}=await h.session();
+  const {surface,selection}=selectedSurface(h.project.id);
+  x.core.registerSurface(h.project.id,surface);
+  const requestId=ids(),prompt='approve\nPRIVATE_INSTRUCTION_SENTINEL: inspect chosen button';
+  const forged=await x.req(h.prefix+'/events',{type:'user.managed-intent',payload:{sessionId:sid,requestId,operation:'submit',originalInstruction:'FORGED_USER_TEXT'}},collab);
+  assert.equal(forged.status,201);
+  const base={requestId,prompt,selection};
+  assert.equal((await x.req(route+'/submit',{...base,sourceEventId:forged.data.event.id})).status,400);
+  assert.equal((await x.req(route+'/submit',{...base,submissionId:ids()})).status,400);
+  assert.equal((await x.req(route+'/submit',{...base,selection:{...selection,properties:{...selection.properties,color:'#ffffff'}}})).status,409);
+  assert.equal((await x.req(route+'/submit',{...base,selection:{...selection,objectId:'hero.nonexistent'}})).status,409);
+  assert.equal((await x.req(route+'/submit',{...base,selection:{...selection,surfaceRevision:1}})).status,409);
+  assert.equal((await x.req(route+'/submit',{...base,selection:{...selection,projectId:h.foreign.id}})).status,400);
+  assert.equal((await h.trace()).filter(e=>e.method==='turn/start').length,0);
+  assert.equal((await x.req(route+'/submit',base,collab)).status,403);
+  const receipt=await x.req(route+'/submit',base);assert.equal(receipt.status,200,JSON.stringify(receipt.data));
+  const turn=receipt.data.result.turnId,submission=receipt.data.result.submissionId;
+  const path=await pendingApproval(h,route,turn);
+  const ownerView=await x.req(path);assert.equal(ownerView.status,200);
+  const p=ownerView.data.approval;assert.equal(p.adapterCanAccept,true);assert.equal(p.canAccept,true);
+  assert.deepEqual(p.context,{status:'verified',originalInstruction:prompt,selection,requestId,submissionId:submission,sourceEventId:p.context.sourceEventId,turnId:turn});
+  assert.match(p.context.sourceEventId,/^[0-9a-f-]{36}$/);
+  assert.notEqual(p.context.sourceEventId,forged.data.event.id);
+  assert.deepEqual((await x.req(path)).data.approval,p); // fresh browser review, not tab memory
+  assert.equal((await x.req(path,undefined,collab)).status,403);
+  assert.equal((await x.req(path,undefined,viewer)).status,403);
+  assert.equal((await x.req(route+'/submit',base)).data.replayed,true);
+  assert.equal((await x.req(route+'/submit',{...base,prompt:'different'})).status,409);
+  const wire=(await h.trace()).filter(e=>e.method==='turn/start');
+  assert.equal(wire.length,1);assert(wire[0].params.input[0].text.startsWith(prompt+'\n\n[Merlin selected object context'));
+  assert(wire[0].params.input[0].text.includes('"objectId":"hero.cta"'));assert(wire[0].params.input[0].text.includes('"surfaceRevision":0'));
+  const publicData=JSON.stringify((await x.req(h.prefix,undefined,collab)).data);
+  assert(!publicData.includes('PRIVATE_INSTRUCTION_SENTINEL'));assert(!publicData.includes(p.context.sourceEventId));
+  assert(!JSON.stringify(await h.events()).includes('PRIVATE_INSTRUCTION_SENTINEL'));
+  // A guessed original adapter digest is not the Core-reviewed context digest.
+  const adapterDigest=createHash('sha256').update(JSON.stringify({method:p.method,turnId:p.turnId,itemId:p.itemId,details:p.details})).digest('hex');
+  assert.notEqual(adapterDigest,p.digest);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:adapterDigest,decision:'accept'})).status,409);
+  // Collaborator receives only normal WS events, not private source records.
+  const seen:string[]=[];
+  const ws=new WebSocket(x.base.replace('http:','ws:')+'/api/live?projectId='+h.project.id+'&after=0',{headers:{authorization:'Bearer '+collab}});
+  ws.on('message',data=>seen.push(data.toString()));await once(ws,'open');
+  await until(async()=>seen.length>0&&seen.some(raw=>JSON.parse(raw).type==='agent.approval.requested'));
+  assert(!seen.join('').includes('PRIVATE_INSTRUCTION_SENTINEL'));assert(!seen.join('').includes(p.context.sourceEventId));
+  const closed=once(ws,'close');ws.close();await closed;
+  const sse=await fetch(x.base+h.prefix+'/stream?after=0',{headers:{authorization:'Bearer '+collab},signal:AbortSignal.timeout(3500)});
+  assert.equal(sse.status,200);const reader=sse.body!.getReader();let streamed='';
+  try{while(!streamed.includes('"type":"agent.approval.requested"')){const chunk=await reader.read();assert(!chunk.done);streamed+=Buffer.from(chunk.value!).toString();}}
+  finally{await reader.cancel();}
+  assert(!streamed.includes('PRIVATE_INSTRUCTION_SENTINEL'));assert(!streamed.includes(p.context.sourceEventId));
+  const decision={requestId:ids(),expectedDigest:p.digest,decision:'accept'};
+  assert.equal((await x.req(path+'/decide',decision)).status,200);
+  assert.equal((await x.req(path+'/decide',decision)).data.replayed,true);
+  await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const sent=(await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method);assert.equal(sent.length,1);assert.deepEqual(sent[0].result,{decision:'accept'});
+});
+
+test('approval digest changes if canonical selection becomes stale; current preview allows only decline/cancel',async(t)=>{
+  const h=await setup(t,{contextAwareFixture:true});const x=h.current();const {route}=await h.session();
+  const {surface,selection}=selectedSurface(h.project.id);x.core.registerSurface(h.project.id,surface);
+  const r=await x.req(route+'/submit',{requestId:ids(),prompt:'approve',selection});assert.equal(r.status,200);
+  const path=await pendingApproval(h,route,r.data.result.turnId);
+  const shown=(await x.req(path)).data.approval;assert.equal(shown.context.status,'verified');
+  x.core.registerSurface(h.project.id,{...surface,state:{selectableObjects:{'hero.cta':{...selection.properties,radius:12}}}},0);
+  const fresh=(await x.req(path)).data.approval;assert.equal(fresh.adapterCanAccept,true);assert.equal(fresh.canAccept,false);
+  assert.deepEqual(fresh.context,{status:'unavailable',reason:'stale_selection'});assert.notEqual(fresh.digest,shown.digest);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:shown.digest,decision:'accept'})).status,409);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:fresh.digest,decision:'accept'})).status,403);
+  assert.equal((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method).length,0);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:fresh.digest,decision:'decline'})).status,200);
+  assert.deepEqual((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method)[0].result,{decision:'decline'});
+});
+
+test('automatic queued dispatch binds the original queue request to the new actual accepted turn, not the preceding turn',async(t)=>{
+  const h=await setup(t);const x=h.current();const {route}=await h.session();
+  const first=await x.req(route+'/submit',{requestId:ids(),prompt:'hold',selection:null});
+  const oldTurn=first.data.result.turnId;
+  const requestId=ids();const q=await x.req(route+'/queue',{requestId,prompt:'approve',selection:null,expectedTurnId:oldTurn});
+  assert.equal(q.status,200);assert.equal(q.data.result.turnId,null);
+  const submissionId=q.data.result.submissionId;
+  assert.equal((await x.req(route+'/steer',{requestId:ids(),prompt:'finish',expectedTurnId:oldTurn,selection:null})).status,200);
+  let accepted:Event|undefined;await until(async()=>{accepted=(await h.events()).find(e=>e.type==='agent.turn.accepted'&&e.payload.submissionId===submissionId);return !!accepted;});
+  const newTurn=String(accepted!.payload.turnId);assert.notEqual(newTurn,oldTurn);
+  const path=await pendingApproval(h,route,newTurn);const p=(await x.req(path)).data.approval;
+  assert.equal(p.canAccept,true);assert.equal(p.context.requestId,requestId);assert.equal(p.context.submissionId,submissionId);assert.equal(p.context.turnId,newTurn);assert.equal(p.context.originalInstruction,'approve');assert.equal(p.context.selection,null);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'})).status,200);
+});
+
+test('queued private lineage survives Core restart and exact reattach before explicit later dispatch',async(t)=>{
+  const h=await setup(t);let x=h.current();const {route}=await h.session();
+  const held=await x.req(route+'/submit',{requestId:ids(),prompt:'hold',selection:null});
+  const oldTurn=held.data.result.turnId,requestId=ids();
+  const q=await x.req(route+'/queue',{requestId,prompt:'approve',selection:null,expectedTurnId:oldTurn});assert.equal(q.status,200);
+  const submissionId=q.data.result.submissionId;
+  const persisted=x.store.preparedManagedInstruction(h.project.id,requestId);assert(persisted);
+  assert.equal((await x.req(route+'/detach',{requestId:ids()})).status,200);
+  x=await h.restart();assert.deepEqual(x.store.preparedManagedInstruction(h.project.id,requestId),persisted);
+  assert.equal((await x.req(route+'/resume',{requestId:ids()})).status,200);
+  assert.equal((await x.req(route+'/steer',{requestId:ids(),prompt:'finish',expectedTurnId:oldTurn,selection:null})).status,200);
+  await until(async()=>(await x.req(route)).data.agent.phase==='completed');
+  const advance=await x.req(route+'/advance',{requestId:ids()});assert.equal(advance.status,200,JSON.stringify(advance.data));
+  const turn=advance.data.result.turnId;assert.notEqual(turn,oldTurn);assert.equal(advance.data.result.submissionId,submissionId);
+  const path=await pendingApproval(h,route,turn),p=(await x.req(path)).data.approval;
+  assert.equal(p.canAccept,true);assert.equal(p.context.sourceEventId,persisted.sourceEventId);assert.equal(p.context.turnId,turn);assert.equal(p.context.requestId,requestId);assert.equal(p.context.submissionId,submissionId);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'})).status,200);
+});
+
+test('steering after initial approval preview makes instruction attribution ambiguous and invalidates its digest',async(t)=>{
+  const h=await setup(t);const x=h.current();const {route}=await h.session();
+  const start=await x.req(route+'/submit',{requestId:ids(),prompt:'approve',selection:null});assert.equal(start.status,200);
+  const turn=start.data.result.turnId,path=await pendingApproval(h,route,turn);
+  const shown=(await x.req(path)).data.approval;assert.equal(shown.canAccept,true);
+  assert.equal((await x.req(route+'/steer',{requestId:ids(),prompt:'Change direction',selection:null,expectedTurnId:turn})).status,200);
+  const current=(await x.req(path)).data.approval;
+  assert.deepEqual(current.context,{status:'unavailable',reason:'ambiguous_turn'});assert.equal(current.canAccept,false);assert.notEqual(current.digest,shown.digest);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:shown.digest,decision:'accept'})).status,409);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:current.digest,decision:'accept'})).status,403);
+  assert.equal((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method).length,0);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:current.digest,decision:'cancel'})).status,200);
+});
+
+test('missing private source (legacy or incomplete admission) cannot be replaced by forged public events',async(t)=>{
+  const h=await setup(t);const x=h.current();const {route,sid}=await h.session();
+  const requestId=ids(),start=await x.req(route+'/submit',{requestId,prompt:'approve',selection:null});
+  const turn=start.data.result.turnId,submissionId=start.data.result.submissionId;
+  const path=await pendingApproval(h,route,turn);
+  assert.equal((await x.req(path)).data.approval.canAccept,true);
+  // Synthetic local migration/failure case: a real provider approval exists,
+  // but this exact durable private source is absent (as pre-v4 data would be).
+  const db=new DatabaseSync(h.db);db.prepare('DELETE FROM managed_instruction_events WHERE project_id=? AND request_id=?').run(h.project.id,requestId);db.close();
+  const forged=await x.req(h.prefix+'/events',{type:'user.managed-intent',payload:{requestId,submissionId,sessionId:sid,turnId:turn,originalInstruction:'approve'}});
+  assert.equal(forged.status,201);
+  x.store.appendInternalEvent(h.project.id,'system','agent.turn.accepted',{submissionId,turnId:turn,sessionId:sid});
+  const p=(await x.req(path)).data.approval;assert.equal(p.adapterCanAccept,true);assert.equal(p.canAccept,false);assert.deepEqual(p.context,{status:'unavailable',reason:'missing_admission'});
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'})).status,403);
+  assert.equal((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method).length,0);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'cancel'})).status,200);
+});
+
+test('revoked role inside adapter approval serializer cannot send the one-time provider response',async(t)=>{
+  let armed=false,checks=0,revoked=false;
+  const dynamicAuth:Authenticator={...auth,async authenticate(headers){
+    const principal=await auth.authenticate(headers);if(!principal)return null;
+    if(principal.id==='fixture-owner'&&armed){checks++;if(checks>=3)revoked=true;}
+    if(principal.id==='fixture-owner'&&revoked)return {...principal,roleCeiling:'viewer'};
+    return principal;
+  }};
+  const h=await setup(t,{authOverride:dynamicAuth});const x=h.current();const {route}=await h.session();
+  const r=await x.req(route+'/submit',{requestId:ids(),prompt:'approve',selection:null});assert.equal(r.status,200);
+  const path=await pendingApproval(h,route,r.data.result.turnId);
+  const p=(await x.req(path)).data.approval;assert.equal(p.canAccept,true);
+  armed=true;
+  const result=await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'});
+  assert.equal(result.status,403,JSON.stringify(result.data));assert.equal(result.data.error.code,'approval_authorization_revoked');
+  assert(checks>=3);assert.equal((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method).length,0);
+  assert.equal((await x.req(path)).status,403);
+  armed=false;revoked=false;
+  const current=(await x.req(path)).data.approval;
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:current.digest,decision:'decline'})).status,200);
+});
+
+test('message-service selection is derived from the real committed observation, not caller properties',async(t)=>{
+  const h=await setup(t,{contextAwareFixture:true});const x=h.current();const {route}=await h.session();
+  const boot=await x.req(h.prefix+'/fixture/bootstrap-message',{});assert.equal(boot.status,201);
+  const surface=boot.data.surface;
+  const result=await x.req(h.prefix+'/actions',{id:ids(),projectId:h.project.id,surfaceId:surface.id,actionId:'fixture.send-message',expectedRevision:surface.revision,input:{message:'RESERVE CAMERA'}});
+  assert.equal(result.status,200);const current=result.data.surface,turn=current.state.turns[0];
+  const selection:Selection={projectId:h.project.id,surfaceId:surface.id,objectId:turn.id,surfaceRevision:current.revision,
+    properties:{label:'Message case',input:turn.input,actualReply:turn.actual.reply,expectedReply:turn.expected.reply,actualReservation:turn.actual.reservation,expectedReservation:turn.expected.reservation,pass:turn.pass}};
+  assert.equal((await x.req(route+'/submit',{requestId:ids(),prompt:'approve',selection:{...selection,properties:{...selection.properties,pass:!turn.pass}}})).status,409);
+  const start=await x.req(route+'/submit',{requestId:ids(),prompt:'approve',selection});assert.equal(start.status,200,JSON.stringify(start.data));
+  const path=await pendingApproval(h,route,start.data.result.turnId),p=(await x.req(path)).data.approval;
+  assert.equal(p.canAccept,true);assert.deepEqual(p.context.selection,selection);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'})).status,200);
+});
+
+test('a duplicate canonical adapter admission is ambiguous even when the provider approval is still active',async(t)=>{
+  const h=await setup(t);const x=h.current();const {route,sid}=await h.session();
+  const r=await x.req(route+'/submit',{requestId:ids(),prompt:'approve',selection:null});assert.equal(r.status,200);
+  const turnId=r.data.result.turnId,submissionId=r.data.result.submissionId;
+  const path=await pendingApproval(h,route,turnId);
+  const record=x.store.getManagedAgent(h.project.id,sid);
+  const payload={provider:'codex',mode:'fixture',sessionId:sid,threadId:record.snapshot.threadId,turnId,submissionId};
+  x.store.appendInternalEvent(h.project.id,'system','agent.turn.accepted',payload);
+  assert.equal((await x.req(path)).data.approval.canAccept,true); // generic internal event has no adapter-journal authority
+  const raw={id:ids(),projectId:h.project.id,timestamp:new Date().toISOString(),source:'system' as const,type:'agent.turn.accepted',payload:{...payload,turnId:'foreign-turn'}};
+  assert.throws(()=>x.store.ingestManagedAdapterEvent(record,raw),/confirmed running turn/);
+  // Deliberately inject a second trusted canonical admission receipt for the
+  // same running turn to emulate conflicting adapter evidence, not user data.
+  x.store.ingestManagedAdapterEvent(record,{...raw,id:ids(),payload});
+  const p=(await x.req(path)).data.approval;assert.equal(p.canAccept,false);assert.deepEqual(p.context,{status:'unavailable',reason:'ambiguous_turn'});
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'accept'})).status,403);
+  assert.equal((await h.trace()).filter(w=>String(w.id).startsWith('approval-wire')&&!w.method).length,0);
+  assert.equal((await x.req(path+'/decide',{requestId:ids(),expectedDigest:p.digest,decision:'cancel'})).status,200);
 });

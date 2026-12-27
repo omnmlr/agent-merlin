@@ -279,12 +279,17 @@ export function createCoreServer(options:CoreServerOptions) {
         // Project members can see bounded activity events, but the manager's
         // control/state/approval endpoints require the actual project owner.
         requireProjectRole(projectId,who,['owner']);
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
         if(req.method==='GET'&&parts.length===5){
           responseJSON(res,200,managed?managed.list(projectId,who):{enabled:false,mode:'disabled',workers:[],agents:store.listManagedAgents(projectId).map(r=>({...r.snapshot,providerVerified:false,connection:'detached'}))});return;
         }
         if(req.method==='POST'&&parts.length===5){
           if(!managed)fail(503,'managed_agents_disabled','Managed agents are disabled until explicitly configured');
-          const result=await managed.open(projectId,who,await bodyOnce());
+          const result=await managed.open(projectId,who,await bodyOnce(),reauthorize);
           responseJSON(res,result.httpStatus,result.body);return;
         }
         if(!parts[5])fail(404,'not_found','Not found');
@@ -294,19 +299,19 @@ export function createCoreServer(options:CoreServerOptions) {
         }
         if(!managed)fail(503,'managed_agents_disabled','Managed agents are disabled until explicitly configured');
         if(req.method==='POST'&&parts.length===7&&parts[6]==='resume'){
-          const result=await managed.resume(projectId,who,sid,await bodyOnce());
+          const result=await managed.resume(projectId,who,sid,await bodyOnce(),reauthorize);
           responseJSON(res,result.httpStatus,result.body);return;
         }
         if(req.method==='POST'&&parts.length===7&&['submit','steer','queue','interrupt','advance','cancel-queued','detach'].includes(parts[6]??'')){
           const op=parts[6] as Exclude<ManagedOperation,'open'|'resume'|'approval'>;
-          const result=await managed.control(projectId,who,sid,op,await bodyOnce());
+          const result=await managed.control(projectId,who,sid,op,await bodyOnce(),reauthorize);
           responseJSON(res,result.httpStatus,result.body);return;
         }
         if(parts[6]==='approvals'&&parts[7]){
           const approvalId=id(decodePath(parts[7]),'approvalId');
           if(req.method==='GET'&&parts.length===8){responseJSON(res,200,{approval:managed.approval(projectId,who,sid,approvalId)});return;}
           if(req.method==='POST'&&parts[8]==='decide'&&parts.length===9){
-            const result=await managed.decide(projectId,who,sid,approvalId,await bodyOnce());
+            const result=await managed.decide(projectId,who,sid,approvalId,await bodyOnce(),reauthorize);
             responseJSON(res,result.httpStatus,result.body);return;
           }
         }
