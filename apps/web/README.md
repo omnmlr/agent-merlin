@@ -38,24 +38,31 @@ as such and never presented as model inference.
   last observed phase, not an assertion a turn is still running or has stopped.
 - Start, steer, queue, interrupt, advance or cancel precisely the confirmed
   turn/submission. A cancellation request is not terminal confirmation.
-- An instruction includes the exact current canvas selection (surface, object,
-  revision and properties) as observational context, not authorization. Core
-  validates a selection-only intent receipt before dispatch. The visible
-  activity stream does not publish raw managed prompts. A separate Core-side
-  atomic selection-to-instruction binding is still needed for trusted lineage.
+- Send the original instruction verbatim and the exact Selection (surface,
+  object, revision and properties), or explicit null, in separate request
+  fields. Core validates the canonical registered object and composes the
+  observational provider context atomically with the owner-only instruction
+  journal. Unregistered, forged or stale selections fail closed. The browser
+  does not construct a provider selection suffix or post a public intent event.
 - Remember only the project event cursor and preferred opaque session ID in
   session storage. Credentials, instruction text and approval commands are
   never persisted there. A workspace snapshot is authoritative; older replay
   fills history without regressing canonical surfaces.
-- Inspect actual pending owner-only approval, exact operation, digest, expiry
-  and item/turn IDs. Before a decision, fetch the current state and approval
-  again and reject a changed digest. The original instruction and selection
-  can be described only if this tab retained its unique observed submission.
-  Fixture-only acceptance tests that route. **Live acceptance is locked**
-  until Core authoritatively binds original instruction and selection to the
-  requested operation. Missing local context or ambiguous steering likewise
-  locks fixture acceptance. Decline/cancel still require the exact current
-  digest and turn. No automatic retry of ambiguous operations.
+- Inspect the owner-only Core approval preview: exact operation, Core-bound
+  digest, expiry, item/turn IDs, original instruction, canonical selection and
+  private request/submission/source/turn identifiers when verified. It can be
+  recovered by an authenticated owner in a fresh browser; the browser does
+  not infer provenance from a public event or remembered tab prompt.
+- The public approval event's canAccept is only the adapter's capability.
+  The preview's effective canAccept, verified private context, exact current
+  scope and unexpired digest must all permit acceptance. Missing admission,
+  ambiguous attribution, stale selection or unverified approval lock Accept.
+  A newly observed relevant change invalidates a displayed review. Re-fetch
+  current state and the full approval before any decision; never substitute a
+  different digest or context without another explicit review. Decline/cancel
+  are possible for the exact current preview if acceptance is unavailable.
+  Revoked authorization dismisses private context. No automatic retry of
+  ambiguous operations; Core rechecks owner authorization before provider RPC.
 
 ## Verification
 
@@ -67,16 +74,17 @@ npm run test -w @merlin/web
 CHROMIUM_PATH=/path/to/chromium npm run test:browser:managed -w @merlin/web
 ```
 
-The managed browser test runs an actual local Core, persisted SQLite store,
-dedicated disposable worker directory and synthetic app-server subprocess. It
-verifies exact selected revision context, private prompt exclusion from the
-public event stream, start/steer/queue/cancel/interrupt, stale-turn rejection
-before RPC, Core restart, explicit reattachment with the same IDs, owner-only
-exact-digest fixture approval and missing-context rejection after opening a
-fresh browser, persisted cursor and same-session authenticated reload, and mobile
-layout. No live inference, sponsor API, provider credentials, or real command
-execution. 13/13 unit tests and the production build passed. Both existing
-standalone desktop/mobile and authenticated Core browser suites also passed.
+The managed browser test runs an actual local Core with authoritative lineage,
+persisted SQLite store, dedicated disposable worker directory and synthetic
+app-server subprocess. It exercises the exact selected revision/unchanged
+instruction request, Core-assembled provider context, private prompt exclusion
+from the public stream, start/steer/queue/cancel/interrupt, stale-turn rejection,
+restart, explicit reattachment, owner-only preview recovery in a fresh tab and
+while a pending approval remains across reload, stale selected instruction
+admission rejection, selected-object revision revocation, duplicate queued-turn
+admission, authorization revocation and mobile/cursor continuity. The managed
+Chromium end-to-end suite, 13/13 web unit tests and the production build passed.
+No live inference, sponsor API, provider credentials or real command execution.
 
 Existing standalone and Core browser suites are also available via
 `npm run test:browser` (with a running Vite server on port 4711 unless
