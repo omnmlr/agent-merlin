@@ -1,6 +1,6 @@
 # Agent Merlin
 
-An open-source, persistent visual collaboration environment for humans and their existing AI agents.
+A persistent visual collaboration environment for humans and their existing AI agents.
 
 **Status:** local integration prototype in development for Fly.io Hack-mas 2026. Shared protocol, authenticated Core, adaptive canvas, managed-agent transport, sponsor adapters and a synthetic message-service demonstrator have been assembled. No live provider inference, deployed Sprite, or completed sponsor integration is claimed.
 
@@ -29,6 +29,8 @@ message-service simulator, follow [local integration demo](docs/integration-demo
 See [verification](docs/verification.md) for CI and browser test instructions,
 including npm run test:browser:core (real Chromium against authenticated
 loopback Core and the shared synthetic message service).
+
+**License status:** public development source; an explicit open-source license is pending selection. Public visibility does not itself grant reuse permission.
 
 ## Product goal
 
