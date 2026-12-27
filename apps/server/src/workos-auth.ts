@@ -126,7 +126,7 @@ export function createWorkOSStagingAuthenticator(config:WorkOSStagingConfig,deps
     if(len>MAX_API_BYTES||!response.body||!response.headers.get('content-type')?.toLowerCase().startsWith('application/json'))failProvider();
     const reader=response.body.getReader();const chunks:Uint8Array[]=[];let size=0;
     try {
-      for(;;){const next=await reader.read();if(next.done)break;size+=next.value.byteLength;if(size>MAX_API_BYTES){void reader.cancel();failProvider();}chunks.push(next.value);}
+      for(;;){const next=await reader.read();if(next.done)break;size+=next.value.byteLength;if(size>MAX_API_BYTES){void reader.cancel().catch(()=>{});failProvider();}chunks.push(next.value);}
       return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
     }catch{failProvider();}
     finally{reader.releaseLock();}
@@ -175,7 +175,7 @@ export function createWorkOSStagingAuthenticator(config:WorkOSStagingConfig,deps
       const {sub,sid,org_id,client_id,role,exp,iat}=payload;
       // AuthKit uses client_id rather than aud by default. Reject custom
       // audience/impersonation modes until explicitly designed and qualified.
-      if(client_id!==clientId||payload.aud!==undefined||payload.impersonator!=null||!providerId(sub,'user_')||!providerId(sid,'session_')||
+      if(client_id!==clientId||payload.aud!==undefined||payload.impersonator!=null||payload.act!==undefined||!providerId(sub,'user_')||!providerId(sid,'session_')||
         !providerId(org_id,'org_')||!orgs.has(org_id)||typeof role!=='string'||!Number.isSafeInteger(exp)||!Number.isSafeInteger(iat)||
         typeof exp!=='number'||typeof iat!=='number'||iat>seconds()||exp<=seconds()||exp<=iat||exp-iat>ACCESS_SECONDS)return null;
       const ceiling=roleMap.get(role);if(!ceiling)return null;

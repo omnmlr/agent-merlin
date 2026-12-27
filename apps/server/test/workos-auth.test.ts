@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { mkdtemp,rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { generateKeyPair,exportJWK,SignJWT } from 'jose';
+import type { JWTPayload } from 'jose';
+import { test } from 'node:test';
+import { WebSocket } from 'ws';
+import { createWorkOSStagingAuthenticator } from '../src/workos-auth.ts';
+import { createCoreServer } from '../src/server.ts';
+import { CoreStore } from '../src/store.ts';
+
+const appOrigin='https://merlin-staging.example.invalid';
+const clientId='client_merlin_mock';
+const issuer='https://api.workos.com/user_management/'+clientId;
+const apiKey='sk_test_'+'x'.repeat(24); // deliberately unusable synthetic credential
+const orgA='org_alpha',orgB='org_beta',userA='user_alpha',userB='user_beta';
+const cfg={clientId,apiKey,expectedIssuer:issuer,appOrigin,organizationIds:[orgA,orgB],
+  roleMap:{'merlin-owner':'owner','merlin-editor':'collaborator','merlin-reader':'viewer'} as const};
+const keyPair=await generateKeyPair('RS256');
+const wrongKey=await generateKeyPair('RS256');
+const jwk={...await exportJWK(keyPair.publicKey),kid:'mock-key',alg:'RS256',use:'sig'};
+type Identity={user:string;org:string;sid:string;role:string;status:string;impersonator?:boolean};
+type KnownResponse={status:number;data:any};
+const sessionName='__Host-merlin-session',flowName='__Host-merlin-login';
+const cookieFor=(token:string)=>sessionName+'='+token;
+const responseList=(data:unknown[],after:string|null=null)=>Response.json({object:'list',data,list_metadata:{before:null,after}});
+const hashed=(value:string)=>createHash('sha256').update(value).digest('base64url');
+const getCookie=(r:Response,name:string)=>r.headers.getSetCookie().find(v=>v.startsWith(name+'='))?.split(';')[0]??'';
+
+async function openFixture(dbPath=':memory:'){
+  let time=Date.parse('2026-12-27T06:00:00.000Z');
+  const seconds=()=>Math.floor(time/1000);
+  const alpha:Identity={user:userA,org:orgA,sid:'session_alpha_a',role:'merlin-owner',status:'active'};
+  const beta:Identity={user:userA,org:orgB,sid:'session_alpha_b',role:'merlin-owner',status:'active'};
+  const editor:Identity={user:userB,org:orgA,sid:'session_beta_a',role:'merlin-editor',status:'active'};
+  const identities=[alpha,beta,editor];
+  let exchangeToken:string|undefined;
+  let exchangeIdentity=alpha;
+  let expectedChallenge:string|undefined;
+  let outage=false,brokenList=false,exchanges=0,providerChecks=0,jwksRequests=0,revokes=0;
+  async function mint(identity:Identity,overrides:Partial<JWTPayload>&Record<string,unknown>={},badSignature=false){
+    const payload:JWTPayload={iss:issuer,client_id:clientId,sub:identity.user,sid:identity.sid,org_id:identity.org,role:identity.role,iat:seconds(),exp:seconds()+240,...overrides};
+    return new SignJWT(payload).setProtectedHeader({alg:'RS256',kid:'mock-key'}).sign(badSignature?wrongKey.privateKey:keyPair.privateKey);
+  }
+  const providerFetch:typeof fetch=async(input,init)=>{
+    // All real-provider endpoints are mocked here, not contacted. Assert exact
+    // origin, no redirects, and that credentials never travel to JWKS.
+    const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);
+    assert.equal(url.origin,'https://api.workos.com');assert.equal(init?.redirect,'error');
+    if(url.pathname==='/sso/jwks/'+clientId){jwksRequests++;assert.equal(new Headers(init?.headers).get('authorization'),null);return Response.json({keys:[jwk]});}
+    assert.equal(new Headers(init?.headers).get('authorization'),'Bearer '+apiKey);
+    if(outage)return Response.json({error:'synthetic failure'},{status:503});
+    if(url.pathname==='/user_management/authenticate'){
+      exchanges++;assert.equal(init?.method,'POST');
+      const raw=JSON.parse(String(init?.body));
+      assert.equal(raw.grant_type,'authorization_code');assert.equal(raw.client_id,clientId);assert.equal(raw.client_secret,apiKey);
+      assert.equal(raw.code,'synthetic_code');assert.equal(hashed(raw.code_verifier),expectedChallenge);
+      const token=exchangeToken??await mint(exchangeIdentity);
+      return Response.json({access_token:token,refresh_token:'not-stored-synthetic',user:{id:exchangeIdentity.user,email:'synthetic@example.invalid'}});
+    }
+    if(url.pathname==='/user_management/sessions/revoke'){
+      revokes++;const raw=JSON.parse(String(init?.body));const known=identities.find(x=>x.sid===raw.session_id);
+      if(!known)return Response.json({}, {status:404});
+      known.status='revoked';return new Response(null,{status:204});
+    }
+    providerChecks++;
+    if(brokenList)return Response.json({unexpected:true});
+    const sessionMatch=/^\/user_management\/users\/([^/]+)\/sessions$/.exec(url.pathname);
+    if(sessionMatch){
+      const rows=identities.filter(x=>x.user===sessionMatch[1]).map(x=>({object:'session',id:x.sid,user_id:x.user,organization_id:x.org,status:x.status,ended_at:x.status==='active'?null:new Date(time).toISOString(),expires_at:new Date(time+3600_000).toISOString(),impersonator:x.impersonator?{reason:'synthetic'}:null}));
+      return responseList(rows);
+    }
+    if(url.pathname==='/user_management/organization_memberships'){
+      const rows=identities.filter(x=>x.user===url.searchParams.get('user_id')&&x.org===url.searchParams.get('organization_id')).map(x=>({object:'organization_membership',organization_id:x.org,user_id:x.user,status:x.status==='inactive'?'inactive':'active',role:{slug:x.role}}));
+      return responseList(rows);
+    }
+    throw new Error('Unexpected mock API endpoint');
+  };
+  const auth=createWorkOSStagingAuthenticator(cfg,{fetch:providerFetch,now:()=>new Date(time)});
+  const store=new CoreStore(dbPath);
+  const core=createCoreServer({store,auth});
+  core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
+  const address=core.server.address();assert(address&&typeof address==='object');
+  const base='http://127.0.0.1:'+address.port;
+  async function raw(path:string,options:RequestInit={}):Promise<Response>{
+    return fetch(base+path,{...options,redirect:'manual',signal:options.signal??AbortSignal.timeout(5000)});
+  }
+  async function req(path:string,cookie:string|null,body?:unknown,headers:Record<string,string>={}):Promise<KnownResponse>{
+    const method=body===undefined?'GET':'POST';
+    const response=await raw(path,{method,headers:{...(cookie?{cookie}:{}),...(body===undefined?{}:{origin:appOrigin,'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
+    return {status:response.status,data:await response.json()};
+  }
+  async function startLogin(org=orgA){
+    const r=await raw('/auth/login?organizationId='+org);
+    assert.equal(r.status,303);const url=new URL(r.headers.get('location')!);assert.equal(url.origin,'https://api.workos.com');
+    assert.equal(url.pathname,'/user_management/authorize');assert.equal(url.searchParams.get('provider'),'authkit');
+    assert.equal(url.searchParams.get('redirect_uri'),appOrigin+'/auth/callback');assert.equal(url.searchParams.get('organization_id'),org);
+    assert.equal(url.searchParams.get('code_challenge_method'),'S256');
+    expectedChallenge=url.searchParams.get('code_challenge')!;
+    const flow=getCookie(r,flowName);assert(flow);
+    assert.match(r.headers.getSetCookie()[0]!,/; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300$/);
+    return {r,flow,state:url.searchParams.get('state')!};
+  }
+  const callback=(flow:string,state:string)=>raw('/auth/callback?code=synthetic_code&state='+encodeURIComponent(state),{headers:{cookie:flow}});
+  async function login(identity:Identity=alpha){
+    exchangeIdentity=identity;const f=await startLogin(identity.org);
+    const r=await callback(f.flow,f.state);assert.equal(r.status,303);assert.equal(r.headers.get('location'),appOrigin+'/');
+    const c=getCookie(r,sessionName);assert(c);
+    return c;
+  }
+  const principal=async(c:string)=>{const r=await req('/api/whoami',c);assert.equal(r.status,200);return r.data.principal;};
+  const project=async(c:string,title='Synthetic tenant project')=>{const r=await req('/api/projects',c,{title});assert.equal(r.status,201);return r.data.project.id as string;};
+  const close=async()=>{await core.stop();store.close();};
+  return {auth,store,core,base,alpha,beta,editor,mint,raw,req,startLogin,callback,login,principal,project,close,
+    setClock:(delta:number)=>{time+=delta;},setOutage:(v:boolean)=>{outage=v;},setBrokenList:(v:boolean)=>{brokenList=v;},
+    setExchangeToken:(v:string|undefined)=>{exchangeToken=v;},setExchangeIdentity:(v:Identity)=>{exchangeIdentity=v;},
+    counts:()=>({exchanges,providerChecks,jwksRequests,revokes})};
+}
+const projectPath=(id:string,suffix='')=>'/api/projects/'+id+suffix;
+
+test('AuthKit one-time PKCE/state exchange establishes only a short Secure HttpOnly cookie; identity is immutable ID',async()=>{
+  const x=await openFixture();
+  try{
+    const empty=await x.req('/api/whoami',null);assert.equal(empty.status,401);
+    const f=await x.startLogin();
+    const mismatched=await x.callback(f.flow,'z'.repeat(43));assert.equal(mismatched.status,400);assert.equal(x.counts().exchanges,0);
+    const cookieMismatch=await x.callback(flowName+'='+'a'.repeat(43),f.state);assert.equal(cookieMismatch.status,400);assert.equal(x.counts().exchanges,0);
+    const races=await Promise.all([x.callback(f.flow,f.state),x.callback(f.flow,f.state)]);
+    assert.deepEqual(races.map(r=>r.status).sort(),[303,400]);assert.equal(x.counts().exchanges,1);
+    const good=races.find(r=>r.status===303)!;
+    assert.equal(good.headers.get('location'),appOrigin+'/');
+    const secure=good.headers.getSetCookie().find(v=>v.startsWith(sessionName+'='))!;
+    assert.match(secure,/; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=240$/);
+    assert(!good.headers.getSetCookie().join(' ').includes('not-stored-synthetic'));
+    const principal=await x.principal(getCookie(good,sessionName));
+    assert.equal(principal.roleCeiling,'owner');assert.equal(principal.canCreateProject,true);
+    assert(principal.id.endsWith(':'+orgA+':'+userA));assert(principal.authScope.endsWith(':'+orgA));assert(!JSON.stringify(principal).includes('email'));
+    assert.equal((await x.callback(f.flow,f.state)).status,400);
+    assert.equal(x.counts().exchanges,1);
+  }finally{await x.close();}
+});
+
+test('AuthKit login rejects expired state, unknown organization, duplicate state, and open redirect; wrong-org callback denied',async()=>{
+  const x=await openFixture();
+  try{
+    for(const path of ['/auth/login?returnTo=https://attacker.invalid','/auth/login?organizationId=org_unknown','/auth/login?organizationId='+orgA+'&organizationId='+orgB])assert.equal((await x.raw(path)).status,400);
+    const f=await x.startLogin();
+    assert.equal((await x.raw('/auth/callback?state='+f.state+'&state='+f.state+'&code=synthetic_code',{headers:{cookie:f.flow}})).status,400);
+    x.setClock(301000);assert.equal((await x.callback(f.flow,f.state)).status,400);assert.equal(x.counts().exchanges,0);
+    const other=await x.startLogin(orgA);x.setExchangeIdentity(x.beta);
+    const mismatch=await x.callback(other.flow,other.state);assert.equal(mismatch.status,401);assert.equal(getCookie(mismatch,sessionName),'');
+    assert.equal((await x.callback(other.flow,other.state)).status,400);
+    assert.equal(x.counts().exchanges,1);
+  }finally{await x.close();}
+});
+
+test('JOSE rejects invalid signature, stale/future/overlong token, wrong issuer/client/audience, missing or unknown claims',async()=>{
+  const x=await openFixture();
+  try{
+    const now=Date.parse('2026-12-27T06:00:00.000Z')/1000;
+    const cases=[
+      await x.mint(x.alpha,{},true),
+      await x.mint(x.alpha,{exp:now-1,iat:now-200}),
+      await x.mint(x.alpha,{iat:now+1,exp:now+240}),
+      await x.mint(x.alpha,{exp:now+301}),
+      await x.mint(x.alpha,{iss:'https://attacker.invalid'}),
+      await x.mint(x.alpha,{client_id:'client_other'}),
+      await x.mint(x.alpha,{aud:'unexpected'}),
+      await x.mint(x.alpha,{role:'unknown-role'}),
+      await x.mint(x.alpha,{org_id:'org_unknown'}),
+      await x.mint(x.alpha,{sub:'user@example.invalid'}),
+      await x.mint(x.alpha,{sid:undefined}),
+      await x.mint(x.alpha,{impersonator:{id:'user_impersonator'}}),
+      await x.mint(x.alpha,{act:{sub:'user_impersonator'}}),
+      await new SignJWT({sub:userA,iss:issuer,exp:now+240}).setProtectedHeader({alg:'HS256',kid:'mock-key'}).sign(new Uint8Array(32)),
+    ];
+    const initial=x.counts().providerChecks;
+    for(const token of cases)assert.equal((await x.req('/api/whoami',cookieFor(token))).status,401);
+    assert.equal(x.counts().providerChecks,initial);
+    const valid=await x.mint(x.alpha);
+    assert.equal((await x.req('/api/whoami',cookieFor(await x.mint(x.alpha,{sid:x.beta.sid})))).status,401);
+    assert.equal((await x.req('/api/whoami',cookieFor(await x.mint(x.alpha,{sid:'session_unknown'})))).status,401);
+    assert.equal((await x.req('/api/whoami',cookieFor(valid))).status,200);
+    assert.equal((await x.req('/api/whoami',cookieFor(valid)+'; '+cookieFor(valid))).status,401);
+    assert.equal((await x.req('/api/whoami',null,undefined,{authorization:'Bearer '+valid})).status,401);
+    x.setClock(241000);assert.equal((await x.req('/api/whoami',cookieFor(valid))).status,401);
+  }finally{await x.close();}
+});
+
+test('Verified tenant scope and local project membership both required; no email identity or cross-organization grants',async()=>{
+  const x=await openFixture();
+  try{
+    const a=await x.login(x.alpha),b=await x.login(x.beta),editor=await x.login(x.editor);
+    const pa=await x.principal(a),pb=await x.principal(b),pe=await x.principal(editor);
+    assert.notEqual(pa.id,pb.id);assert.notEqual(pa.authScope,pb.authScope);
+    const p1=await x.project(a),p2=await x.project(b);
+    assert.equal(x.store.projectScope(p1),pa.authScope);
+    assert.deepEqual((await x.req('/api/projects',a)).data.projects.map((p:any)=>p.id),[p1]);
+    assert.deepEqual((await x.req('/api/projects',b)).data.projects.map((p:any)=>p.id),[p2]);
+    assert.equal((await x.req(projectPath(p1),b)).status,404);
+    assert.equal((await x.req(projectPath(p1),editor)).status,404);
+    assert.equal((await x.req(projectPath(p1,'/members'),a,{subjectId:pb.id,role:'viewer'})).status,403);
+    assert.equal((await x.req(projectPath(p1,'/members'),a,{subjectId:'someone@example.invalid',role:'viewer'})).status,400);
+    assert.equal((await x.req(projectPath(p1,'/members'),a,{subjectId:pa.authScope+':user_unknown',role:'viewer'})).status,403);
+    assert.equal((await x.req(projectPath(p1,'/members'),a,{subjectId:pe.id,role:'collaborator'})).status,200);
+    assert.equal((await x.req(projectPath(p1),editor)).data.role,'collaborator');
+    assert.equal((await x.req(projectPath(p1,'/agents'),editor)).status,403);
+    assert.equal((await x.req('/api/projects',editor,{title:'Denied'})).status,403);
+    // Deliberately seed trusted local test ACL to simulate an accidental grant
+    // from legacy data; HTTP tenant boundary must still reject it.
+    x.store.setMember(p1,pa.id,pb.id,'collaborator');
+    assert.equal((await x.req(projectPath(p1),b)).status,404);
+    assert.deepEqual((await x.req('/api/projects',b)).data.projects.map((p:any)=>p.id),[p2]);
+    const legacy=x.store.createProject('Legacy fixture',pa.id);
+    assert.equal((await x.req(projectPath(legacy.id),a)).status,404);
+    assert.equal((await x.req(projectPath(p1,'/fixture/bootstrap'),a,{})).status,404);
+  }finally{await x.close();}
+});
+
+test('Every request checks active WorkOS session and current primary role; role ceiling protects existing owner and managed endpoints',async()=>{
+  const x=await openFixture();
+  try{
+    const a=await x.login(x.alpha);const p=await x.project(a);
+    const base=projectPath(p);
+    assert.equal((await x.req(base+'/agents',a)).status,200);
+    assert.equal((await x.req(base+'/agents',a,{requestId:'123',workerId:'anything'})).status,503); // disabled, not invoked
+    x.alpha.role='merlin-reader';
+    assert.equal((await x.principal(a)).roleCeiling,'viewer');
+    assert.equal((await x.req(base,a)).data.role,'viewer');assert.equal((await x.req('/api/projects',a)).data.projects[0].role,'viewer');
+    for(const endpoint of ['/agents','/members'])assert.equal((await x.req(base+endpoint,a)).status,403);
+    assert.equal((await x.req(base+'/agents',a,{requestId:'123',workerId:'anything'})).status,403);
+    assert.equal((await x.req(base+'/events',a,{type:'user.direction',payload:{text:'Denied'}})).status,403);
+    assert.equal((await x.req('/api/projects',a,{title:'Denied'})).status,403);
+    // A newly elevated current role cannot exceed old signed token ceiling.
+    const oldReader=await x.mint(x.alpha);x.alpha.role='merlin-owner';
+    assert.equal((await x.principal(cookieFor(oldReader))).roleCeiling,'viewer');
+    x.alpha.status='revoked';assert.equal((await x.req(base,a)).status,401);
+    x.alpha.status='inactive';assert.equal((await x.req(base,a)).status,401);
+    x.alpha.status='active';x.alpha.impersonator=true;assert.equal((await x.req(base,a)).status,401);
+    x.alpha.impersonator=false;x.alpha.role='unmapped';assert.equal((await x.req(base,a)).status,401);
+    x.alpha.role='merlin-owner';x.setOutage(true);assert.equal((await x.req(base,a)).status,503);
+    x.setOutage(false);x.setBrokenList(true);assert.equal((await x.req(base,a)).status,503);
+  }finally{await x.close();}
+});
+
+test('Cookie mutation and logout require exact origin; revocation is checked after logout',async()=>{
+  const x=await openFixture();
+  try{
+    const a=await x.login();
+    const postHeaders={cookie:a,'content-type':'application/json'};
+    for(const h of [{},{origin:'https://attacker.invalid'},{origin:'null'},{origin:appOrigin,'sec-fetch-site':'cross-site'}] as Record<string,string>[]){
+      const r=await x.raw('/api/projects',{method:'POST',headers:{...postHeaders,...h},body:JSON.stringify({title:'Denied'})});
+      assert.equal(r.status,403);
+    }
+    const p=await x.project(a);
+    assert.equal((await x.raw('/auth/logout',{method:'POST',headers:{cookie:a}})).status,403);
+    assert.equal((await x.raw('/auth/logout',{method:'POST',headers:{cookie:a,origin:'https://attacker.invalid'}})).status,403);
+    assert.equal(x.counts().revokes,0);
+    assert.equal((await x.raw('/auth/logout',{method:'GET',headers:{cookie:a}})).status,404);
+    const r=await x.raw('/auth/logout',{method:'POST',headers:{cookie:a,origin:appOrigin,'sec-fetch-site':'same-origin'}});
+    assert.equal(r.status,303);assert.equal(r.headers.get('location'),appOrigin+'/');
+    assert.match(r.headers.getSetCookie()[0]!,/^__Host-merlin-session=; .*Max-Age=0$/);
+    assert.equal(x.counts().revokes,1);assert.equal((await x.req(projectPath(p),a)).status,401);
+    // When provider-side revocation cannot be confirmed, clear the local
+    // browser cookie but explicitly report failure instead of pretending that
+    // a stolen copy of the provider token is invalid.
+    x.alpha.status='active';const again=await x.login();x.setOutage(true);
+    const failed=await x.raw('/auth/logout',{method:'POST',headers:{cookie:again,origin:appOrigin}});
+    assert.equal(failed.status,503);assert.match(failed.headers.getSetCookie()[0]!,/^__Host-merlin-session=; .*Max-Age=0$/);
+    assert.equal(x.counts().revokes,1);
+  }finally{await x.close();}
+});
+
+test('WS and SSE require scoped session and recheck provider before delivering post-revocation events',async()=>{
+  const x=await openFixture();
+  try{
+    const a=await x.login(),p=await x.project(a),b=await x.login(x.beta);
+    const wsUrl=x.base.replace('http:','ws:')+'/api/live?projectId='+p+'&after=1';
+    const denied=(cookie:string,origin?:string)=>new Promise<number>((resolve,reject)=>{
+      const ws=new WebSocket(wsUrl,['merlin.v0'],{headers:{cookie,...(origin?{origin}:{})}});
+      const timeout=setTimeout(()=>{ws.terminate();reject(new Error('Unexpected websocket auth result'));},1500);timeout.unref();
+      ws.once('unexpected-response',(_req,res)=>{clearTimeout(timeout);res.resume();ws.terminate();resolve(res.statusCode??0);});
+      ws.once('error',()=>{});ws.once('open',()=>{clearTimeout(timeout);ws.terminate();reject(new Error('Unexpected websocket admission'));});
+    });
+    assert.equal(await denied(b,appOrigin),404);assert.equal(await denied(a),403);
+    assert.equal(await denied(a,'https://attacker.invalid'),403);
+    const ws=new WebSocket(wsUrl,['merlin.v0'],{headers:{cookie:a,origin:appOrigin}});
+    const messages:string[]=[];ws.on('message',data=>messages.push(String(data)));
+    await once(ws,'open');
+    const sse=await x.raw(projectPath(p,'/stream?after=1'),{headers:{cookie:a},signal:AbortSignal.timeout(5000)});
+    assert.equal(sse.status,200);assert(sse.body);const reader=sse.body.getReader();
+    assert(Buffer.from((await reader.read()).value!).toString().includes('merlin-live-v0'));
+    // Deliver a real committed event while authorized, then revoke.
+    const first=x.store.appendInternalEvent(p,'system','test.authorized',{value:'first'});
+    const wsEvent=await new Promise<any>((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('WS data timeout')),2000);ws.once('message',data=>{clearTimeout(timeout);resolve(JSON.parse(String(data)));});});
+    assert.equal(wsEvent.id,first.id);
+    const chunk=await reader.read();assert(Buffer.from(chunk.value!).toString().includes(first.id));
+    x.alpha.status='revoked';const closed=once(ws,'close');
+    const second=x.store.appendInternalEvent(p,'system','test.revoked',{value:'denied'});
+    await closed;assert(!messages.some(m=>m.includes(second.id)));
+    const end=await reader.read();assert.equal(end.done,true);reader.releaseLock();
+    assert.equal((await x.req(projectPath(p,'/events'),a)).status,401);
+  }finally{await x.close();}
+});
+
+test('Schema v2 migration retains legacy projects unscoped and persists exact WorkOS tenant scope',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'merlin-workos-migration-'));const dbPath=join(dir,'state.sqlite');
+  try{
+    const db=new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,title TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0,latest_seq INTEGER NOT NULL DEFAULT 0);
+     CREATE TABLE memberships(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,subject_id TEXT NOT NULL,role TEXT NOT NULL,PRIMARY KEY(project_id,subject_id));
+     INSERT INTO projects(id,title) VALUES('old-project','Old fixture');
+     INSERT INTO memberships VALUES('old-project','old-user','owner'); PRAGMA user_version=2;`);db.close();
+    const x=await openFixture(dbPath);let pid:string;let who:any;
+    try{
+      assert.equal(x.store.projectScope('old-project'),null);
+      const c=await x.login();who=await x.principal(c);pid=await x.project(c);
+      assert.equal(x.store.projectScope(pid),who.authScope);assert.equal(x.store.listProjects('old-user').length,1);
+    }finally{await x.close();}
+    const reopened=new CoreStore(dbPath);
+    try{assert.equal(reopened.projectScope(pid!),who.authScope);assert.equal(reopened.projectScope('old-project'),null);assert.deepEqual(reopened.listProjects(who.id,who.authScope).map(row=>row.id),[pid!]);}finally{reopened.close();}
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('Staging configuration rejects real-production credentials, non-HTTPS/cross-origin setup, ambiguous role mappings',()=>{
+  assert.throws(()=>createWorkOSStagingAuthenticator({...cfg,apiKey:'sk_live_'+'x'.repeat(24)}),/staging client/);
+  assert.throws(()=>createWorkOSStagingAuthenticator({...cfg,appOrigin:'http://example.invalid'}),/HTTPS/);
+  assert.throws(()=>createWorkOSStagingAuthenticator({...cfg,successPath:'//attacker.invalid'}),/safe app path/);
+  assert.throws(()=>createWorkOSStagingAuthenticator({...cfg,organizationIds:[]}),/organization IDs/);
+  assert.throws(()=>createWorkOSStagingAuthenticator({...cfg,roleMap:{untrusted:'superuser' as 'owner'}}),/role ceilings/);
+  const store=new CoreStore(':memory:');try{assert.throws(()=>createCoreServer({store,auth:createWorkOSStagingAuthenticator(cfg),allowedOrigins:[appOrigin,'https://another.invalid']}),/same origin/);}finally{store.close();}
+});
+
+test('Actual Core CLI boots with explicit WorkOS staging configuration, no live calls and managed mode disabled',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'merlin-workos-cli-'));
+  const child=spawn(process.execPath,['--experimental-strip-types',new URL('../src/index.ts',import.meta.url).pathname],{
+    env:{...process.env,MERLIN_AUTH_MODE:'workos-staging',MERLIN_HOST:'127.0.0.1',MERLIN_PORT:'0',MERLIN_DB_PATH:join(dir,'staging.sqlite'),MERLIN_WORKOS_CLIENT_ID:clientId,MERLIN_WORKOS_API_KEY:apiKey,MERLIN_WORKOS_EXPECTED_ISSUER:issuer,MERLIN_WORKOS_APP_ORIGIN:appOrigin,MERLIN_WORKOS_ORGANIZATION_IDS:orgA,MERLIN_WORKOS_ROLE_MAP:JSON.stringify(cfg.roleMap),MERLIN_WORKOS_SUCCESS_PATH:'/',MERLIN_ALLOWED_ORIGINS:appOrigin,MERLIN_MANAGED_AGENT_MODE:'disabled',MERLIN_OWNER_TOKEN:undefined,MERLIN_COLLABORATOR_TOKEN:undefined,MERLIN_VIEWER_TOKEN:undefined},stdio:['ignore','pipe','pipe'],
+  });
+  const done=once(child,'exit');let out='';child.stdout!.on('data',c=>{out+=String(c);});
+  try{
+    const end=Date.now()+3500;while(!out.match(/listening on [^:]+:(\d+)/)&&Date.now()<end){if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,20));}
+    const port=out.match(/listening on [^:]+:(\d+)/)?.[1];assert(port,'CLI did not start');
+    const health=await fetch('http://127.0.0.1:'+port+'/health');
+    assert.deepEqual(await health.json(),{ok:true,authMode:'external',authProvider:'workos-authkit-staging',fixture:false,managedAgentMode:'disabled'});
+    assert.equal((await fetch('http://127.0.0.1:'+port+'/api/whoami')).status,401);
+  }finally{if(child.exitCode===null)child.kill('SIGTERM');await done;await rm(dir,{recursive:true,force:true});}
+});

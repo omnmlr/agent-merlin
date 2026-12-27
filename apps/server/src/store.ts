@@ -42,6 +42,7 @@ export class CoreStore {
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
     if(Number(version)>3){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    try{
     this.db.exec(`
       BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS projects (
@@ -97,11 +98,10 @@ export class CoreStore {
     `);
     // Old local-fixture databases retain NULL identity scope. Never auto-adopt
     // those projects under a new external tenant.
-    try{
       const columns=this.db.prepare('PRAGMA table_info(projects)').all() as Row[];
       if(!columns.some(column=>column.name==='auth_scope'))this.db.exec('ALTER TABLE projects ADD COLUMN auth_scope TEXT;');
       this.db.exec('PRAGMA user_version = 3; COMMIT;');
-    }catch(err){this.db.exec('ROLLBACK;');this.db.close();throw err;}
+    }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
   }
   close(): void { this.listeners.clear(); this.db.close(); }
   subscribe(listener: (event:Event)=>void): ()=>void {
