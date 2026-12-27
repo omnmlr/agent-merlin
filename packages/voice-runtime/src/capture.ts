@@ -1,10 +1,10 @@
-import { MAX_CAPTURE_MS,MAX_SOURCE_RATE,WAV_SAMPLE_RATE,VoiceRuntimeError } from "./wav.ts";
-import type { MonoRecording,CaptureEnd } from "./wav.ts";
+import { MAX_CAPTURE_MS,MAX_SOURCE_RATE,WAV_SAMPLE_RATE,VoiceRuntimeError,maxTargetFrames,DEFAULT_CAPTURE_LIMITS } from "./wav.ts";
+import type { MonoRecording,CaptureEnd,VoiceCaptureLimits } from "./wav.ts";
 export interface CaptureProgress {durationMs:number;peak:number;clippingRatio:number;}
 export interface CaptureRun {result:Promise<MonoRecording>;stop():void;cancel():void;}
 /** Injectable boundary for deterministic fixtures; default is BrowserMicSource. */
 export interface RecordingSource {
-  begin(signal:AbortSignal,onProgress?:(progress:CaptureProgress)=>void):Promise<CaptureRun>;
+  begin(signal:AbortSignal,onProgress?:(progress:CaptureProgress)=>void,limits?:Readonly<VoiceCaptureLimits>):Promise<CaptureRun>;
 }
 function closeContext(context:AudioContext){void context.close().catch(()=>{});}
 function classify(error:unknown):VoiceRuntimeError{
@@ -16,7 +16,9 @@ function classify(error:unknown):VoiceRuntimeError{
   return new VoiceRuntimeError("capture-unavailable","The browser could not start a microphone capture.");
 }
 export class BrowserMicSource implements RecordingSource{
-  async begin(signal:AbortSignal,onProgress?:(progress:CaptureProgress)=>void):Promise<CaptureRun>{
+  async begin(signal:AbortSignal,onProgress?:(progress:CaptureProgress)=>void,limits:Readonly<VoiceCaptureLimits>=DEFAULT_CAPTURE_LIMITS):Promise<CaptureRun>{
+    const targetFrames=maxTargetFrames(limits);
+    const durationLimit=Math.ceil(targetFrames/WAV_SAMPLE_RATE*1000);
     if(signal.aborted)throw new VoiceRuntimeError("cancelled","Recording cancelled.");
     if(typeof navigator==="undefined"||!navigator.mediaDevices?.getUserMedia||
        typeof AudioContext==="undefined"||typeof AudioWorkletNode==="undefined"||!globalThis.isSecureContext)
@@ -44,7 +46,7 @@ export class BrowserMicSource implements RecordingSource{
       if(!Number.isSafeInteger(sourceRate)||sourceRate<8000||sourceRate>MAX_SOURCE_RATE)throw new VoiceRuntimeError("capture-unavailable","Unsupported microphone context sample rate.");
       await context.audioWorklet.addModule(new URL("./pcm-worklet.js",import.meta.url));
       if(signal.aborted){cleanup();throw new VoiceRuntimeError("cancelled","Recording cancelled.");}
-      const maxFrames=Math.floor(sourceRate*MAX_CAPTURE_MS/1000);
+      const maxFrames=Math.max(1,Math.floor(sourceRate*targetFrames/WAV_SAMPLE_RATE));
       const chunks:Float32Array[]=[];let total=0,peak=0,clipped=0,done=false,stopping=false;
       let capTimer:ReturnType<typeof setTimeout>|undefined,flushTimer:ReturnType<typeof setTimeout>|undefined;
       let resolveResult!:(recording:MonoRecording)=>void,rejectResult!:(error:VoiceRuntimeError)=>void;
@@ -93,7 +95,7 @@ export class BrowserMicSource implements RecordingSource{
           // Copy worker frame chunks to prevent later accidental mutation.
           const copy=new Float32Array(samples);chunks.push(copy);total+=copy.length;
           for(const sample of copy){if(Number.isFinite(sample)){const level=Math.abs(sample);peak=Math.max(peak,Math.min(level,1));if(level>=0.999)clipped++;}}
-          try{onProgress?.({durationMs:Math.min(MAX_CAPTURE_MS,Math.floor(total/sourceRate*1000)),peak,clippingRatio:clipped/total});}catch{/* view callbacks cannot own capture */}
+          try{onProgress?.({durationMs:Math.min(durationLimit,Math.floor(total/sourceRate*1000)),peak,clippingRatio:clipped/total});}catch{/* view callbacks cannot own capture */}
         }else if(data.type==="done"&&(data.end==="user"||data.end==="limit")&&Number.isSafeInteger(data.frames)){
           finish(endedAtWallLimit?"limit":data.end,data.frames!);
         }
@@ -102,8 +104,9 @@ export class BrowserMicSource implements RecordingSource{
       signal.removeEventListener("abort",permissionAbort);signal.addEventListener("abort",cancel,{once:true});
       for(const track of stream.getAudioTracks())track.addEventListener("ended",deviceLost,{once:true});
       if(signal.aborted){cancel();return {result,stop:()=>stop(),cancel};}
-      input.connect(node);node.connect(mute);mute.connect(context.destination);
-      capTimer=setTimeout(()=>stop(true),MAX_CAPTURE_MS);
+      try{input.connect(node);node.connect(mute);mute.connect(context.destination);}
+      catch(error){fail(classify(error));return {result,stop:()=>stop(),cancel};}
+      capTimer=setTimeout(()=>stop(true),durationLimit);
       return {result,stop:()=>stop(),cancel};
     }catch(error){signal.removeEventListener("abort",permissionAbort);cleanup();throw signal.aborted?new VoiceRuntimeError("cancelled","Recording cancelled."):classify(error);}
   }
