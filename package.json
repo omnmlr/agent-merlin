@@ -27,7 +27,8 @@
     "test:browser:intent": "npm run test:browser --workspace @merlin/intent",
     "test:browser:managed": "npm run test:browser:managed --workspace @merlin/web",
     "test:browser:evidence": "npm run test:browser --workspace @merlin/evidence-runtime",
-    "test:browser:preview": "npm run test:browser --workspace @merlin/workspace-preview"
+    "test:browser:preview": "npm run test:browser --workspace @merlin/workspace-preview",
+    "test:browser:voice": "npm run test:browser --workspace @merlin/voice-runtime"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",
