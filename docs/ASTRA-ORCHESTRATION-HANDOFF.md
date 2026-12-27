@@ -28,3 +28,7 @@ Scheduler commit `70dfb81cb48058a892ce2f0504dcdb89a919a933`. The adapter now fen
 ### Scoped orders and output projection checkpoint
 
 Transport commit `28659c9b9112b91c728997b0e9088e073c2b193f`. Added server-internal managed orders, exact local follow-ups, scoped steering, interruption, replacement, acceptance and evidence facts to the existing Intelligence engine. A task accepted by its owner is distinct from a verified dependency. The active proof is invalidated when the pin advances or access is lost. `npm run build --workspace @merlin/intelligence` and `npm test --workspace @merlin/intelligence` passed 81/81, no skips. Seven order tests use the package Lab. These contracts still need a trusted Core host and real browser qualification.
+
+### Event coordinator checkpoint
+
+Orders commit `9d86c627c19e8cdeaf86d91c58456ac6f65615ed`. `Coordinator` serializes admissions, coalesces committed Core wakeups, wakes at the grant deadline and performs bounded startup readback. The same Intelligence transaction stores ordered, redacted task changes. `changes(after, limit)` uses its own cursor, each row also records its observed Core cursor. `status()` reports bounded tasks, decisions, provenance, missing proof and budget. Workspace build and test passed 85/85, no skips, including ordered replay after 1,000 duplicate events and exactly one recovery lookup. The host must still enforce `current(command)` at the adapter, own authentication, and supply canonical Core joins.

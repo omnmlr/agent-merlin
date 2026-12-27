@@ -3,6 +3,7 @@ import { parseId } from '@merlin/protocol';
 import { check } from './boundary.ts';
 import type { State } from './types.ts';
 import { acquireWriter, takeGeneration, type schedulingPolicy } from './scheduler.ts';
+import { checkpoint, type TaskChange } from './checkpoint.ts';
 
 export interface Trace {
   revision: number;
@@ -55,6 +56,10 @@ export class Journal {
         CREATE TABLE IF NOT EXISTS seen (
           channel TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(channel, key)
         );
+        CREATE TABLE IF NOT EXISTS task_changes (
+          seq INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES transitions(revision),
+          core_cursor INTEGER NOT NULL, task TEXT NOT NULL
+        );
       `);
       this.#db.prepare('INSERT OR IGNORE INTO intelligence VALUES(1,0,?)').run(JSON.stringify(this.#state));
       const row = this.#db.prepare('SELECT revision,body FROM intelligence WHERE singleton=1').get()!;
@@ -98,6 +103,25 @@ export class Journal {
 
   get current(): Readonly<State> { return this.#state; }
   get revision(): number { return this.#revision; }
+  get taskCursor(): number {
+    return Number(this.#db.prepare('SELECT coalesce(max(seq),0) n FROM task_changes').get()!.n);
+  }
+  changes(after: number, limit = 32) {
+    const latest = this.taskCursor;
+    check(Number.isSafeInteger(after) && after >= 0 && after <= latest &&
+      Number.isSafeInteger(limit) && limit >= 1 && limit <= 64, 'invalid_task_cursor');
+    const rows = this.#db.prepare(`SELECT c.*,t.at,t.event,t.correlation FROM task_changes c
+      JOIN transitions t ON t.revision=c.revision WHERE c.seq>? ORDER BY c.seq LIMIT ?`).all(after, limit);
+    const changes: TaskChange[] = rows.map((row,i) => {
+      check(row.seq === after + i + 1, 'task_history_gap');
+      return { seq: Number(row.seq), projectId: this.#state.projectId, at: Number(row.at),
+        revision: Number(row.revision), coreCursor: Number(row.core_cursor), cause: String(row.event),
+        correlation: row.correlation === null ? null : String(row.correlation),
+        task: JSON.parse(String(row.task)) };
+    });
+    check(changes.length === Math.min(limit, latest - after), 'task_history_gap');
+    return { changes, latest, hasMore: after + changes.length < latest };
+  }
   close() {
     try { this.#db.close(); } finally { this.#lease?.close(); }
   }
@@ -134,6 +158,17 @@ export class Journal {
       check(result.changes === 1, 'stale_writer');
       for (const item of seen) this.#db.prepare('INSERT INTO seen VALUES(?,?,?)').run(...item);
       this.#db.prepare('INSERT INTO transitions VALUES(?,?,?,?)').run(revision, next.changedAt, event, correlation);
+      if (next.schedule) {
+        const insert = this.#db.prepare('INSERT INTO task_changes(revision,core_cursor,task) VALUES(?,?,?)');
+        // Jobs are append-only in creation order. Store only changed, minimal public fields.
+        for (const [i,j] of next.jobs.entries()) {
+          if (!j.managed) continue;
+          const previous = this.#state.jobs[i], body = JSON.stringify(checkpoint(next, j));
+          if (!previous || JSON.stringify(checkpoint(this.#state, previous)) !== body) {
+            insert.run(revision, next.workspace?.cursor ?? 0, body);
+          }
+        }
+      }
       this.#db.exec('COMMIT');
     } catch (error) {
       this.#db.exec('ROLLBACK');

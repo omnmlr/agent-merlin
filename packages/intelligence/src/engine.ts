@@ -8,10 +8,11 @@ import { bounded, Inbox } from './inbox.ts';
 import { Journal, flag } from './journal.ts';
 import { reserve, schedulingPolicy } from './scheduler.ts';
 import { parseManagedFacts, recordOrder, type ManagedOrder } from './managed.ts';
+import { checkpoint, recap } from './checkpoint.ts';
 import { approvalBasis, compileObserved, replay, type Capture, type Compilation } from './proof.ts';
 import { applyReceipt, validateReceipt } from './receipts.ts';
 import type { Command, Host, Next, Options, Receipt, State } from './types.ts';
-import { grade, job, reconcile, refreshDependencies, surface, valueAt } from './workspace.ts';
+import { block, grade, job, reconcile, refreshDependencies, surface, valueAt } from './workspace.ts';
 
 /** A single authenticated owner/project lane. All await boundaries are outside the journal. */
 export class Intelligence {
@@ -43,7 +44,19 @@ export class Intelligence {
   get #state(): State { return this.#db.current; }
   briefing(): Briefing { return briefing(this.#state, this.#fresh, this.next()); }
   snapshot(): State { return structuredClone(this.#state); }
+  cursor(): number { return this.#state.workspace?.cursor ?? 0; }
+  hasLookup(): boolean { return !!this.#host.lookup; }
   trace(after = 0) { return this.#db.trace(after); }
+  changes(after: number, limit?: number) { return this.#db.changes(after, limit); }
+  status() {
+    const s = this.#state, view = this.briefing();
+    const tasks = s.jobs.filter(j => j.managed).map(j => checkpoint(s, j, !view.refreshRequired));
+    return structuredClone({ projectId: s.projectId, projectRevision: view.projectRevision,
+      mode: s.schedule?.policy.mode, nextSeq: s.lastUserSeq + 1, taskCursor: this.#db.taskCursor,
+      coreCursor: view.cursor, refreshRequired: view.refreshRequired, observedAt: view.observedAt,
+      budget: view.budget, next: view.next, agents: view.agents, tasks, unresolved: view.unresolvedRequests,
+      artifacts: view.publications ?? [], requirements: view.pins ?? [], recap: recap(tasks, !view.refreshRequired) });
+  }
   takeAlerts() {
     const alerts = structuredClone(this.#state.alerts);
     if (alerts.length) this.#db.write('alerts_read', s => { s.alerts = []; });
@@ -207,7 +220,19 @@ export class Intelligence {
         actorId: this.#state.actorId, command: structuredClone(c), revision: this.#state.workspace!.project.revision,
       }, signal)).catch(() => false);
       if (seq !== this.#state.lastUserSeq) return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
-      if (allowed !== true) return { kind: 'blocked', reason: 'policy_denied', jobId: c.jobId };
+      if (allowed !== true) {
+        if (this.#state.schedule) this.#db.write('policy.denied', s => {
+          const target = job(s, c.jobId);
+          if (c.kind === 'resume') s.resumeSession = null;
+          else if (target?.managed) {
+            if (c.kind === 'interrupt' || c.kind === 'steer') {
+              target.reason = 'control_denied';
+              flag(s, 'control_denied', target.id);
+            } else block(s, target, 'policy_denied');
+          }
+        }, c.requestId);
+        return { kind: 'blocked', reason: 'policy_denied', jobId: c.jobId };
+      }
       const observed = await this.refresh();
       if (seq !== this.#state.lastUserSeq || !commandMatches(observed, c) || !commandMatches(this.next(), c)) {
         return { kind: 'blocked', reason: 'decision_expired', jobId: c.jobId };
