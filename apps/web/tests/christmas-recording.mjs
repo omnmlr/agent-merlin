@@ -1,7 +1,7 @@
 // Genuine CDP screencast, synthetic fixture, sandbox required. No audio.
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {createServer} from 'vite';
+import {preview} from 'vite';
 import {fileURLToPath} from 'node:url';
 import {mkdtemp, mkdir, writeFile, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -12,12 +12,11 @@ import {createHash} from 'node:crypto';
 const target=resolve(process.env.CHRISTMAS_RECORDING_DIR||'christmas-recording');
 const scratch=await mkdtemp(join(tmpdir(),'merlin-festive-'));
 await mkdir(target,{recursive:true});
-const server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,server:{host:'127.0.0.1',port:4972,strictPort:true}});
+const server=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port:4972,strictPort:true}});
 const origin='http://127.0.0.1:4972';
 let browser;
 const frames=[];
 try{
- await server.listen();
  assert.ok(process.env.CHROMIUM_PATH,'Require the existing supported sandboxed Chrome binary');
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,chromiumSandbox:true,args:['--enable-automation','--disable-background-networking']});
  const browserCdp=await browser.newBrowserCDPSession();
@@ -86,4 +85,4 @@ try{
  const report={kind:'actual browser CDP frames from typed public synthetic fixture',sandboxRequired:true,frames:stable.length,captureSeconds:span,duration:probe.format.duration,onAtMs:on,offAtMs:off,defaultHash,festiveHash,restoredHash,animation,videoOnly:true};
  await writeFile(join(target,'evidence.json'),JSON.stringify(report,null,2)+'\n');
  console.log(JSON.stringify(report));
-}finally{await browser?.close();await server.close();await rm(scratch,{recursive:true,force:true});}
+}finally{await browser?.close();await new Promise(r=>server.httpServer.close(r));await rm(scratch,{recursive:true,force:true});}

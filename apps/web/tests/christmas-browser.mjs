@@ -1,12 +1,11 @@
 // Local fixture only, no browser permission bypass, network or audio.
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {createServer} from 'vite';
+import {preview} from 'vite';
 import {fileURLToPath} from 'node:url';
-const web=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,server:{host:'127.0.0.1',port:4971,strictPort:true}});
+const web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port:4971,strictPort:true}});
 let browser;
 try{
- await web.listen();
  const origin='http://127.0.0.1:4971';
  browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
@@ -40,4 +39,4 @@ try{
  assert.equal(await page.locator('.christmas-decor').count(),0);
  assert.deepEqual({external,api,errors},{external:0,api:0,errors:[]});
  console.log('PASS local typed Christmas request and removal, accessible off control, reduced motion, no network or overflow');
-} finally {await browser?.close();await web.close();}
+} finally {await browser?.close();await new Promise(r=>web.httpServer.close(r));}
