@@ -1,7 +1,7 @@
 # Hack-mas submission gate (operator and reviewer)
 
 This page separates what a judge can reproduce today from what the operator must
-prove before submitting. The reference source is
+prove before submitting. The detailed historical source/build reference is
 [`7d2a1b4`](https://github.com/omnmlr/agent-merlin/commit/7d2a1b431ea09f09b08d573c6aa67de3ea178537)
 (main, 28 December 2026). No provider, account, billing, public deployment or
 submission was changed to prepare this record.
@@ -59,6 +59,16 @@ The ordinary authenticated web output was not substituted for the public output.
 This matches the earlier CI inventory at `02eeaae`. Identical file count and
 digest are build evidence; they are not proof of deployed bytes or a deployed
 live agent. No new static artifact was uploaded by this record.
+
+The latest independently verified repository source at this review was
+[PR 24 head `613fd9a`](https://github.com/omnmlr/agent-merlin/commit/613fd9a2026ac233b20603c097d8dd249b30996c),
+which passed [all 39 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52370074958/job/161983662662).
+GitHub's [comparison to merge `45b39d2`](https://github.com/omnmlr/agent-merlin/compare/613fd9a2026ac233b20603c097d8dd249b30996c...45b39d2bfe1561440cdcbc853d6c0c4c836d89dc)
+reported zero changed files. It adds owner-bound Codex quota observations,
+not a real Codex account or model operation. The separate natural [main push
+run](https://github.com/omnmlr/agent-merlin/actions/runs/52409421018) was still
+in progress at review; check its actual conclusion before citing a green main
+run or any new build inventory.
 
 ### Rebuild and qualify a separately approved static preview candidate
 
