@@ -63,6 +63,7 @@ export class OwnerDesignHost {
       return {status:200,body:{available:!!this.#local?.available}};
     }
     if(method==='POST'&&parts.length===1&&parts[0]==='local-suggestion'){
+      this.#state.requireCurrent(projectId,current);
       if(!this.#local?.available)fail(409,'local_suggestion_disabled','Offline suggestion is unavailable');
       const body=asObject(raw);onlyKeys(body,['expectedProjectRevision','expectedSurfaceRevision','artifactSha256','objectId','instruction']);
       if(body.objectId!==DESIGN_OBJECT)fail(400,'design_target_unregistered','Only the fixed primary button may be selected');
