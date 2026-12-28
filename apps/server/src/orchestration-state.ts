@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Command, SchedulerLease, ReviewedPlan } from '@merlin/intelligence';
+import { createHash } from 'node:crypto';
+import type { Command, ManagedFacts, SchedulerLease, ReviewedPlan } from '@merlin/intelligence';
+import type { ManagedPreviewLineage } from './preview-contract.ts';
 import { fail } from './errors.ts';
 import type { CoreStore } from './store.ts';
 import { fingerprint, id, jsonObject, revision } from './validation.ts';
@@ -7,6 +9,7 @@ import type { ManagedOperationResponse, Principal, Selection } from './types.ts'
 
 type Row = Record<string, unknown>;
 type Mode = 'live' | 'fixture';
+type PublicationCheck=(projectId:string,ownerId:string,source:ManagedPreviewLineage,sha256:string)=>boolean;
 export type WorkerCommand = Exclude<Command,{kind:'action'}>;
 export interface ScopedDispatch {
   command: WorkerCommand;
@@ -30,6 +33,12 @@ export function initOrchestrationSchema(db: DatabaseSync) {
       PRIMARY KEY(project_id,request_id), UNIQUE(project_id,approval_event_id),
       FOREIGN KEY(project_id,request_id) REFERENCES managed_operations(project_id,id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS orchestration_revocations (
+      project_id TEXT NOT NULL REFERENCES orchestration_projects(project_id) ON DELETE CASCADE,
+      publication_id TEXT NOT NULL REFERENCES events(id), request_id TEXT NOT NULL,
+      request_digest TEXT NOT NULL, event_id TEXT NOT NULL REFERENCES events(id),
+      PRIMARY KEY(project_id,publication_id), UNIQUE(project_id,request_id)
+    );
   `);
 }
 
@@ -44,12 +53,94 @@ export function approvedReference(store: CoreStore, projectId: string, actorId: 
 export class OrchestrationState {
   #db: DatabaseSync;
   #core: CoreStore;
+  #publisher?: PublicationCheck;
   constructor(db: DatabaseSync, core: CoreStore) { this.#db=db; this.#core=core; }
 
   #registration(projectId: string) {
     return this.#db.prepare('SELECT * FROM orchestration_projects WHERE project_id=?').get(projectId);
   }
   enrolled(projectId: string) { return !!this.#registration(projectId); }
+
+  bindPublisher(check:PublicationCheck) {
+    if(this.#publisher)throw Error('publisher_already_bound');
+    this.#publisher=check;
+    return ()=>{if(this.#publisher===check)this.#publisher=undefined;};
+  }
+  authorizePublication(projectId:string,ownerId:string,source:ManagedPreviewLineage,bytes:Buffer){
+    if(this.enrolled(projectId)&&!this.#publisher?.(projectId,ownerId,source,createHash('sha256').update(bytes).digest('hex')))
+      fail(409,'publication_not_authorized','Await the exact completed task and reviewed HTML, or decline the output');
+  }
+
+  revoked(projectId:string, publicationId:string) {
+    return !!this.#db.prepare('SELECT 1 FROM orchestration_revocations WHERE project_id=? AND publication_id=?')
+      .get(projectId,publicationId);
+  }
+
+  /** Lookup uses the actual admission event, never a timestamp or current worker guess. */
+  outputSource(projectId:string,ownerId:string,source:ManagedPreviewLineage) {
+    const row=this.#db.prepare(`SELECT a.job_id, a.request_id, a.receipt_digest, o.response
+      FROM orchestration_admissions a JOIN managed_operations o
+        ON o.project_id=a.project_id AND o.id=a.request_id AND o.operation='submit' AND o.status='complete'
+      JOIN managed_instruction_events i ON i.project_id=a.project_id AND i.request_id=a.request_id
+        AND i.operation=o.operation AND i.session_id=o.session_id AND i.actor_id=o.subject_id
+      WHERE a.project_id=? AND o.subject_id=? AND a.worker_id=? AND i.session_id=?
+        AND i.thread_id=? AND i.receipt_turn_id=? AND i.admission_event_id=?`)
+      .all(projectId,ownerId,source.workerId,source.sessionId,source.threadId,source.turnId,source.acceptedEventId);
+    if(row.length!==1||!row[0]||row[0].receipt_digest!==hash(JSON.parse(String(row[0].response))))
+      fail(409,'preview_lineage_unverified','An exact task admission is required');
+    return {jobId:String(row[0].job_id),requestId:String(row[0].request_id)};
+  }
+
+  /** Join immutable Core receipts. Private captures, reports, prompts, paths
+   * and HTML bodies are never copied into Intelligence. */
+  facts(projectId:string,who:Principal,mode:Mode):ManagedFacts {
+    this.#owner(projectId,who,mode);
+    const publications:ManagedFacts['publications']=[];
+    const approved:ManagedFacts['approved']=[];
+    const verifications:ManagedFacts['verifications']=[];
+    for(const stored of this.#core.ownedPreviewPins(projectId,who.id)){
+      const {lineage,published,eventId,htmlBytes}=stored;
+      const source=this.outputSource(projectId,who.id,lineage);
+      this.#core.assertManagedPreviewCandidate(projectId,who.id,lineage,htmlBytes);
+      const htmlSha256=createHash('sha256').update(htmlBytes).digest('hex');
+      const {manifest,artifact,pin}=published;
+      const file=manifest.files[0];
+      if (lineage.mode!==mode||manifest.scriptMode!=='disabled'||manifest.files.length!==1||
+        file?.path!=='preview.html'||file.bytes!==htmlBytes.length||file.sha256!==htmlSha256||
+        createHash('sha256').update(JSON.stringify(manifest)).digest('hex')!==pin.sha256||
+        artifact.sha256!==pin.sha256||artifact.revision!==pin.revision||hash(stored.surface.artifact)!==hash(artifact)||
+        hash(stored.surface.state.lineage)!==hash({...lineage,htmlSha256}))
+        fail(409,'preview_storage_invalid','Publication proof is inconsistent');
+      const {workerId,sessionId,threadId,turnId,acceptedEventId,completedEventId,fileEventId}=lineage;
+      publications.push({...source,projectId,mode,workerId,sessionId,threadId,turnId,acceptedEventId,completedEventId,fileEventId,
+        surfaceId:stored.surface.id,artifact,htmlSha256,bytes:htmlBytes.length,publicationEventId:eventId,
+        revoked:this.revoked(projectId,eventId)});
+    }
+    const latest=publications.at(-1);
+    const plans=this.#db.prepare(`SELECT requirement_id FROM intent_requirements
+      WHERE project_id=? AND owner_id=? AND approval_event_id IS NOT NULL ORDER BY rowid LIMIT 65`).all(projectId,who.id);
+    for(const plan of plans){
+      const ref=approvedReference(this.#core,projectId,who.id,String(plan.requirement_id));
+      approved.push(ref);
+      if(!latest||latest.revoked||latest.artifact.revision<=ref.revision)continue;
+      const row=this.#db.prepare(`SELECT id FROM intent_verifications WHERE project_id=? AND owner_id=?
+        AND requirement_id=? AND json_extract(data,'$.source.publicationEventId')=? ORDER BY rowid DESC LIMIT 1`)
+        .get(projectId,who.id,ref.requirementId,latest.publicationEventId);
+      if(!row)continue;
+      const v=this.#core.getIntentVerification(projectId,who.id,String(row.id));
+      const {source,report}=v;
+      if(v.approvalEventId!==ref.approvalEventId || v.captureId!==ref.captureId||
+        source.publicationEventId!==latest.publicationEventId||source.pin.projectId!==projectId||
+        source.pin.revision!==latest.artifact.revision||source.pin.sha256!==latest.artifact.sha256||
+        source.htmlSha256!==latest.htmlSha256||hash(source.staticArtifact)!==hash(latest.artifact)||
+        source.candidate.artifact.kind!=='browser-bundle'||!source.candidate.artifact.sha256)
+        fail(409,'intent_storage_invalid','Candidate proof has a different source');
+      const issues=report.status==='blocked'?[report.code]:[...new Set(report.checks.filter(c=>!c.passed).map(c=>c.property))];
+      verifications.push({verificationId:v.verificationId,requirementId:v.requirementId,approvalEventId:v.approvalEventId,
+        publicationEventId:source.publicationEventId,bundleSha256:source.candidate.artifact.sha256,verdict:report.status,issues});
+    }
+    return {publications,approved,verifications};
+  }
 
   admitted(projectId:string, requestId:string) {
     return !!this.#db.prepare('SELECT 1 FROM orchestration_admissions WHERE project_id=? AND request_id=?')

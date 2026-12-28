@@ -89,6 +89,7 @@ export function attachCoordinator(store: CoreStore, manager: ManagedAgentManager
         project:view.project,cursor:view.latestSeq,
         surfaces:view.surfaces.filter(s=>s.id==='workspace-preview').map(s=>({...s,state:{}})),
         requirements:[],
+        managed:store.orchestration.facts(projectId,owner,mode),
         agents:agents.map(a=>{
           const threadTotalTokens=store.orchestration.usage(projectId,owner,mode,a.sessionId);
           const active=projectActivity(parseAgent(a,projectId),view.events);

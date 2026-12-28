@@ -897,10 +897,42 @@ export class CoreStore {
     const rows=this.db.prepare('SELECT * FROM managed_preview_pins ORDER BY project_id,revision').all() as Row[];
     return rows.map(row=>this.previewRow(row));
   }
+  ownedPreviewPins(projectId:string,ownerId:string):StoredManagedPreview[]{
+    this.requireRole(projectId,ownerId,['owner']);
+    const rows=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? ORDER BY revision LIMIT ?')
+      .all(projectId,ownerId,PREVIEW_LIMITS.pins+1) as Row[];
+    if(rows.length>PREVIEW_LIMITS.pins)fail(503,'preview_storage_invalid','Too many managed preview pins');
+    return rows.map(r=>this.previewRow(r));
+  }
+  revokeManagedPreview(projectId:string,ownerId:string,input:{
+    requestId:string;expectedProjectRevision:number;publicationEventId:string;revision:number;manifestSha256:string;
+  }){
+    return this.write(events=>{
+      this.requireRole(projectId,ownerId,['owner']);
+      const {requestId,publicationEventId,manifestSha256}=input;
+      const row=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? AND event_id=? AND revision=? AND sha256=?')
+        .get(projectId,ownerId,publicationEventId,input.revision,manifestSha256);
+      if(!row||!this.orchestration.enrolled(projectId))fail(404,'preview_not_found','Exact enrolled publication not found');
+      const digest=fingerprint(jsonObject(input));
+      const existing=this.db.prepare('SELECT * FROM orchestration_revocations WHERE project_id=? AND (request_id=? OR publication_id=?)')
+        .get(projectId,requestId,publicationEventId);
+      if(existing){
+        if(existing.request_digest!==digest)fail(409,'idempotency_conflict','This decision is already recorded');
+        return {eventId:String(existing.event_id),replayed:true};
+      }
+      if(this.getProject(projectId).revision!==input.expectedProjectRevision)fail(409,'stale_revision','The project has changed');
+      this.bumpProject(projectId);
+      const event=this.append(projectId,'user','artifact.revoked',{publicationEventId,revision:input.revision,manifestSha256},events);
+      this.db.prepare('INSERT INTO orchestration_revocations(project_id,publication_id,request_id,request_digest,event_id) VALUES(?,?,?,?,?)')
+        .run(projectId,publicationEventId,requestId,digest,event.id);
+      return {eventId:event.id,replayed:false};
+    });
+  }
   hasManagedPreviewPin(projectId:string,ownerId:string,pin:PreviewPin):boolean{
     this.requireRole(projectId,ownerId,['owner']);
     if(pin.projectId!==projectId)return false;
-    return !!this.db.prepare('SELECT 1 FROM managed_preview_pins WHERE project_id=? AND revision=? AND sha256=? AND owner_id=?').get(projectId,pin.revision,pin.sha256,ownerId);
+    const row=this.db.prepare('SELECT event_id FROM managed_preview_pins WHERE project_id=? AND revision=? AND sha256=? AND owner_id=?').get(projectId,pin.revision,pin.sha256,ownerId);
+    return !!row&&!this.orchestration.revoked(projectId,String(row.event_id));
   }
   prepareManagedPreview(input:{projectId:string;ownerId:string;sessionId:string;turnId:string;requestId:string;expectedRevision:number|null}):{revision:number;replay?:ManagedPreviewReceipt}{
     const {projectId,ownerId,sessionId,turnId,requestId,expectedRevision}=input;
@@ -910,6 +942,7 @@ export class CoreStore {
       if(previous.owner_id!==ownerId||previous.session_id!==sessionId||previous.turn_id!==turnId||previous.expected_revision!==expectedRevision)
         fail(409,'idempotency_conflict','Preview request ID was previously used with different content');
       const pinned=this.previewRow(previous),event=this.getEvent(projectId,pinned.eventId);
+      if(this.orchestration.revoked(projectId,pinned.eventId))fail(409,'publication_revoked','Publication was revoked');
       if(!event||!['surface.created','surface.updated'].includes(event.type)||event.source!=='system'||fingerprint(jsonObject(event.payload.surface))!==fingerprint(jsonObject(pinned.surface)))
         fail(500,'preview_storage_invalid','Stored preview receipt is inconsistent');
       return {revision:pinned.published.pin.revision,replay:{surface:pinned.surface,event,pin:pinned.published.pin,replayed:true}};
@@ -947,6 +980,7 @@ export class CoreStore {
       if(fingerprint(jsonObject(current))!==fingerprint(jsonObject(lineage)))
         fail(409,'preview_lineage_unverified','Managed turn changed before publication');
       this.assertManagedPreviewCandidate(projectId,ownerId,lineage,htmlBytes);
+      this.orchestration.authorizePublication(projectId,ownerId,lineage,htmlBytes);
       this.saveSurface(surface,expectedRevision);
       const event=this.append(projectId,'system',expectedRevision===null?'surface.created':'surface.updated',{surface:jsonObject(surface)},events);
       this.db.prepare(`INSERT INTO managed_preview_pins(project_id,revision,sha256,owner_id,session_id,turn_id,request_id,expected_revision,lineage,published,surface,html_bytes,event_id)
@@ -963,7 +997,7 @@ export class CoreStore {
     const current=this.getSurface(projectId,MANAGED_PREVIEW_SURFACE_ID);
     if(current.revision!==expectedRevision||current.artifact?.sha256!==sha256)fail(409,'stale_intent_source','Published managed preview changed');
     const row=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? AND revision=? AND sha256=?').get(projectId,ownerId,expectedRevision,sha256) as Row|undefined;
-    if(!row)fail(409,'unverified_intent_source','Exact current managed preview pin is unavailable');
+    if(!row||this.orchestration.revoked(projectId,String(row.event_id)))fail(409,'unverified_intent_source','Exact current managed preview pin is unavailable');
     const stored=this.previewRow(row),manifest=stored.published.manifest,artifact=stored.published.artifact;
     const htmlSha256=createHash('sha256').update(stored.htmlBytes).digest('hex'),manifestSha256=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
     const file=manifest.files[0];

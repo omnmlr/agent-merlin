@@ -4,7 +4,7 @@ import { CoreError, fail } from './errors.ts';
 import type { ManagedAgentManager, ManagedAgentsConfig } from './managed-agents.ts';
 import { qualifyInstallation, type OrchestrationConfig } from './orchestration-config.ts';
 import { interpret, ownerOrder, type WorkerRegistration } from './worker-capabilities.ts';
-import { asObject, id, onlyKeys } from './validation.ts';
+import { asObject, id, onlyKeys, revision, str } from './validation.ts';
 import type { CoreStore } from './store.ts';
 import type { Authenticator, Principal } from './types.ts';
 import type { WorkspacePreviewHostConfig } from './preview-host.ts';
@@ -53,6 +53,7 @@ export class OrchestrationHost {
   #ready?:Promise<void>;
   #failed=false;
   #closed=false;
+  #unbind?:()=>void;
   constructor(store:CoreStore, auth:Authenticator, manager:ManagedAgentManager, agents:ManagedAgentsConfig,
     config:OrchestrationConfig,preview?:WorkspacePreviewHostConfig,evidence?:IntentEvidenceHostConfig) {
     const installation=qualifyInstallation(store.storagePath,auth,agents,config,preview,evidence);
@@ -63,12 +64,23 @@ export class OrchestrationHost {
     this.#mode=agents.mode;
     this.#coordinator=attachCoordinator(store,manager,{...installation,
       projectId:this.#projectId,owner:this.#owner,database:config.database,timeoutMs:30000});
+    const publisher=evidence?.projects[0];
+    if(publisher){
+      const allowed=new Set(publisher.approvedHtmlSha256), worker=publisher.workerId;
+      this.#unbind=store.orchestration.bindPublisher((project,owner,lineage,sha256)=>{
+        if(this.#closed||project!==this.#projectId||owner!==this.#owner.id||lineage.workerId!==worker||
+          !allowed.has(sha256)||!installation.grant.current())return false;
+        const admission=store.orchestration.outputSource(project,owner,lineage);
+        return this.#coordinator.publishable({...admission,...lineage,projectRevision:store.getProject(project).revision});
+      });
+    }
   }
   start() {
     if(!this.#closed) this.#ready??=this.#coordinator.start().catch(()=>{this.#failed=true;});
   }
   async close(){
     this.#closed=true;
+    this.#unbind?.();
     await this.#coordinator.close();
   }
   #assert(projectId:string,who:Principal) {
@@ -115,6 +127,16 @@ export class OrchestrationHost {
         const status=await this.#coordinator.reconcile(id(body.requestId,'requestId'),current);
         await current();
         return {status:200,body:this.#view(status)};
+      }
+      if(method==='POST' && route==='revoke'){
+        const body=asObject(raw);
+        onlyKeys(body,['requestId','publicationEventId','expectedProjectRevision','revision','manifestSha256']);
+        const input={requestId:id(body.requestId,'requestId'),publicationEventId:id(body.publicationEventId,'publicationEventId'),
+          expectedProjectRevision:revision(body.expectedProjectRevision),revision:revision(body.revision),
+          manifestSha256:str(body.manifestSha256,'manifestSha256',64)};
+        await current();
+        const result=this.#store.revokeManagedPreview(projectId,who.id,input);
+        return {status:200,body:result};
       }
       fail(404,'not_found','Unknown orchestration operation');
     }catch(error){return deny(error);}

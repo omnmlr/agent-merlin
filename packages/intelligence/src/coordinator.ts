@@ -125,6 +125,20 @@ export class Coordinator {
       (c.kind === 'interrupt' || c.kind === 'resume' || this.#clock() < schedule.expiresAt);
   }
 
+  /** Synchronous pre-publication fence inside Core's existing quiescent
+   * capture callback. There is no await between this and the pin commit. */
+  publishable(source: {jobId:string;requestId:string;workerId:string;sessionId:string;
+    threadId:string;turnId:string;projectRevision:number}) {
+    if (this.#closing || !this.#started || this.#faulted) return false;
+    const state=this.#engine.snapshot(), job=state.jobs.find(j=>j.id===source.jobId);
+    return !!job && !!state.schedule && this.#clock()<state.schedule.expiresAt &&
+      job.phase==='waiting' && job.reason==='awaiting_publication' && job.managed?.output==='preview' &&
+      job.managed.terminal==='completed' && job.managed.revision===source.projectRevision &&
+      job.managed.admissionId===source.requestId && job.assignment?.workerId===source.workerId &&
+      job.sessionId===source.sessionId && job.threadId===source.threadId && job.turnId===source.turnId &&
+      !job.stoppingFor && !state.uncertain.some(c=>c.jobId===job.id);
+  }
+
   async order(input: ManagedOrder, currentOwner: () => Promise<boolean>) {
     const copy = parseJson(input) as unknown as ManagedOrder;
     return this.#serialize(async () => {

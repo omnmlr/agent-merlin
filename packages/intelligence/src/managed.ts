@@ -80,6 +80,7 @@ const order = z.strictObject({
     z.strictObject({ kind: z.literal('steer'), observed: turn, instruction }),
     z.strictObject({ kind: z.literal('interrupt'), observed: turn }),
     z.strictObject({ kind: z.literal('cancel'), jobId: id }),
+    z.strictObject({ kind: z.literal('discard'), observed: turn }),
     z.strictObject({ kind: z.literal('accept'), observed: turn, publicationEventId: id.nullable() }),
     z.strictObject({ kind: z.literal('resume'), sessionId: id, threadId: opaque }),
   ]),
@@ -123,6 +124,14 @@ function issue(s: State, registry: Registry, input: z.infer<typeof order>) {
   if (d.kind === 'cancel') {
     check(job(s, d.jobId)?.phase === 'queued', 'not_queued');
     return direct(s, registry, id, { kind: 'stop', jobId: d.jobId });
+  }
+  if (d.kind === 'discard') {
+    const prior=observed(s,d.observed,false);
+    check(prior.managed?.output==='preview' && prior.phase==='waiting' &&
+      prior.reason==='awaiting_publication' && !publicationOf(s,prior),'not_cancellable');
+    prior.phase='failed';
+    prior.reason='output_declined';
+    return;
   }
   if (d.kind === 'accept') {
     const prior = observed(s, d.observed, false);

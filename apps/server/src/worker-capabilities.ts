@@ -27,7 +27,7 @@ export interface OwnerRequest {
     | ({kind:'replace'|'queue';observed:ObservedTurn} & Task)
     | {kind:'queue';workerId:string;capability:'revise';observed:ObservedTurn;review:ReviewedPlan;after?:string[]}
     | {kind:'steer';observed:ObservedTurn;directive:'report'|'finish'}
-    | {kind:'interrupt';observed:ObservedTurn}
+    | {kind:'interrupt'|'discard';observed:ObservedTurn}
     | {kind:'cancel';jobId:string}
     | {kind:'resume';sessionId:string;threadId:string}
     | {kind:'accept';observed:ObservedTurn;publicationEventId:string|null};
@@ -91,7 +91,7 @@ function direction(ctx:Context,raw:unknown):ManagedOrder['direction'] {
     onlyKeys(d,['kind','sessionId','threadId']);
     return {kind,sessionId:id(d.sessionId,'sessionId'),threadId:str(d.threadId,'threadId',180)};
   }
-  if(kind==='interrupt') {onlyKeys(d,['kind','observed']);return {kind,observed:observed(d.observed)};}
+  if(kind==='interrupt'||kind==='discard') {onlyKeys(d,['kind','observed']);return {kind,observed:observed(d.observed)};}
   if(kind==='accept'){
     onlyKeys(d,['kind','observed','publicationEventId']);
     return {kind,observed:observed(d.observed),publicationEventId:d.publicationEventId===null?null:id(d.publicationEventId,'publicationEventId')};
