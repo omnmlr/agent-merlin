@@ -1,0 +1,114 @@
+name: Private review of approved static public tree
+on:
+  push:
+    branches: [mira/qa-public-review-abc577c]
+permissions:
+  contents: read
+concurrency:
+  group: merlin-static-public-review
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  RELEASE_SHA: abc577c681fa43c2f7d584cdd371cb5b7f232ca2
+  EXPECTED_TREE: 6e4aedc5d200066e0f330cd151661d0999012deeb5030efb56d707fb2f990e44
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact approved source (no credentials persisted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: abc577c681fa43c2f7d584cdd371cb5b7f232ca2
+          path: source
+          persist-credentials: false
+      - name: Checkout separate QA-only branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: qa
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Node runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Check branch provenance and install locked source
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          diff <(git -C ../qa diff --name-only "$RELEASE_SHA" HEAD | sort) <(printf '%s\n' .github/workflows/merlin-static-review.yml apps/landing/test/release-review-browser.mjs | sort)
+          test -z "$(git status --porcelain)"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm run build:site
+          node apps/landing/scripts/qualify-public-site.mjs --verify-sha256 "$EXPECTED_TREE"
+      - name: Use official sandbox-qualified Chrome
+        working-directory: source
+        run: bash .github/scripts/qualify-owner-chrome.sh
+      - name: Run unchanged landing, composite and power checks
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/merlin-static-review/screenshots"
+          export MERLIN_LANDING_SCREENSHOTS="$RUNNER_TEMP/merlin-static-review/screenshots"
+          npm test -w @merlin/landing
+          npm run test:browser:landing
+          npm run test:browser:site
+          npm run test:browser:landing-power
+      - name: Run independent static Ink, named selection and festive checks
+        working-directory: source
+        run: |
+          set -euo pipefail
+          cp ../qa/apps/landing/test/release-review-browser.mjs apps/landing/test/release-review-browser.mjs
+          export MERLIN_LANDING_SCREENSHOTS="$RUNNER_TEMP/merlin-static-review/screenshots"
+          node apps/landing/test/release-review-browser.mjs
+          rm apps/landing/test/release-review-browser.mjs
+          test -z "$(git status --porcelain)"
+      - name: Package exact preflighted static tree; no deployment or private files
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test -z "$(git status --porcelain)"
+          out="$RUNNER_TEMP/merlin-static-review"
+          node apps/landing/scripts/qualify-public-site.mjs --verify-sha256 "$EXPECTED_TREE" > "$out/inventory.json"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const output=join(process.env.RUNNER_TEMP,'merlin-static-review');
+          const inventory=JSON.parse(readFileSync(join(output,'inventory.json'),'utf8'));
+          assert.equal(inventory.files.length,23);
+          assert.equal(inventory.treeSha256,process.env.EXPECTED_TREE);
+          assert.equal(inventory.byteLength,3002159);
+          // Positive inventory already rejects unexpected paths, links and staging
+          // output. Independently detect common credential-shaped patterns in
+          // static text; absence is not a general-purpose secrets attestation.
+          const patterns=[
+            /\b(?:sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,}|sk_(?:live|test)_[A-Za-z0-9]{24,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AKIA[0-9A-Z]{16})\b/,
+            /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+            /\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{24,}\b/
+          ];
+          for(const {path} of inventory.files){
+            if(!/\.(?:js|css|html|json|svg|txt)$/.test(path)) continue;
+            const text=readFileSync(join('apps/landing/dist',path),'utf8');
+            for(const pattern of patterns) assert.equal(pattern.test(text),false,'Unexpected credential-shaped static content; hold');
+          }
+          console.log('Exact inventory; common credential patterns absent in static text. No external/runtime credentials configured.');
+          NODE
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --format=ustar -C apps/landing/dist -cf - . | gzip -n > "$out/merlin-public-static.tar.gz"
+          tar -tzf "$out/merlin-public-static.tar.gz" > "$out/archive-members.txt"
+          printf '%s\n' "$RELEASE_SHA" > "$out/source-commit.txt"
+          printf '%s\n' "$(git -C ../qa rev-parse HEAD)" > "$out/qa-commit.txt"
+          (cd "$out" && sha256sum merlin-public-static.tar.gz inventory.json screenshots/* > artifact-sha256.txt)
+          cat "$out/source-commit.txt" "$out/qa-commit.txt" "$out/artifact-sha256.txt"
+      - name: Upload reviewed release archive and browser screenshots only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: merlin-static-review-abc577c
+          path: ${{ runner.temp }}/merlin-static-review/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
