@@ -10,7 +10,7 @@ export const LOCAL_MODEL={name:'Qwen3-0.6B-Q4_K_M',revision:'8e42d41f70cb6c571f5
 export const LOCAL_LIMITS={context:1024,outputTokens:64,threads:1,wallMs:45000,attempts:3,stdoutBytes:4096,stderrBytes:65536} as const;
 export interface LocalDesignConfig {mode:'qwen-local-design';binaryPath:string;binarySha256:string;modelPath:string}
 export type LocalDesignDraft={kind:'clarify'}|{kind:'width'|'height';value:number};
-const grammar=String.raw`root ::= "{\"kind\":\"clarify\"}" | "{\"kind\":\"width\",\"value\":" number "}" | "{\"kind\":\"height\",\"value\":" number "}"
+const grammar=String.raw`root ::= "{\"kind\":\"width\",\"value\":" number "}" | "{\"kind\":\"height\",\"value\":" number "}" | "{\"kind\":\"clarify\"}"
 number ::= [1-9] [0-9]? [0-9]? [0-9]?`;
 const unavailable=()=>new Error('Offline design suggestion unavailable');
 function fixedFile(path:string,expected:string,executable:boolean){
@@ -55,7 +55,7 @@ export class LocalDesignInference{
       signal.throwIfAborted();
       dir=await mkdtemp(join(tmpdir(),'merlin-local-'));
       const promptPath=join(dir,'prompt.txt');
-      const prompt='<|im_start|>system\nYou are a narrow design adviser. Suggest one CSS pixel dimension of a selected button, width or height, from 16 to 1024. Keep the other dimension unchanged. If the request is unclear, unsafe, or asks for more, emit {"kind":"clarify"}. Emit only JSON complying with the grammar. Never take actions.<|im_end|>\n<|im_start|>user\nCurrent width: '+width+' px; current height: '+height+' px. Request: '+text+'<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n';
+      const prompt='<|im_start|>system\nConvert the request to one JSON suggestion for a button dimension. A numeric width becomes {"kind":"width","value":N}; a numeric height becomes {"kind":"height","value":N}. Use the requested number. Keeping the other dimension unchanged is allowed. Ask for clarification only when no single dimension can be determined. Examples:\nRequest: make the button 220 pixels wide without changing height.\nJSON: {"kind":"width","value":220}\nRequest: set the height to 52 px.\nJSON: {"kind":"height","value":52}\nRequest: make it nicer.\nJSON: {"kind":"clarify"}\nUse numbers 16 to 1024. Return the JSON only. Never execute anything.<|im_end|>\n<|im_start|>user\nCurrent width: '+width+' px; current height: '+height+' px. Request: '+text+'<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n';
       await writeFile(promptPath,prompt,{mode:0o600,flag:'wx',signal});
       const args=['--model',this.#model,'--file',promptPath,'--no-conversation','--no-display-prompt','--simple-io','--color','off','--ctx-size',String(LOCAL_LIMITS.context),'--predict',String(LOCAL_LIMITS.outputTokens),'--threads','1','--threads-batch','1','--batch-size','64','--ubatch-size','64','--gpu-layers','0','--no-context-shift','--temp','0','--seed','42','--grammar',grammar];
       const result=await new Promise<string>((resolve,reject)=>{
