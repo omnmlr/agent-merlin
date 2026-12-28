@@ -40,7 +40,7 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
   const prefix='/api/projects/'+project.id,sponsor=prefix+'/sponsors';
   const artifact=Buffer.from('PRIVATE_SYNTHETIC_ARTIFACT_CONTENT');
   const recording=wav(opts.recordingMs??500),speech=wav(100);
-  const wire:{provider:string;path:string;method:string}[]=[];
+  const wire:{provider:string;path:string;method:string;bodyBytes:number}[]=[];
   const policyCalls:SponsorAuthorization[]=[];
   const index=new Map<string,Record<string,unknown>>();let boxFile:{id:string;name:string;folder:string;bytes:Buffer}|null=null;
   const controls:{failUpload:boolean;tamperDownload:boolean;denyStage:string;policyHook?:(a:SponsorAuthorization)=>Promise<void>|void;transcribeHook?:()=>Promise<void>;searchHook?:()=>Promise<void>;readbackHook?:()=>Promise<void>;tamperReadback?:boolean;uncertainUpsert?:boolean}={failUpload:false,tamperDownload:false,denyStage:''};
@@ -49,14 +49,25 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
     // than falling back to a network or consuming credentials.
     assert(url.startsWith(base(provider)));assert.equal(init?.redirect,'manual');
     for(const key of ['authorization','api-key','x-api-key','cookie'])assert(!new Headers(init?.headers).has(key));
-    const path=url.slice(base(provider).length);wire.push({provider,path,method:init?.method??'GET'});
+    const path=url.slice(base(provider).length);wire.push({provider,path,method:init?.method??'GET',bodyBytes:init?.body instanceof Uint8Array?init.body.byteLength:0});
     if(provider==='box'){
       if(path.startsWith('/upload/files/content')){
         if(controls.failUpload)throw Error('PRIVATE_VENDOR_ERROR');
         assert(init?.body instanceof Uint8Array);
-        const text=Buffer.from(init!.body).toString('utf8');const attrs=text.match(/\r\n\r\n(\{[^\r\n]+\})\r\n/);
-        assert(attrs);const meta=JSON.parse(attrs[1]!);assert.equal(meta.parent.id,'42');assert(text.includes(artifact.toString()));
-        boxFile={id:'123456',name:meta.name,folder:'42',bytes:Buffer.from(artifact)};return json({entries:[{id:boxFile.id}]},201);
+        const body=Buffer.from(init!.body),text=body.toString('utf8'),attrs=text.match(/\r\n\r\n(\{[^\r\n]+\})\r\n/);
+        assert(attrs);const meta=JSON.parse(attrs[1]!);assert.equal(meta.parent.id,'42');
+        // The synthetic remote must retain bytes actually sent, not a known-good
+        // fixture copy. A wrong multipart body must fail archive verification.
+        const boundary=new Headers(init!.headers).get('content-type')?.match(/^multipart\/form-data; boundary=(.+)$/)?.[1];
+        assert(boundary);
+        const fileHeader=body.indexOf(Buffer.from('\r\n--'+boundary+'\r\nContent-Disposition: form-data; name="file";'));
+        assert(fileHeader>=0);
+        const separator=body.indexOf(Buffer.from('\r\n\r\n'),fileHeader);assert(separator>=0);
+        const suffix=Buffer.from('\r\n--'+boundary+'--\r\n');
+        assert(body.subarray(-suffix.length).equals(suffix));assert(separator+4<=body.length-suffix.length);
+        const received=Buffer.from(body.subarray(separator+4,body.length-suffix.length));
+        assert.deepEqual(received,artifact);
+        boxFile={id:'123456',name:meta.name,folder:'42',bytes:received};return json({entries:[{id:boxFile.id}]},201);
       }
       assert(boxFile);
       if(path.startsWith('/2.0/files/123456?fields='))return json({id:boxFile.id,name:boxFile.name,parent:{id:boxFile.folder},size:boxFile.bytes.length,sha1:createHash('sha1').update(boxFile.bytes).digest('hex')});
@@ -144,8 +155,8 @@ test('Core sponsor routes are disabled by default, scoped to owner, and fixture 
   assert.equal(h.wire.length,0);
 });
 
-test('Box archives only an owner-approved exact current Surface digest; pin readback, retrieve and stale approval are real HTTP',async(t)=>{
-  const h=await setup(t);const x=h.current(),p=h.sponsor;
+test('Box archives only an owner-approved exact current Surface digest; restart preserves pin, receipt, budget and guarded retrieval via real HTTP',async(t)=>{
+  const h=await setup(t);let x=h.current();const p=h.sponsor;
   const {surface,approval}=await h.approveArtifact();assert.equal(approval.sha256,sha(h.artifact));
   const archive={requestId:uuid(),artifactId:'artifact',expectedRevision:2,bytesBase64:h.artifact.toString('base64')};
   assert.equal((await x.req(p+'/artifacts/archive',{...archive,bytesBase64:Buffer.from('tampered').toString('base64')})).status,409);
@@ -154,13 +165,38 @@ test('Box archives only an owner-approved exact current Surface digest; pin read
   const r=await x.req(p+'/artifacts/archive',archive);assert.equal(r.status,200,JSON.stringify(r.data));
   assert.equal(r.data.evidence.result,'synthetic-fixture');assert.equal(r.data.evidence.mode,'fixture');assert.equal(r.data.evidence.refs[0].sha256,sha(h.artifact));
   assert(!JSON.stringify(r.data).includes('123456'));assert(!JSON.stringify(r.data).includes('sprite.internal'));
-  const op=await x.req(p+'/operations/'+archive.requestId);assert.equal(op.data.operation.status,'complete');assert.deepEqual(op.data.operation.evidence,r.data.evidence);
+  const op=await x.req(p+'/operations/'+archive.requestId);assert.equal(op.status,200);assert.equal(op.data.operation.status,'complete');assert.deepEqual(op.data.operation.evidence,r.data.evidence);
+  assert.equal(r.data.evidence.metrics.metadataVerified,true);
+  assert.equal(r.data.evidence.metrics.pinId,r.data.pinId);
+  assert.equal(r.data.evidence.refs[0].approvalId,approval.approvalId);
+  const post=h.wire.find(v=>v.provider==='box'&&v.method==='POST');assert(post);
+  const usage=(await x.req(p)).data.usage.box;
+  assert.deepEqual(usage,{operations:1,bytes:post.bodyBytes,records:0,audioMs:0,speechChars:0});
+  // Close the HTTP Core and SQLite store and reconstruct both; the remote
+  // fixture alone survives. No re-approval, re-upload or in-memory pin seed.
+  const beforeRestart=h.wire.length;
+  x=await h.restart();
+  assert.deepEqual((await x.req(p)).data.usage.box,usage);
+  const persisted=await x.req(p+'/operations/'+archive.requestId);assert.equal(persisted.status,200);assert.deepEqual(persisted.data.operation,op.data.operation);
   assert.equal((await x.req(p+'/operations/'+archive.requestId,undefined,viewer)).status,403);
-  const downloaded=await x.req(p+'/artifacts/retrieve',{requestId:uuid(),artifactId:'artifact',expectedRevision:2});
-  assert.equal(downloaded.status,200);assert.equal(downloaded.cache,'no-store');assert.equal(downloaded.data.bytesBase64,h.artifact.toString('base64'));
+  assert.equal(h.wire.length,beforeRestart);
+  const retrieve={requestId:uuid(),artifactId:'artifact',expectedRevision:2};
+  const downloaded=await x.req(p+'/artifacts/retrieve',retrieve);
+  assert.equal(downloaded.status,200,JSON.stringify(downloaded.data));assert.equal(downloaded.cache,'no-store');assert.equal(downloaded.data.bytesBase64,h.artifact.toString('base64'));
+  assert.equal(sha(Buffer.from(downloaded.data.bytesBase64,'base64')),approval.sha256);
   assert.equal(downloaded.data.evidence.metrics.digestVerified,true);
+  assert.equal(downloaded.data.evidence.metrics.pinId,r.data.pinId);
+  assert.deepEqual(downloaded.data.evidence.refs,r.data.evidence.refs);
+  const retrievalReceipt=await x.req(p+'/operations/'+retrieve.requestId);assert.equal(retrievalReceipt.status,200);
+  assert.equal(retrievalReceipt.data.operation.status,'complete');
+  assert.deepEqual(retrievalReceipt.data.operation.evidence,downloaded.data.evidence);
+  assert.doesNotMatch(JSON.stringify(retrievalReceipt.data),/PRIVATE_SYNTHETIC_ARTIFACT_CONTENT|bytesBase64|123456|sprite\.internal/);
+  assert.deepEqual((await x.req(p)).data.usage.box,{...usage,operations:2,bytes:usage.bytes+h.artifact.length});
+  const beforeReplay=h.wire.length;
+  assert.equal((await x.req(p+'/artifacts/archive',archive)).status,409);
   assert.equal((await x.req(p+'/artifacts/archive',{...archive,requestId:uuid()})).status,409);
-  assert.equal(h.wire.filter(v=>v.path.startsWith('/upload/')).length,1);
+  assert.equal(h.wire.length,beforeReplay);
+  assert.equal(h.wire.filter(v=>v.provider==='box'&&v.method==='POST').length,1);
   h.controls.tamperDownload=true;assert.equal((await x.req(p+'/artifacts/retrieve',{requestId:uuid(),artifactId:'artifact',expectedRevision:2})).status,409);h.controls.tamperDownload=false;
   // Trusted renderer advances the artifact surface; old exact approval no longer current.
   x.core.registerSurface(h.project.id,{...surface,state:{changed:true}},0);
