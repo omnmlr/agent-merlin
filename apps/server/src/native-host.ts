@@ -36,6 +36,7 @@ export interface NativePlan {
 export interface NativeOperator {
   auth: Authenticator & {mode:'external'};
   grant: WorkerAuthorization;
+  /** Independently confirm the exact owner's API-key-backed connector, not only the descriptor. */
   confirmEntitlement(scope:Readonly<{projectId:string;ownerId:string;authScope:string;
     policyScope:string;workers:readonly string[];limits:Readonly<Entitlement>}>,signal:AbortSignal):Promise<boolean>;
   authorizeOperation(operation:Readonly<LiveOperationAuthorization>,signal:AbortSignal):Promise<boolean>;
@@ -60,8 +61,11 @@ function parse(raw:unknown):NativePlan {
   for(const key of ['projectId','ownerId','authScope'])id(obj[key],key);
   for(const key of ['corePath','database','stateDirectory'])str(obj[key],key,512);
   const connector=asObject(obj.connector);
-  onlyKeys(connector,['kind','explicitlyEnabled','isolatedExecution','accountEntitled','hardLimitEnforced',
+  onlyKeys(connector,['kind','credentialSource','credentialBindingId','explicitlyEnabled','isolatedExecution','accountEntitled','hardLimitEnforced',
     'unitsPerInstruction','maxProviderUnits','expiresAt']);
+  // A descriptor can identify the funding policy, never supply a key. Missing
+  // or shared credentials cannot silently fall back to Merlin's operator.
+  if(connector.credentialSource!=='owner-api-key')throw Error('owner_api_key_required');
   const budget=asObject(obj.budget);
   if('mode' in budget)throw Error('invalid_plan');
   for(const rawWorker of obj.workers){

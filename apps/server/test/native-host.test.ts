@@ -29,7 +29,7 @@ function setup(t: TestContext) {
       workerHome:dir('home'),codexHome:dir('home/connector'),binary}],
     budget:{scope:'disposable',maxTasks:2,maxConcurrent:1,maxTurns:1,maxInstructions:1,maxInputBytes:2048,
       maxDurationMs:60000,maxReadbacks:1,maxResumes:1,unitsPerInstruction:500,maxProviderUnits:500},
-    connector:{kind:'fly-connector',explicitlyEnabled:true,isolatedExecution:true,accountEntitled:true,
+    connector:{kind:'fly-connector',credentialSource:'owner-api-key',credentialBindingId:randomUUID(),explicitlyEnabled:true,isolatedExecution:true,accountEntitled:true,
       hardLimitEnforced:true,maxProviderUnits:500,unitsPerInstruction:500,expiresAt:Date.now()+300000}};
   const calls:Readonly<LiveOperationAuthorization>[]=[];
   const proof=randomUUID();
@@ -64,7 +64,9 @@ test('preflight rejects unsupported connectors, hidden inputs, wrong scope, quot
   symlinkSync(worker.workspaceRoot,dir('alias'));
   for (const change of [
     {authScope:'another'}, {ownerId:'different'}, {operator:'auto'}, {credentials:'untrusted'}, {workers:[]},
-    ...[{kind:'personal'},{accountEntitled:false},{isolatedExecution:false},{explicitlyEnabled:false},
+    ...[{kind:'personal'},{credentialSource:undefined},{credentialSource:'shared-judge-key'},
+      {credentialBindingId:undefined},{credentialBindingId:'key-is-not-an-id'},
+      {apiKey:'test-only-marker'},{accountEntitled:false},{isolatedExecution:false},{explicitlyEnabled:false},
       {hardLimitEnforced:false},{maxProviderUnits:501},{expiresAt:Date.now()+500}].map(c=>({connector:{...plan.connector,...c}})),
     ...[{maxDurationMs:0},{maxConcurrent:30},{unitsPerInstruction:0},{maxInputBytes:-5},
       {mode:'fixture'},{maxProviderUnits:499}].map(c=>({budget:{...plan.budget,...c}})),
@@ -78,6 +80,18 @@ test('preflight rejects unsupported connectors, hidden inputs, wrong scope, quot
   writeFileSync(lock,'unresolved test lock');
   assert.equal(preflightNativeHost(plan).status,'unavailable');
   assert.equal(readFileSync(lock,'utf8'),'unresolved test lock');
+});
+
+test('native launch rejects a missing or shared key policy before entitlement or transport',async t=>{
+  const {plan,operator}=setup(t);
+  let consulted=0;
+  const observed={...operator,confirmEntitlement:async()=>{consulted++;return true;}};
+  for(const credentialSource of [undefined,'shared-judge-key','automatic-fallback']){
+    const changed={...plan,connector:{...plan.connector,credentialSource}} as unknown as NativePlan;
+    assert.deepEqual(await startNativeHost(changed,observed),{status:'unavailable',reason:'configuration',inference:'NOT RUN'});
+  }
+  assert.equal(consulted,0);
+  assert(!existsSync(plan.database));
 });
 
 test('preflight CLI reads only a bounded, private JSON descriptor and emits no paths, IDs or secrets',t=>{
@@ -114,8 +128,18 @@ test('authorization and entitlement are refreshed before opening the project',as
 
 test('live control plane denies an operation before any process, restricts routes and closes idempotently',async t=>{
   const {plan,operator,calls,proof}=setup(t);
-  const result=await startNativeHost(plan,operator);
+  let entitlementChecks=0;
+  const observed={...operator,confirmEntitlement:async (scope:Parameters<NativeOperator['confirmEntitlement']>[0])=>{
+    entitlementChecks++;
+    assert.equal(scope.ownerId,plan.ownerId);
+    assert.equal(scope.authScope,plan.authScope);
+    assert.equal(scope.limits.credentialSource,'owner-api-key');
+    assert.deepEqual(scope.limits,plan.connector);
+    return true;
+  }};
+  const result=await startNativeHost(plan,observed);
   assert.equal(result.status,'listening');
+  assert.equal(entitlementChecks,1);
   const {host}=result;
   try{
     assert.equal(host.address.host,'127.0.0.1');
@@ -150,6 +174,7 @@ test('live control plane denies an operation before any process, restricts route
   assert.deepEqual(preflightNativeHost(plan),{status:'configured',mode:'live',workers:1,resume:true,
     operator:'required',inference:'NOT RUN'});
   assert.equal(preflightNativeHost({...plan,budget:{...plan.budget,maxTasks:3}}).status,'unavailable');
+  assert.equal(preflightNativeHost({...plan,connector:{...plan.connector,credentialBindingId:randomUUID()}}).status,'unavailable');
   const again=await startNativeHost(plan,operator);
   assert.equal(again.status,'listening');
   await again.host.stop();

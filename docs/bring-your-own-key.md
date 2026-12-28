@@ -1,0 +1,77 @@
+# Bring your own API key (BYOK)
+
+Merlin ships **no bundled model key or free model entitlement**. Actual model
+use is disabled by default. The public preview and local fixture require no
+model account precisely because they do not perform model inference. Nothing
+automatically falls back to a maintainer key, another account, a paid plan, or a
+mock reply advertised as live.
+
+## Self-host (operator setup, no secret in Merlin)
+
+The supported live managed-worker architecture is a dedicated, isolated Codex
+app-server worker with a scoped Fly connector, a trusted external owner identity,
+and a separate live operation authorization policy. This is an operator-facing
+configuration, not a public web key-entry form. The managed worker and model
+transport must still be qualified on the actual host; no live provider workflow
+has been verified in this release.
+
+1. In your own provider account, obtain an eligible, project-scoped inference
+   API key. Check the provider's availability, terms, billing and enforceable
+   limits. Obtain explicit authorization before spending or making inference
+   calls. Merlin cannot promise a provider is free.
+2. Sign into your own Fly organization and add the provider's documented
+   [native model connector](https://fly.io/sprites/ecosystem/).
+   For example, the OpenAI connector holds an OpenAI project API key off
+   the Sprite and exposes its Responses API. The Amazon Bedrock connector
+   uses a Bedrock API key and supports Ergo. Neither is qualified with
+   Merlin yet; their wire protocols and exact configured model must be
+   compatible with the installed Codex app-server. A Chat Completions-only
+   key is not necessarily a Codex-compatible Responses transport.
+   Use only a supported provider/transport after independent qualification;
+   do not translate credentials or invent a compatible endpoint.
+3. Grant only the dedicated managed-worker Sprite access to the connector
+   (turn off organization-wide access). Use the gateway's supported worker
+   configuration. The key stays in Fly's control plane; do not copy it to
+   the workspace, environment, plan, private Core database, browser, generated
+   artifact or logs. No public key-entry or proxy endpoint is exposed.
+   Do not grant the artifact runner access.
+4. Follow the [live native operator contract](../packages/intelligence/NATIVE-OPERATOR.md)
+   with the existing authenticated project/owner, bounded worker directories,
+   expiry and independently enforced quota. In the private descriptor,
+   include the non-secret literal `connector.credentialSource: 'owner-api-key'`
+   and a random non-secret operator-issued UUID v4 `connector.credentialBindingId`
+   bound to the exact connector/key configuration in the operator's private
+   deployment records, along with the existing connector and budget fields. The operator's
+   `confirmEntitlement` must independently verify the designated owner's
+   actual API-key-backed connection, binding and quota; the literal and UUID
+   alone are not permission, do not verify possession, and cannot enable
+   inference. Issue a new binding ID for a changed configuration; a historical
+   journal cannot resume under a different ID. Do not derive this ID from a key.
+
+Check the operator installation without running inference:
+
+```sh
+npm run agent:preflight --workspace @merlin/server
+npm run agent:preflight --workspace @merlin/server -- /absolute/private/worker-plan.json
+```
+
+Without a descriptor, preflight reports disabled. A valid descriptor can
+report configured, with inference explicitly NOT RUN. Missing or non-owner
+credential source, stray key material, unsafe scope or invalid quota fail
+closed. An existing journal remains bound to its original installation.
+Do not rewrite the journal or resume it with changed credentials or
+provider configuration. The trusted in-process operator still has to
+independently authorize and bound a real model operation. Use the operator
+runbook's separate smoke-test procedure only after all prerequisites are met.
+
+## Judges' demo
+
+The fixture remains available to review the interaction without a key.
+A real judge allowance would require a separately provisioned, isolated
+judge-only installation, verified authorized access, provider terms permitting
+the hosted demo, a hard inference cap and expiry, and explicit operator
+approval. No shared-demo path, bundled key, default paid provider, public
+anonymous inference, or per-user browser key vault is implemented here.
+After judging, the separately provisioned credential and deployment can be
+revoked; this self-host BYOK contract does not change. No claim of a live
+judge demo is made.
