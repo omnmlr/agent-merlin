@@ -16,7 +16,7 @@ const counts={external:[],api:[],websockets:[],failures:[],errors:[]};
 const results=[];
 let browser;
 try {
-  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,chromiumSandbox:true,args:['--disable-background-networking']});
+  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,chromiumSandbox:true,args:['--enable-automation','--disable-background-networking']});
   const cdp=await browser.newBrowserCDPSession();
   const {arguments:argv}=await cdp.send('Browser.getBrowserCommandLine');
   assert.deepEqual(argv.filter(a=>/^--(?:no-sandbox|disable-setuid-sandbox|disable-namespace-sandbox|disable-seccomp-filter-sandbox)(?:=|$)/.test(a)),[]);
@@ -50,6 +50,7 @@ try {
     const ink=page.getByRole('button',{name:'Circle object',exact:true});
     const pick=page.getByRole('button',{name:'Choose object',exact:true});
     const inspector=page.getByRole('complementary',{name:'Selected object inspector'});
+    console.log(name+': ready public workspace');
     await target.waitFor();
     await page.locator('.fixture-ink-wrap[data-preview-dom-ready="true"]').waitFor();
     await ink.waitFor();await pick.waitFor();
@@ -70,6 +71,7 @@ try {
       for(let i=1;i<=24;i++){const p=pt(i*Math.PI*2/24);await page.mouse.move(p.x,p.y);}
       await page.screenshot({path:join(output,'release-desktop-ink-stroke.png')});
       await page.mouse.up();
+      console.log(name+': physical circle input complete');
       await inspector.waitFor();assert.match(await inspector.innerText(),/hero\.cta.*r0/s);
       assert.equal(await target.evaluate(el=>getComputedStyle(el).borderRadius),'7px');
       await page.screenshot({path:join(output,'release-desktop-ink-selection.png')});
@@ -77,6 +79,7 @@ try {
       await inspector.waitFor({state:'hidden'});
     }
     // The named-object alternative deliberately does not auto-select.
+    console.log(name+': choosing named object');
     await pick.scrollIntoViewIfNeeded();await pick.click();
     const choices=page.getByRole('group',{name:'Visible preview objects'});
     const named=choices.getByRole('button',{name:'Explore collection button',exact:true});
@@ -94,6 +97,7 @@ try {
     await inspector.waitFor({state:'hidden'});
 
     // Actual typed festive command in a fresh blank workspace, local only.
+    console.log(name+': local correction verified; opening festive test');
     await page.locator('.project-button').click();
     await page.getByRole('menuitem',{name:'New workspace'}).click();
     await page.getByLabel('Workspace name').fill('Untitled workspace');
@@ -103,6 +107,7 @@ try {
     await page.getByRole('textbox',{name:'Direction for Merlin'}).fill('Turn on the Christmas lights');
     await page.getByRole('button',{name:'Submit direction'}).click();
     await page.locator('.app-shell[data-christmas=true]').waitFor();
+    console.log(name+': festive mode on');
     await page.locator('.christmas-knit').waitFor();
     await page.locator('.christmas-decor').waitFor();
     await page.screenshot({path:join(output,'release-'+name+'-festive.png')});
