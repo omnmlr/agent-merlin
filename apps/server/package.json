@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node --experimental-strip-types src/index.ts",
+    "agent:preflight": "node --experimental-strip-types src/native-preflight.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit",
@@ -39,6 +40,7 @@
     "./store": "./src/store.ts",
     "./auth": "./src/auth.ts",
     "./server": "./src/server.ts",
+    "./native-host": "./src/native-host.ts",
     "./types": "./src/types.ts",
     "./workos-auth": "./src/workos-auth.ts"
   }

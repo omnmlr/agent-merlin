@@ -198,7 +198,9 @@ export function decide(s: State, r: Registry): Next {
   const issue = budgetIssue(s, c);
   if (issue) return blocked(issue, target);
   const fence = fenceFor(s, r, worker)!;
-  return { kind: 'dispatch', command: { ...c, fence, requestId: digest([c.requestId, fence]) } };
+  const capability=target?.managed && target.request.kind==='work' ? target.request.skill : undefined;
+  return { kind: 'dispatch', command: { ...c, ...(capability?{capability}:{}), fence,
+    requestId: digest([c.requestId, fence, capability??null]) } };
 }
 
 export function commandMatches(next: Next, command: Command) {

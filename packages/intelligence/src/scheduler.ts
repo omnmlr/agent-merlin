@@ -4,7 +4,7 @@ import { closeSync, constants, lstatSync, openSync, realpathSync } from 'node:fs
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { parseJson } from '@merlin/protocol';
-import { check, digest, id, type Registry } from './boundary.ts';
+import { check, digest, id, parseCatalog, type Catalog, type Registry } from './boundary.ts';
 import type { Command, Job, State } from './types.ts';
 
 /** Bounds belong to one explicit grant. Reopening its journal never renews them. */
@@ -58,6 +58,11 @@ export function schedulingPolicy(raw: SchedulingPolicy, registry: Registry) {
   check(registry.workers.length > 0 && registry.workers.length <= 16 &&
     registry.workers.every(w => w.resource) && !registry.tools.length, 'managed_resources_required');
   return { policy: p, binding: digest({ policy: p, registry }) };
+}
+
+/** Pure preflight shared by the operator and the actual journal. */
+export function inspectSchedule(raw: SchedulingPolicy, catalog: Catalog) {
+  return schedulingPolicy(raw,parseCatalog(catalog));
 }
 
 function privateFile(path: string) {

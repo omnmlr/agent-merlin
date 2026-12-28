@@ -31,6 +31,8 @@ export interface LiveOperationAuthorization {
   actorId:string; projectId:string; workerId:string; sessionId:string|null; requestId:string; operation:ManagedOperation;
   /** Hash of exact operation body, no plaintext prompt or command in the policy event. */
   requestFingerprint:string;
+  task?: Readonly<{jobId:string;capability?:string;projectRevision:number;generation:number;resource:string;
+    expiresAt:number;threadId?:string;previousTurnId?:string|null}>;
   expectedTurnId?:string; approvalId?:string; approvalDigest?:string; decision?:ApprovalDecision;
 }
 export type ManagedAgentsConfig=
@@ -173,6 +175,10 @@ export class ManagedAgentManager {
     const worker=this.config.workers.find(w=>w.projectId===projectId&&w.workerId===workerId);
     if(!worker||worker.authorization?.confirmed!==true)fail(503,'live_worker_not_authorized','Live worker has not been explicitly configured and authorized');
     const request:LiveOperationAuthorization={actorId:who.id,projectId,workerId,sessionId:sid,requestId:ctx.requestId,operation:ctx.operation,requestFingerprint:ctx.fingerprint,...extras};
+    const c=ctx.dispatch?.command;
+    if(c?.fence)request.task=Object.freeze({jobId:c.jobId,capability:c.capability,projectRevision:c.projectRevision,
+      generation:c.fence.generation,resource:c.fence.resource,expiresAt:c.fence.expiresAt,
+      ...(c.kind!=='open'?{threadId:c.threadId}:{}),...(c.kind==='submit'?{previousTurnId:c.previousTurnId}:{})});
     let allowed=false;
     try{allowed=(await this.config.authorizeLiveOperation(Object.freeze(request)))===true;}
     catch{/* fail closed */}

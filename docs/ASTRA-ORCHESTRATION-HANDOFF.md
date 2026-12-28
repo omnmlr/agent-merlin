@@ -64,3 +64,7 @@ Grounded input commit `b4488ed6c666dd3402ac645741fd66903a601528`. The [full loca
 | 2 | `fc36c0f90cd5bca1e29af0ae30d6ae9adae52c1622d0e2e6df9986997975af32` | 164 × 52, 212 | Height failed, previous eligibility invalidated, dependent audit blocked |
 
 Two synthetic stdio children, real loopback HTTP, SSE, ticketed navigation, measured click, offline independent browser replay and SQLite restart. The controlled worker applies the approved width to the prior file. The regression changes a disposable source file. The test loses the submit receipt after Core commits, interrupts the separate inspector, restarts, reads the receipt back and explicitly resumes one exact studio thread. Trace totals were three studio starts, one studio resume, one inspector start and one inspector interrupt. No live inference or real voice transport.
+
+### Native operator boundary
+
+Browser scenario commit `f0058cabcfac316f935509d0848a0deaf3e9511c`. Added [the dry run, typed native host and Sprite runbook](../packages/intelligence/NATIVE-OPERATOR.md). `npm run agent:preflight --workspace @merlin/server` returned unavailable, disabled, inference NOT RUN. Server typecheck and `node --experimental-strip-types --test apps/server/test/native-host.test.ts` passed 5/5 with disposable files and loopback only. Policy denied before the inert sentinel could execute. No provider binary, actual entitlement, credentials, spending or deployment. Next qualification includes the full repository suites and review of additional recovery boundaries.

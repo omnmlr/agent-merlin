@@ -2,6 +2,7 @@ export type { Agent, Catalog, Direction, Fact, Proposal, Ref, Suggestion, UserIn
 export type { Anchor, Command, Host, Job, Model, ModelContext, Next, Options, Phase, Question, Receipt, State, ToolProposal } from './types.ts';
 export type { Trace } from './journal.ts';
 export type { SchedulingPolicy, SchedulerLease, DispatchFence } from './scheduler.ts';
+export { inspectSchedule } from './scheduler.ts';
 export type { ManagedOrder, ManagedFacts, ObservedTurn, ReviewedPlan, Publication } from './managed.ts';
 export { Coordinator, type CoordinatorOptions, type ManagedStatus } from './coordinator.ts';
 export type { Checkpoint, TaskChange, TaskStatus } from './checkpoint.ts';
