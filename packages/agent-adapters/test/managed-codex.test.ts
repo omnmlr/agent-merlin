@@ -255,6 +255,35 @@ test("one-time approval requires exact digest and Core-authorized owner; raw det
   assert.deepEqual(response?.result,{decision:"accept"});
 });
 
+test("volatile review appears while its approval event sink is held before commit",async(t)=>{
+  const s=await setup(t,{flags:"amendment",authorizer:()=>true,approvalTimeoutMs:120000});
+  let observed:AgentEvent|undefined, release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const a=await s.adapter({onEvent:async(e:AgentEvent)=>{
+    if(e.type==="agent.approval.requested"){observed=e;await gate;}
+    s.events.push(e);
+  }});
+  let approvalId!:string, digest!:string;
+  try {
+    const turn=await a.submit("approve");
+    await until(()=>observed!==undefined);
+    assert(observed);
+    approvalId=String(observed.payload.approvalId);
+    const preview=a.getPendingApproval(approvalId)!;
+    digest=preview.digest;
+    assert.equal(preview.turnId,turn.turnId);
+    assert.equal(preview.canAccept,false);
+    assert.deepEqual(a.pendingReviewIds(),[approvalId]);
+    assert.equal(s.events.some(e=>e.type==="agent.approval.requested"),false);
+    assert.equal((await s.trace()).some(w=>String(w.id).startsWith("approval-wire")&&!w.method),false);
+  } finally { release(); }
+  await until(()=>s.events.some(e=>e.type==="agent.approval.requested"&&e.payload.approvalId===approvalId));
+  await a.decideApproval({approvalId,expectedDigest:digest,actorId:"owner",decision:"decline"});
+  await until(()=>a.snapshot().phase==="interrupted");
+  assert.deepEqual((await s.trace()).filter(w=>String(w.id).startsWith("approval-wire")&&!w.method).map(w=>w.result),[{decision:"decline"}]);
+});
+
+
 test("incomplete file approval cannot be granted, owner can decline",async(t)=>{
   const s=await setup(t,{authorizer:()=>true});const a=await s.adapter();
   await a.submit("approve-file");
