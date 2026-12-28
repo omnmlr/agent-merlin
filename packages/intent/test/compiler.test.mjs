@@ -178,3 +178,12 @@ test('a matching approved requirement can expose an otherwise coherent stale cap
   old.requirements = [{ ...propose(newer), status: 'approved' }];
   reject(old, 'stale_evidence');
 });
+
+test('a deictic size correction retains its protection through explicit clarification', () => {
+  const input=chartInput("This should be wider; don't change the height.");
+  const result=compileIntent(input);
+  assert.equal(result.status,'clarification');
+  assert.deepEqual(result.choices.map(c=>c.label),
+    ['callout.width = 146, callout.height = 28','callout.width = 154, callout.height = 28']);
+  reject(chartInput('This should be wider and send the result'), 'unsupported_correction');
+});

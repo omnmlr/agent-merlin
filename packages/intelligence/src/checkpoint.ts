@@ -1,5 +1,6 @@
 import type { Job, State } from './types.ts';
 import { publicationOf } from './managed.ts';
+import { queueIssue } from './agenda.ts';
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'blocked' | 'reviewing' | 'completed'
   | 'failed' | 'cancelled' | 'uncertain';
@@ -19,13 +20,15 @@ function status(s: State, j: Job, fresh: boolean): TaskStatus {
 
 /** Immutable journal projection. No prompt, command text, arbitrary markup, or URL. */
 export function checkpoint(s: State, j: Job, fresh = true) {
+  const issue=queueIssue(s,j);
   const p = publicationOf(s, j);
   const current = s.workspace?.surfaces.find(v => v.id === p?.surfaceId);
   const worker = s.workspace?.agents.find(a => a.sessionId === j.sessionId);
   const turn = worker?.activeTurnId === j.turnId && worker?.threadId === j.threadId;
   return {
     jobId: j.id, skill: j.request.kind === 'work' ? j.request.skill : j.request.capability,
-    status: status(s, j, fresh), phase: j.phase, reason: j.controlIssue ?? j.reason ?? null,
+    status: issue && issue!=='awaiting_predecessor' ? 'blocked' as const : status(s, j, fresh),
+    phase: j.phase, reason: j.controlIssue ?? j.reason ?? issue ?? null,
     workerId: j.assignment?.workerId ?? null, sessionId: j.sessionId ?? null, threadId: j.threadId ?? null,
     turnId: j.turnId ?? null, predecessor: j.managed?.predecessor ?? null, after: j.after, blockedBy: j.blockedBy ?? [],
     terminal: j.managed?.terminal ?? null, admissionId: j.managed?.admissionId ?? null,

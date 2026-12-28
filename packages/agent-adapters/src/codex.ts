@@ -541,6 +541,12 @@ export class CodexAdapter implements ManagedAgentAdapter {
     await this.emit("agent.approval.requested", {approvalId, turnId, itemId, method, expiresAt: preview.expiresAt, canAccept});
   }
   /** Trusted server-side API; Core must ensure only the authorized project owner views this. */
+  /** For the owning host. No command text, approval authority or raw request IDs. */
+  pendingReviewIds(): string[] {
+    return [...this.approvalMap.values()].filter(({preview}) =>
+      this.state.phase === "running" && this.state.activeTurnId === preview.turnId &&
+      Date.parse(preview.expiresAt) > Date.now()).map(({preview}) => preview.approvalId);
+  }
   getPendingApproval(approvalId: string): ApprovalPreview | null {
     const entry = this.approvalMap.get(approvalId);
     return entry ? structuredClone(entry.preview) : null;
@@ -648,6 +654,7 @@ export async function connectCodex(
   expectedCodexHome?: string
 ): Promise<OpenResult<CodexAdapter>> {
   let rpc: AppServerTransport | undefined;
+  let attemptedThread = false;
   try {
     if (!principalOptionsValid(options)) throw new OpenFailure("configuration", "Valid project, worker and absolute workspace are required.");
     const cwd = await realpath(options.workspaceRoot);
@@ -705,6 +712,7 @@ export async function connectCodex(
     }
     const params = readyParams(cwd);
     if (!authorized(options.beforeConnect)) throw new OpenFailure("authorization", "Worker authorization expired.");
+    attemptedThread = true;
     const thread = requireThreadResponse(
       await rpc.request(existing ? "thread/resume" : "thread/start", existing
         ? {...params, threadId: existing.threadId, excludeTurns: false}
@@ -732,6 +740,11 @@ export async function connectCodex(
     return {status: "available", mode, verification: mode === "fixture" ? "fixture" : "handshake-only", adapter};
   } catch (error) {
     await rpc?.close().catch(() => {});
+    if (attemptedThread && options.beforeConnect) {
+      return {status:"unavailable", mode, threadOutcome:"unknown",
+        reason:error instanceof OpenFailure ? error.reason : "transport",
+        message:"The thread request may have reached the worker. Reconcile before doing more work."};
+    }
     if (error instanceof OpenFailure) return unavailable(mode, error.reason, error.message);
     if (error instanceof RpcFailure) return unavailable(mode,
       error.kind === "remote" && error.code === -32601 ? "unsupported" : error.kind === "protocol" ? "protocol" : "transport",

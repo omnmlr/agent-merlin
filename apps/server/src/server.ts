@@ -7,6 +7,11 @@ import { CoreError, fail } from './errors.ts';
 import { counterFixtureActions, makeCounterFixture } from './fixtures.ts';
 import { CoreStore } from './store.ts';
 import { ManagedAgentManager } from './managed-agents.ts';
+import { OrchestrationHost } from './orchestration-host.ts';
+import type { OrchestrationConfig } from './orchestration-config.ts';
+export type { OrchestrationConfig } from './orchestration-config.ts';
+export type { WorkerCapability, WorkerRegistration, OwnerRequest } from './worker-capabilities.ts';
+export type { WorkspaceStatus } from './orchestration-host.ts';
 import { SponsorHost } from './sponsor-host.ts';
 import { WorkspacePreviewHost } from './preview-host.ts';
 import type { WorkspacePreviewHostConfig } from './preview-host.ts';
@@ -32,6 +37,8 @@ export interface CoreServerOptions {
   allowedOrigins?:readonly string[];
   /** Explicit trusted operator configuration. Default OFF. */
   managedAgents?:ManagedAgentsConfig;
+  /** Dedicated, opt-in owner scheduler. No generic prompt endpoints in this mode. */
+  orchestration?:OrchestrationConfig;
   /** Explicit trusted sponsor host config. Default disabled. */
   sponsorHost?:SponsorHostConfig;
   /** Explicit scoped host-owned preview staging. Default disabled. */
@@ -119,6 +126,8 @@ async function readBody(req:IncomingMessage,maxBytes=MAX_BODY_BYTES):Promise<Rec
 
 export function createCoreServer(options:CoreServerOptions) {
   const {store,auth}=options;
+  if(options.orchestration&&(!options.managedAgents||options.sponsorHost||options.actions?.size))
+    throw Error('Managed orchestration requires a dedicated Core and isolated worker bindings');
   if(options.stagingWebDirectory&&(options.managedAgents||options.previewHost||options.intentEvidence||options.intelligenceFixture||options.actions?.size))throw new Error('Private staging web hosts no managed/executable artifact or fixture authority');
   const stagingWeb=options.stagingWebDirectory?new StagingWeb(auth,options.stagingWebDirectory):null;
   if(options.intelligenceFixture&&(options.managedAgents||options.sponsorHost||options.previewHost||options.intentEvidence||options.actions?.size))throw new Error('Intelligence fixture requires a separate counter-only Core instance');
@@ -127,7 +136,10 @@ export function createCoreServer(options:CoreServerOptions) {
     throw new Error('Owner structured design cannot coexist with executable/fixture/custom action authority');
   const design=options.ownerDesign?new OwnerDesignHost(store,auth,options.ownerDesign):null;
   const fixtureMode=auth.mode==='local-fixture';
-  const managed=options.managedAgents?new ManagedAgentManager(store,auth,options.managedAgents):null;
+  const agents=options.managedAgents;
+  const bindings:ManagedAgentsConfig|undefined=!agents||!options.orchestration?agents:
+    agents.mode==='fixture'?structuredClone(agents):{...agents,workers:structuredClone(agents.workers)};
+  const managed=bindings?new ManagedAgentManager(store,auth,bindings):null;
   const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
   const registry=new Map<string,RegisteredAction>();
   if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
@@ -145,6 +157,7 @@ export function createCoreServer(options:CoreServerOptions) {
   let intents:IntentEvidenceHost|null=null;
   try{if(options.intentEvidence){if(!previews)throw new Error('Intent evidence requires configured managed preview host');intents=new IntentEvidenceHost(store,auth,options.intentEvidence);}}catch(error){previews?.close();throw error;}
   let intelligence:FixtureIntelligenceHost|null=null;
+  let orchestration:OrchestrationHost|null=null;
   const liveClosers=new Set<()=>void>();
   const wss=new WebSocketServer({noServer:true,maxPayload:16*1024,handleProtocols:protocols=>protocols.has('merlin.v0')?'merlin.v0':false});
 
@@ -368,6 +381,21 @@ export function createCoreServer(options:CoreServerOptions) {
         const result=await design.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),raw,url.searchParams,reauthorize);
         responseJSON(res,result.status,result.body);return;
       }
+      if(parts[4]==='orchestration'){
+        requireProjectRole(projectId,who,['owner']);
+        if(!orchestration){
+          if(req.method==='GET' && parts.length===5){responseJSON(res,200,{enabled:false,mode:'disabled'});return;}
+          fail(503,'orchestration_disabled','Managed orchestration is disabled');
+        }
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        const result=await orchestration.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),
+          req.method==='POST'?await bodyOnce(8192):null,url.searchParams,reauthorize);
+        responseJSON(res,result.status,result.body);return;
+      }
       if(parts[4]==='intelligence'){
         requireProjectRole(projectId,who,['owner']);
         if(!intelligence){
@@ -436,6 +464,9 @@ export function createCoreServer(options:CoreServerOptions) {
         responseJSON(res,result.status,result.body);return;
       }
       if(parts[4]==='agents'){
+        if(req.method==='POST' && (orchestration||store.orchestration.enrolled(projectId)) &&
+          !(parts[6]==='approvals' && parts[8]==='decide' && parts.length===9))
+          fail(403,'scheduler_required','Use scoped owner orders for this managed workspace');
         // Project members can see bounded activity events, but the manager's
         // control/state/approval endpoints require the actual project owner.
         requireProjectRole(projectId,who,['owner']);
@@ -539,7 +570,14 @@ export function createCoreServer(options:CoreServerOptions) {
       fail(404,'not_found','Not found');
     }catch(err){if(voiceUpload&&!req.complete&&!req.destroyed)req.resume();errorResponse(res,err);}
   });
-  try{if(options.intelligenceFixture)intelligence=new FixtureIntelligenceHost(store,auth,options.intelligenceFixture,()=>server.address());}
+  try{
+    if(options.intelligenceFixture)intelligence=new FixtureIntelligenceHost(store,auth,options.intelligenceFixture,()=>server.address());
+    if(options.orchestration&&bindings&&managed){
+      orchestration=new OrchestrationHost(store,auth,managed,bindings,options.orchestration,options.previewHost,
+        options.intentEvidence,previews&&intents?{previews,intents}:undefined);
+      server.once('listening',()=>orchestration?.start());
+    }
+  }
   catch(error){previews?.close();throw error;}
   // Node ordinarily sends 100 Continue before running the request handler.
   // For the dedicated larger ingress, wait until owner/scope/config and the
@@ -612,6 +650,7 @@ export function createCoreServer(options:CoreServerOptions) {
   return {
     server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,
     async stop():Promise<void>{
+      await orchestration?.close();
       await intelligence?.close();
       await managed?.close();
       for(const close of [...liveClosers])close();

@@ -10,6 +10,7 @@ import type { AgentEvent } from '@agent-merlin/agent-adapters';
 import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
 import { initSponsorSchema,SponsorState } from './sponsor-state.ts';
 import { initOwnerDesignSchema,OwnerDesignState } from './owner-design-state.ts';
+import { initOrchestrationSchema, OrchestrationState, type ScopedDispatch } from './orchestration-state.ts';
 import { MANAGED_PREVIEW_SURFACE_ID,MANAGED_PREVIEW_ENTRYPOINT,MANAGED_PREVIEW_HTML_MAX_BYTES } from './preview-contract.ts';
 import type { ManagedPreviewLineage,ManagedPreviewReceipt,StoredManagedPreview } from './preview-contract.ts';
 import { PREVIEW_LIMITS } from '@merlin/workspace-preview';
@@ -49,18 +50,21 @@ const legalTransitions: Record<SessionStatus, readonly SessionStatus[]> = {
 
 export class CoreStore {
   private readonly db: DatabaseSync;
+  readonly storagePath: string;
   readonly sponsorState:SponsorState;
   readonly ownerDesignState:OwnerDesignState;
+  readonly orchestration:OrchestrationState;
   private readonly listeners = new Set<(event: Event) => void>();
   private deliveryQueue: Event[] = [];
   private delivering = false;
   private readonly now: () => Date;
   constructor(path: string, now: () => Date = () => new Date()) {
+    this.storagePath=path;
     this.now=now;
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>9){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>10){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -196,9 +200,11 @@ export class CoreStore {
         );
       `);
       initOwnerDesignSchema(this.db);
-      this.db.exec('PRAGMA user_version = 9; COMMIT;');
+      initOrchestrationSchema(this.db);
+      this.db.exec(Number(version)===10?'COMMIT;':'PRAGMA user_version = 9; COMMIT;');
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
     this.sponsorState=new SponsorState(this.db,this);
+    this.orchestration=new OrchestrationState(this.db,this);
     this.ownerDesignState=new OwnerDesignState(this.db,{
       project:id=>this.getProject(id),scope:id=>this.projectScope(id),owner:(id,subject)=>{this.requireRole(id,subject,['owner']);},
       surface:(id,sid)=>this.getSurface(id,sid),requirements:(id,subject)=>this.getView(id,subject).requirements,
@@ -697,7 +703,7 @@ export class CoreStore {
     });
   }
   /** Durable admission fence: pending/uncertain requests are never automatically replayed. */
-  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest,fixture?:FixtureManagedAdmission):ManagedOperationResponse|null {
+  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest,fixture?:FixtureManagedAdmission,dispatch?:ScopedDispatch):ManagedOperationResponse|null {
     return this.write(()=>{
       this.requireRole(projectId,subjectId,['owner']);
       const old=this.db.prepare('SELECT * FROM managed_operations WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
@@ -726,12 +732,13 @@ export class CoreStore {
         binding={projectId,actorId:subjectId,kind:'managed',operation,requestId,requestFingerprint,fixtureBinding:fixture.fixtureBinding,workerId:fixture.workerId,sessionId:sid,threadId:expectThread,expectedTurnId};
       }
       this.db.prepare('INSERT INTO managed_operations(project_id,id,subject_id,operation,session_id,fingerprint,status) VALUES(?,?,?,?,?,?,?)').run(projectId,requestId,subjectId,operation,sid,requestFingerprint,'pending');
+      const measured=this.orchestration.admit(projectId,subjectId,requestId,operation,sid,dispatch);
       if(binding)this.insertFixtureBinding(binding);
       if(instruction){
         if(!sid||!['submit','steer','queue'].includes(operation))fail(400,'invalid_instruction','Instruction is not a prompt operation');
         const agent=this.getManagedAgent(projectId,sid);
         if(agent.ownerId!==subjectId)fail(403,'managed_scope_mismatch','Managed agent owner differs');
-        const selection=verifyCanonicalSelection(projectId,instruction.selection,surfaceId=>this.getSurface(projectId,surfaceId));
+        const selection=measured??verifyCanonicalSelection(projectId,instruction.selection,surfaceId=>this.getSurface(projectId,surfaceId));
         const prompt=providerInstruction(instruction.originalInstruction,selection);
         this.db.prepare(`INSERT INTO managed_instruction_events(source_event_id,project_id,request_id,session_id,thread_id,actor_id,operation,
           original_instruction,selection_json,provider_prompt_hash,expected_turn_id,start_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -781,6 +788,7 @@ export class CoreStore {
       }
       const r=this.db.prepare("UPDATE managed_operations SET status='complete',response=? WHERE project_id=? AND id=? AND status='pending'").run(JSON.stringify(response),projectId,requestId);
       if(Number(r.changes)!==1)fail(409,'operation_uncertain','Operation receipt is no longer pending');
+      this.orchestration.complete(projectId,requestId,response);
       if(this.db.prepare("SELECT 1 FROM fixture_operation_bindings WHERE project_id=? AND kind='managed' AND request_id=?").get(projectId,requestId)){
         const bound=this.db.prepare("UPDATE fixture_operation_bindings SET receipt_sha256=? WHERE project_id=? AND kind='managed' AND request_id=? AND receipt_sha256 IS NULL").run(fingerprint(jsonObject(response)),projectId,requestId);
         if(Number(bound.changes)!==1)fail(409,'operation_uncertain','Fixture receipt digest was already recorded');
@@ -889,10 +897,42 @@ export class CoreStore {
     const rows=this.db.prepare('SELECT * FROM managed_preview_pins ORDER BY project_id,revision').all() as Row[];
     return rows.map(row=>this.previewRow(row));
   }
+  ownedPreviewPins(projectId:string,ownerId:string):StoredManagedPreview[]{
+    this.requireRole(projectId,ownerId,['owner']);
+    const rows=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? ORDER BY revision LIMIT ?')
+      .all(projectId,ownerId,PREVIEW_LIMITS.pins+1) as Row[];
+    if(rows.length>PREVIEW_LIMITS.pins)fail(503,'preview_storage_invalid','Too many managed preview pins');
+    return rows.map(r=>this.previewRow(r));
+  }
+  revokeManagedPreview(projectId:string,ownerId:string,input:{
+    requestId:string;expectedProjectRevision:number;publicationEventId:string;revision:number;manifestSha256:string;
+  }){
+    return this.write(events=>{
+      this.requireRole(projectId,ownerId,['owner']);
+      const {requestId,publicationEventId,manifestSha256}=input;
+      const row=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? AND event_id=? AND revision=? AND sha256=?')
+        .get(projectId,ownerId,publicationEventId,input.revision,manifestSha256);
+      if(!row||!this.orchestration.enrolled(projectId))fail(404,'preview_not_found','Exact enrolled publication not found');
+      const digest=fingerprint(jsonObject(input));
+      const existing=this.db.prepare('SELECT * FROM orchestration_revocations WHERE project_id=? AND (request_id=? OR publication_id=?)')
+        .get(projectId,requestId,publicationEventId);
+      if(existing){
+        if(existing.request_digest!==digest)fail(409,'idempotency_conflict','This decision is already recorded');
+        return {eventId:String(existing.event_id),replayed:true};
+      }
+      if(this.getProject(projectId).revision!==input.expectedProjectRevision)fail(409,'stale_revision','The project has changed');
+      this.bumpProject(projectId);
+      const event=this.append(projectId,'user','artifact.revoked',{publicationEventId,revision:input.revision,manifestSha256},events);
+      this.db.prepare('INSERT INTO orchestration_revocations(project_id,publication_id,request_id,request_digest,event_id) VALUES(?,?,?,?,?)')
+        .run(projectId,publicationEventId,requestId,digest,event.id);
+      return {eventId:event.id,replayed:false};
+    });
+  }
   hasManagedPreviewPin(projectId:string,ownerId:string,pin:PreviewPin):boolean{
     this.requireRole(projectId,ownerId,['owner']);
     if(pin.projectId!==projectId)return false;
-    return !!this.db.prepare('SELECT 1 FROM managed_preview_pins WHERE project_id=? AND revision=? AND sha256=? AND owner_id=?').get(projectId,pin.revision,pin.sha256,ownerId);
+    const row=this.db.prepare('SELECT event_id FROM managed_preview_pins WHERE project_id=? AND revision=? AND sha256=? AND owner_id=?').get(projectId,pin.revision,pin.sha256,ownerId);
+    return !!row&&!this.orchestration.revoked(projectId,String(row.event_id));
   }
   prepareManagedPreview(input:{projectId:string;ownerId:string;sessionId:string;turnId:string;requestId:string;expectedRevision:number|null}):{revision:number;replay?:ManagedPreviewReceipt}{
     const {projectId,ownerId,sessionId,turnId,requestId,expectedRevision}=input;
@@ -902,6 +942,7 @@ export class CoreStore {
       if(previous.owner_id!==ownerId||previous.session_id!==sessionId||previous.turn_id!==turnId||previous.expected_revision!==expectedRevision)
         fail(409,'idempotency_conflict','Preview request ID was previously used with different content');
       const pinned=this.previewRow(previous),event=this.getEvent(projectId,pinned.eventId);
+      if(this.orchestration.revoked(projectId,pinned.eventId))fail(409,'publication_revoked','Publication was revoked');
       if(!event||!['surface.created','surface.updated'].includes(event.type)||event.source!=='system'||fingerprint(jsonObject(event.payload.surface))!==fingerprint(jsonObject(pinned.surface)))
         fail(500,'preview_storage_invalid','Stored preview receipt is inconsistent');
       return {revision:pinned.published.pin.revision,replay:{surface:pinned.surface,event,pin:pinned.published.pin,replayed:true}};
@@ -939,6 +980,7 @@ export class CoreStore {
       if(fingerprint(jsonObject(current))!==fingerprint(jsonObject(lineage)))
         fail(409,'preview_lineage_unverified','Managed turn changed before publication');
       this.assertManagedPreviewCandidate(projectId,ownerId,lineage,htmlBytes);
+      this.orchestration.authorizePublication(projectId,ownerId,lineage,htmlBytes);
       this.saveSurface(surface,expectedRevision);
       const event=this.append(projectId,'system',expectedRevision===null?'surface.created':'surface.updated',{surface:jsonObject(surface)},events);
       this.db.prepare(`INSERT INTO managed_preview_pins(project_id,revision,sha256,owner_id,session_id,turn_id,request_id,expected_revision,lineage,published,surface,html_bytes,event_id)
@@ -955,7 +997,7 @@ export class CoreStore {
     const current=this.getSurface(projectId,MANAGED_PREVIEW_SURFACE_ID);
     if(current.revision!==expectedRevision||current.artifact?.sha256!==sha256)fail(409,'stale_intent_source','Published managed preview changed');
     const row=this.db.prepare('SELECT * FROM managed_preview_pins WHERE project_id=? AND owner_id=? AND revision=? AND sha256=?').get(projectId,ownerId,expectedRevision,sha256) as Row|undefined;
-    if(!row)fail(409,'unverified_intent_source','Exact current managed preview pin is unavailable');
+    if(!row||this.orchestration.revoked(projectId,String(row.event_id)))fail(409,'unverified_intent_source','Exact current managed preview pin is unavailable');
     const stored=this.previewRow(row),manifest=stored.published.manifest,artifact=stored.published.artifact;
     const htmlSha256=createHash('sha256').update(stored.htmlBytes).digest('hex'),manifestSha256=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
     const file=manifest.files[0];
@@ -1059,6 +1101,11 @@ export class CoreStore {
   private compileCapturedIntent(capture:IntentCapture,correction:Event,answer:Event|undefined,compile:CompileTrustedIntent,events:Event[]):IntentCorrectionReceipt {
     const projectId=capture.source.project.id,ownerId=capture.ownerId;
     const input:CompileInput={project:capture.source.project,surface:capture.surface,selection:capture.selection,observation:capture.observation,correction,...(answer?{answer}:{}),protected:capture.protected};
+    if(this.orchestration.enrolled(projectId)){
+      const active=this.db.prepare('SELECT requirement_id FROM intent_requirements WHERE project_id=? AND owner_id=? AND approval_event_id IS NOT NULL ORDER BY rowid')
+        .all(projectId,ownerId);
+      input.requirements=active.map(row=>this.approvedIntent(projectId,ownerId,String(row.requirement_id)).requirement);
+    }
     // Compiler accepts evidence only from the durable host capture and owner
     // events above, never browser/agent-supplied observations or plan bodies.
     const result=compile(input),data:IntentCorrectionReceipt={captureId:capture.captureId,correction,...(answer?{answer}:{}),result,replayed:false};
@@ -1075,13 +1122,13 @@ export class CoreStore {
     }
     return data;
   }
-  correctIntent(projectId:string,ownerId:string,captureId:string,requestId:string,requestFingerprint:string,text:string,compile:CompileTrustedIntent):IntentCorrectionReceipt {
+  correctIntent(projectId:string,ownerId:string,captureId:string,requestId:string,requestFingerprint:string,text:string,compile:CompileTrustedIntent,channel:'text'|'voice'='text'):IntentCorrectionReceipt {
     return this.write(events=>{
       const capture=this.getIntentCapture(projectId,ownerId,captureId);
       const old=this.db.prepare('SELECT * FROM intent_corrections WHERE project_id=? AND (capture_id=? OR request_id=? OR answer_request_id=?)').get(projectId,captureId,requestId,requestId) as Row|undefined;
       if(old){if(old.capture_id!==captureId||old.request_id!==requestId||old.request_fingerprint!==requestFingerprint||old.owner_id!==ownerId)fail(409,'intent_correction_exists','Capture already has a correction; replay its exact request or take a new capture');return {...this.checkCorrectionReceipt(projectId,capture,old),replayed:true};}
       this.assertIntentSource(projectId,ownerId,capture.source);
-      const correction=this.appendIntentPrivate(projectId,ownerId,'user','intent.corrected',{observationId:capture.observation.id,channel:'text',text});
+      const correction=this.appendIntentPrivate(projectId,ownerId,'user','intent.corrected',{observationId:capture.observation.id,channel,text});
       this.recordIntentSummary(projectId,'intent.correctionRecorded',correction,{captureId},events);
       const receipt=this.compileCapturedIntent(capture,correction,undefined,compile,events);
       this.db.prepare('INSERT INTO intent_corrections(project_id,capture_id,owner_id,request_id,request_fingerprint,data) VALUES(?,?,?,?,?,?)')

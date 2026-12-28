@@ -8,13 +8,15 @@
   },
   "scripts": {
     "start": "node --experimental-strip-types src/index.ts",
+    "agent:preflight": "node --experimental-strip-types src/native-preflight.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit",
     "pretest": "npm run build --workspace @merlin/evidence-runtime",
     "pretypecheck": "npm run build --workspace @merlin/evidence-runtime",
     "prebuild": "npm run build --workspace @merlin/evidence-runtime",
-    "test:browser:intent-evidence": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/intent-evidence-host.browser.ts"
+    "test:browser:intent-evidence": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/intent-evidence-host.browser.ts",
+    "test:browser:orchestration": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/orchestration.browser.ts"
   },
   "dependencies": {
     "ws": "^8.18.3",
@@ -38,6 +40,7 @@
     "./store": "./src/store.ts",
     "./auth": "./src/auth.ts",
     "./server": "./src/server.ts",
+    "./native-host": "./src/native-host.ts",
     "./types": "./src/types.ts",
     "./workos-auth": "./src/workos-auth.ts"
   }

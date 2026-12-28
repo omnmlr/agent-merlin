@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { closeSync, constants, lstatSync, openSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { parseJson } from '@merlin/protocol';
-import { check, digest, id, type Registry } from './boundary.ts';
+import { check, digest, id, parseCatalog, type Catalog, type Registry } from './boundary.ts';
 import type { Command, Job, State } from './types.ts';
+import type { OutputReservation } from './outputs.ts';
 
 /** Bounds belong to one explicit grant. Reopening its journal never renews them. */
 const policy = z.strictObject({
@@ -25,6 +27,7 @@ const policy = z.strictObject({
 });
 export type SchedulingPolicy = z.infer<typeof policy>;
 export interface Schedule {
+  grantId: string;
   policy: SchedulingPolicy;
   binding: string;
   generation: number;
@@ -36,13 +39,17 @@ export interface Schedule {
   reservedUnits: number;
   resumes: number;
   readbacks: Record<string, number>;
+  outputs?: OutputReservation[];
 }
-export interface DispatchFence {
+export interface SchedulerLease {
+  grantId: string;
   generation: number;
   binding: string;
+  expiresAt: number;
+}
+export interface DispatchFence extends SchedulerLease {
   workerId: string;
   resource: string;
-  expiresAt: number;
 }
 
 export function schedulingPolicy(raw: SchedulingPolicy, registry: Registry) {
@@ -53,6 +60,11 @@ export function schedulingPolicy(raw: SchedulingPolicy, registry: Registry) {
   check(registry.workers.length > 0 && registry.workers.length <= 16 &&
     registry.workers.every(w => w.resource) && !registry.tools.length, 'managed_resources_required');
   return { policy: p, binding: digest({ policy: p, registry }) };
+}
+
+/** Pure preflight shared by the operator and the actual journal. */
+export function inspectSchedule(raw: SchedulingPolicy, catalog: Catalog) {
+  return schedulingPolicy(raw,parseCatalog(catalog));
 }
 
 function privateFile(path: string) {
@@ -93,7 +105,7 @@ export function takeGeneration(s: State, config: ReturnType<typeof schedulingPol
     'scheduler_binding_changed');
   check(Number.isSafeInteger(s.changedAt + config.policy.maxDurationMs) && s.changedAt >= 0, 'invalid_clock');
   s.schedule = old ?? {
-    ...config, generation: 0, startedAt: s.changedAt, expiresAt: s.changedAt + config.policy.maxDurationMs,
+    ...config, grantId: randomUUID(), generation: 0, startedAt: s.changedAt, expiresAt: s.changedAt + config.policy.maxDurationMs,
     turns: 0, instructions: 0, inputBytes: 0, reservedUnits: 0, resumes: 0, readbacks: {},
   };
   check(Number.isSafeInteger(++s.schedule.generation), 'generation_exhausted');
@@ -104,7 +116,7 @@ export function fenceFor(s: State, registry: Registry, workerId: string): Dispat
   if (!grant) return;
   const worker = registry.workers.find(w => w.workerId === workerId);
   check(worker?.resource, 'unregistered_worker');
-  return { generation: grant.generation, binding: grant.binding, expiresAt: grant.expiresAt,
+  return { grantId: grant.grantId, generation: grant.generation, binding: grant.binding, expiresAt: grant.expiresAt,
     workerId, resource: worker.resource };
 }
 
@@ -134,12 +146,18 @@ export function budgetIssue(s: State, c: Command): string | undefined {
   const g = s.schedule;
   if (!g || c.kind === 'interrupt') return;
   if (c.kind === 'resume') return g.resumes >= g.policy.maxResumes ? 'resume_budget' : undefined;
-  if (s.changedAt >= g.expiresAt) return 'grant_expired';
   if (c.kind === 'action') return 'managed_only';
-  if (c.kind !== 'steer' && g.turns >= g.policy.maxTurns) return 'turn_budget';
+  return instructionIssue(s,c.kind==='steer',c.kind==='open'?'':c.prompt);
+}
+
+export function instructionIssue(s: State, steer:boolean, prompt:string): string | undefined {
+  const g=s.schedule;
+  if (!g) return;
+  if (s.changedAt >= g.expiresAt) return 'grant_expired';
+  if (!steer && g.turns >= g.policy.maxTurns) return 'turn_budget';
   if (g.instructions >= g.policy.maxInstructions ||
     g.reservedUnits + g.policy.unitsPerInstruction > g.policy.maxProviderUnits) return 'instruction_budget';
-  if (c.kind !== 'open' && g.inputBytes + Buffer.byteLength(c.prompt) > g.policy.maxInputBytes) return 'input_budget';
+  if (g.inputBytes + Buffer.byteLength(prompt) > g.policy.maxInputBytes) return 'input_budget';
 }
 
 export function reserve(s: State, c: Command, registry: Registry, j?: Job) {

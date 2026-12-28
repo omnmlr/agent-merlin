@@ -74,6 +74,7 @@ type Managed =
 export type Command = {
   requestId: string; projectId: string; projectRevision: number; jobId: string; basis: string;
   fence?: DispatchFence;
+  capability?: string;
   previousTurnId?: string | null;
   review?: import('./managed.ts').ReviewedPlan;
 } & (Managed | { kind: 'action'; request: ActionRequest });

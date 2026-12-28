@@ -10,6 +10,8 @@ export interface CoordinatorOptions extends Omit<Options, 'scheduling' | 'model'
   scheduling: SchedulingPolicy;
   /** Only committed, scoped Core notifications. A returning stream may duplicate earlier messages. */
   subscribe: (notice: (event: Event) => void) => () => void;
+  /** Internal wakeup only. A consumer must reserve before it attempts local output. */
+  onOutputReady?: () => void;
 }
 export type ManagedStatus = ReturnType<Intelligence['status']>;
 
@@ -21,6 +23,7 @@ export class Coordinator {
   #engine: Intelligence;
   #project: string;
   #subscribe: CoordinatorOptions['subscribe'];
+  #onOutputReady?: () => void;
   #unsubscribe?: () => void;
   #deadline?: NodeJS.Timeout;
   #clock: () => number;
@@ -36,6 +39,7 @@ export class Coordinator {
 
   constructor(options: CoordinatorOptions) {
     this.#subscribe = options.subscribe;
+    this.#onOutputReady = options.onOutputReady;
     this.#project = options.projectId;
     this.#clock = options.now ?? Date.now;
     this.#engine = new Intelligence(options);
@@ -54,6 +58,11 @@ export class Coordinator {
     });
     this.#tail = next.then(() => {}, () => {});
     return next;
+  }
+
+  lease() {
+    const {grantId, binding, generation, expiresAt} = this.#engine.snapshot().schedule!;
+    return {grantId, binding, generation, expiresAt};
   }
 
   async start() {
@@ -102,7 +111,9 @@ export class Coordinator {
       this.#hint = undefined;
       if (hint) this.#engine.notice(hint);
       const next = await this.#engine.step();
-      if (next.kind === 'dispatch' || next.kind === 'verify') this.#dirty = true;
+      if (next.kind === 'dispatch' || next.kind === 'verify' ||
+        (next.kind==='blocked' && next.reason==='policy_denied' && this.#engine.next().kind==='dispatch')) this.#dirty = true;
+      if (!this.#dirty && !this.#closing) this.#onOutputReady?.();
     }).catch(() => {
       if (!this.#closing) this.#faulted = true;
     }).finally(() => {
@@ -115,9 +126,40 @@ export class Coordinator {
   current(c: Command): boolean {
     if (this.#closing || this.#faulted || !c.fence || c.projectId !== this.#project) return false;
     const {pending, schedule} = this.#engine.snapshot();
-    return !!pending && !!schedule && c.fence.generation === schedule.generation &&
+    return !!pending && !!schedule && c.fence.grantId === schedule.grantId && c.fence.generation === schedule.generation &&
       c.fence.binding === schedule.binding && digest(pending) === digest(c) &&
       (c.kind === 'interrupt' || c.kind === 'resume' || this.#clock() < schedule.expiresAt);
+  }
+
+  /** A worker's one-use command review is still subject to the original
+   * task grant. A turn supplied by a worker cannot establish task ownership. */
+  reviewable(source: {requestId:string;sessionId:string;threadId:string;turnId:string;
+    approvalId:string;projectRevision:number}) {
+    if (!this.#started || this.#closing || this.#faulted || this.#engine.briefing().refreshRequired) return false;
+    const s=this.#engine.snapshot();
+    const j=s.jobs.find(job=>job.managed?.admissionId===source.requestId);
+    const agent=s.workspace?.agents.find(a=>a.sessionId===source.sessionId);
+    return !!s.schedule && this.#clock()<s.schedule.expiresAt &&
+      !!j && j.phase==='running' && !j.stoppingFor && !j.controlIssue && !j.interruptRequested &&
+      j.managed?.revision===source.projectRevision && j.sessionId===source.sessionId &&
+      j.threadId===source.threadId && j.turnId===source.turnId && j.assignment?.workerId===agent?.workerId &&
+      agent?.connection==='attached' && agent.phase==='running' && agent.threadId===source.threadId &&
+      agent.activeTurnId===source.turnId && agent.reviewIds?.includes(source.approvalId)===true &&
+      s.pending?.jobId!==j.id && !s.uncertain.some(c=>c.jobId===j.id);
+  }
+
+  /** Synchronous pre-publication fence inside Core's existing quiescent
+   * capture callback. There is no await between this and the pin commit. */
+  publishable(source: {jobId:string;requestId:string;workerId:string;sessionId:string;
+    threadId:string;turnId:string;projectRevision:number}) {
+    if (this.#closing || !this.#started || this.#faulted) return false;
+    const state=this.#engine.snapshot(), job=state.jobs.find(j=>j.id===source.jobId);
+    return !!job && !!state.schedule && this.#clock()<state.schedule.expiresAt &&
+      job.phase==='waiting' && job.reason==='awaiting_publication' && job.managed?.output==='preview' &&
+      job.managed.terminal==='completed' && job.managed.revision===source.projectRevision &&
+      job.managed.admissionId===source.requestId && job.assignment?.workerId===source.workerId &&
+      job.sessionId===source.sessionId && job.threadId===source.threadId && job.turnId===source.turnId &&
+      !job.stoppingFor && !state.uncertain.some(c=>c.jobId===job.id);
   }
 
   async order(input: ManagedOrder, currentOwner: () => Promise<boolean>) {
@@ -145,6 +187,14 @@ export class Coordinator {
     return this.#serialize(async () => {
       await this.#engine.refresh();
       return this.#engine.status();
+    });
+  }
+
+  async reserveOutput() {
+    return this.#serialize(async () => {
+      check(this.#onOutputReady, 'output_disabled');
+      await this.#engine.refresh();
+      return this.#engine.reserveOutput();
     });
   }
 
