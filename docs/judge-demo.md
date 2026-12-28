@@ -96,7 +96,9 @@ was verified with zero-file source diff and passed
 
 [PR 12](https://github.com/omnmlr/agent-merlin/pull/12) passed [38/38 natural PR steps](https://github.com/omnmlr/agent-merlin/actions/runs/52149871123); exact merge [6987c99](https://github.com/omnmlr/agent-merlin/commit/6987c991e6a3bea3b6ff80f03c503503025dda5a) passed [38/38 natural main steps](https://github.com/omnmlr/agent-merlin/actions/runs/52153123570). The scoped voice browser gate used actual loopback sockets and measured Web Audio silent PCM scheduling/stops, with explicit consent, mute, drain acknowledgment, interruption, disconnect and project switch. It prevents an unarmed socket and excludes entry in public/signed-out staging builds. No microphone, Core, provider or external request was exercised by this gate.
 
-The earlier 7b7c560 CI static build produced 23 files and 2,999,890 bytes (digest `af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c`). The latest exact 6987c99 main CI static build produced **23 files, 3,000,994 bytes** with SHA-256 tree digest:
+[PR 16](https://github.com/omnmlr/agent-merlin/pull/16) passed [39/39 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52214258057); its merge [02eeaae](https://github.com/omnmlr/agent-merlin/commit/02eeaae76873eb81cf4a09c2b86bbc3e134dc316) passed [39/39 natural main quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52217953345). The recovered Astra coordinator is integrated into opt-in local Core orchestration with two protected Chromium/process scenarios: actual rendered registered-object correction, reconnect/restart, canonical publication and independent measurements; and unattended reviewed fixture publication with no connected client (three pins, two measured verifications, one protected regression). The status projection exposes only pending decision IDs and hashes and invalidates verification when its approved baseline is revoked; actual revocation and restart are exercised. The worker subprocess is deterministic and synthetic, not a live model. The scheduled checkpoint host remains a separate synthetic host, not Core's native provider transport.
+
+The earlier 7b7c560 CI static build produced 23 files and 2,999,890 bytes (digest `af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c`). Both the earlier exact 6987c99 and latest exact 02eeaae main CI static builds produced **23 files, 3,000,994 bytes** with SHA-256 tree digest:
 
 ```text
 96a549a52666165d14daaab597fe94e1c71445f3bd6ebb5c0d78bf231c4ff611
@@ -116,6 +118,7 @@ npm run replay
 # For sandbox-required evidence, supply an actual qualified local browser:
 CHROMIUM_PATH=/path/to/qualified/chrome npm run test:browser:intent-evidence
 CHROMIUM_PATH=/path/to/qualified/chrome npm run test:browser:reply-ui
+CHROMIUM_PATH=/path/to/qualified/chrome npm run test:browser:orchestration --workspace @merlin/server
 npm run test:voice:intelligence
 ```
 
@@ -138,6 +141,7 @@ synthetic app-server subprocess, not a one-command production launcher.
   correct revision passes, protected-property regression fails, and missing
   selection identity blocks verification. See
   [intent evidence integration](intent-evidence-host-integration.md).
+- The protected orchestration gate also checks pending clarification and plan-review metadata on status refresh, exact approved-plan identity, disconnected-client fixture work, and revoked-baseline verification invalidation across restart. This is not an unattended live model or a native connector workflow.
 - The historical local audio gate transported measured PCM frames and stopped
   scheduled playback on interruption. This is distinct from the local
   simulated call controls and separate private native speech operations.
