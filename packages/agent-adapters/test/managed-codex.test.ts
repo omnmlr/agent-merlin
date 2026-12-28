@@ -490,7 +490,7 @@ test("account change invalidates in-flight quota response before publication",as
 });
 test("quota unknown, unsupported and API-key-only remain distinct",async(t)=>{
   for(const [flags,status,expectedReads] of [
-    ["quota-chatgpt quota-malformed","unknown",1],
+    ["quota-chatgpt quota-invalid-data","unknown",1],
     ["quota-chatgpt quota-error","unknown",1],
     ["quota-chatgpt quota-unsupported","unsupported",1],
     ["","unsupported",0]

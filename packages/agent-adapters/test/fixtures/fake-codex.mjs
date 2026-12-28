@@ -113,7 +113,7 @@ createInterface({input:process.stdin}).on("line",line => {
   } else if (method === "account/rateLimits/read") {
     if (flags.includes("quota-unsupported")) {error(id,-32601);return;}
     if (flags.includes("quota-error")) {error(id,-32000);return;}
-    if (flags.includes("quota-malformed")) {result(id,{rateLimits:{limitId:"codex",primary:{usedPercent:-7}}});return;}
+    if (flags.includes("quota-invalid-data")) {result(id,{rateLimits:{limitId:"codex",primary:{usedPercent:-7}}});return;}
     const now = Math.floor(Date.now()/1000);
     const rate = percent => ({limitId:"codex",primary:{usedPercent:percent,windowDurationMins:300,resetsAt:now+600},
       secondary:{usedPercent:10,windowDurationMins:10080,resetsAt:now+10000},private:"PRIVATE_QUOTA_SENTINEL"});
