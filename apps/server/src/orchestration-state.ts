@@ -61,6 +61,13 @@ export class OrchestrationState {
   }
   enrolled(projectId: string) { return !!this.#registration(projectId); }
 
+  currentLease(projectId:string,ownerId:string,mode:Mode,lease:SchedulerLease) {
+    const row=this.#registration(projectId);
+    return !!row && row.owner_id===ownerId && row.mode===mode && row.grant_id===lease.grantId &&
+      row.binding===lease.binding && row.generation===lease.generation && row.expires_at===lease.expiresAt &&
+      Date.now()<lease.expiresAt;
+  }
+
   bindPublisher(check:PublicationCheck) {
     if(this.#publisher)throw Error('publisher_already_bound');
     this.#publisher=check;

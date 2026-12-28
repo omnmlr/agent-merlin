@@ -131,7 +131,8 @@ createInterface({input:process.stdin}).on("line",line => {
     notify("turn/started",{threadId:state.threadId,turn});
     try { items(turn,prompt); } catch { finish(turn,"failed"); return; }
     if (prompt === "disconnect") {setTimeout(()=>process.exit(0),30); return;}
-    if (prompt === "approve" || prompt === "approve-file" || prompt === "expire") {
+    if (prompt === "approve" || prompt === "approve-file" || prompt === "expire" ||
+        (prompt === "hold" && flags.includes("review-hold"))) {
       const requestId="approval-wire-"+turn.id;
       pendingApproval={requestId,turn};
       notify("item/reasoning/summaryTextDelta",{threadId:state.threadId,turnId:turn.id,delta:"PRIVATE_REASONING_SENTINEL"});

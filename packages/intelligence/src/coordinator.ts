@@ -126,6 +126,23 @@ export class Coordinator {
       (c.kind === 'interrupt' || c.kind === 'resume' || this.#clock() < schedule.expiresAt);
   }
 
+  /** A worker's one-use command review is still subject to the original
+   * task grant. A turn supplied by a worker cannot establish task ownership. */
+  reviewable(source: {requestId:string;sessionId:string;threadId:string;turnId:string;
+    approvalId:string;projectRevision:number}) {
+    if (!this.#started || this.#closing || this.#faulted || this.#engine.briefing().refreshRequired) return false;
+    const s=this.#engine.snapshot();
+    const j=s.jobs.find(job=>job.managed?.admissionId===source.requestId);
+    const agent=s.workspace?.agents.find(a=>a.sessionId===source.sessionId);
+    return !!s.schedule && this.#clock()<s.schedule.expiresAt &&
+      !!j && j.phase==='running' && !j.stoppingFor && !j.controlIssue && !j.interruptRequested &&
+      j.managed?.revision===source.projectRevision && j.sessionId===source.sessionId &&
+      j.threadId===source.threadId && j.turnId===source.turnId && j.assignment?.workerId===agent?.workerId &&
+      agent?.connection==='attached' && agent.phase==='running' && agent.threadId===source.threadId &&
+      agent.activeTurnId===source.turnId && agent.reviewIds?.includes(source.approvalId)===true &&
+      s.pending?.jobId!==j.id && !s.uncertain.some(c=>c.jobId===j.id);
+  }
+
   /** Synchronous pre-publication fence inside Core's existing quiescent
    * capture callback. There is no await between this and the pin commit. */
   publishable(source: {jobId:string;requestId:string;workerId:string;sessionId:string;

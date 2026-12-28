@@ -51,7 +51,8 @@ export function directories() {
   return root;
 }
 
-export async function lab(t:TestContext,opts:{html?:string[];flags?:string;disabled?:boolean;maxConcurrent?:number}={}) {
+export async function lab(t:TestContext,opts:{html?:string[];flags?:string;disabled?:boolean;maxConcurrent?:number;
+  grant?:OrchestrationConfig['grant']}={}) {
   const root=directories(),db=join(root,'core','project.sqlite');
   const owner='test-owner',viewer='test-viewer',outsider='test-other';
   const token=randomUUID(),readToken=randomUUID(),otherToken=randomUUID();
@@ -62,6 +63,7 @@ export async function lab(t:TestContext,opts:{html?:string[];flags?:string;disab
   store.setMember(projectId,owner,viewer,'viewer');
   const prefix='/api/projects/'+projectId;
   const config=configuration(root,projectId,owner,opts.html,opts.flags);
+  if(opts.grant)config.orchestration.grant=opts.grant;
   config.orchestration.policy.maxConcurrent=opts.maxConcurrent??2;
   let core:ReturnType<typeof createCoreServer>|undefined,base:string;
   async function open() {

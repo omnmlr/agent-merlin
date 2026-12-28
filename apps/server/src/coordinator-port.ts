@@ -13,6 +13,24 @@ export interface WorkerAuthorization {
   /** Synchronous revocation/deadline check inside the adapter serializer. */
   current(): boolean;
 }
+
+/** Bound external policy latency even if a connector ignores cancellation.
+ * A late result cannot authorize an operation after the deadline. */
+export async function refreshWorkerGrant(grant:WorkerAuthorization,signal?:AbortSignal) {
+  const timer=AbortSignal.timeout(5000);
+  const limit=signal?AbortSignal.any([signal,timer]):timer;
+  limit.throwIfAborted();
+  if(!grant.current())return null;
+  let abort!:()=>void;
+  const deadline=new Promise<null>(resolve=>{
+    abort=()=>resolve(null);
+    limit.addEventListener('abort',abort,{once:true});
+  });
+  try {
+    const result=await Promise.race([grant.refresh(limit),deadline]);
+    return !limit.aborted&&grant.current()?result:null;
+  } finally {limit.removeEventListener('abort',abort);}
+}
 interface Attachment {
   owner: Principal;
   projectId: string;
@@ -69,7 +87,7 @@ export function attachCoordinator(store: CoreStore, manager: ManagedAgentManager
   }
   async function fresh(signal: AbortSignal) {
     signal.throwIfAborted();
-    const who=await grant.refresh(signal);
+    const who=await refreshWorkerGrant(grant,signal);
     signal.throwIfAborted();
     return requireOwner(who);
   }
@@ -125,7 +143,17 @@ export function attachCoordinator(store: CoreStore, manager: ManagedAgentManager
     authorize:async ({actorId,command},signal)=>actorId===owner.id && command.projectId===projectId &&
       command.kind!=='action' && !!command.fence && (await fresh(signal)).id===owner.id,
   });
-  try { store.orchestration.enroll(projectId,requireOwner(owner),mode,coordinator.lease()); }
+  try {
+    const lease=coordinator.lease();
+    store.orchestration.enroll(projectId,requireOwner(owner),mode,lease);
+    manager.bindApprovalPolicy({
+      current:(p,actor,requestId)=>p.projectId===projectId && actor===owner.id && grant.current() &&
+        store.orchestration.currentLease(projectId,actor,mode,lease) &&
+        coordinator.reviewable({requestId,sessionId:p.sessionId,threadId:p.threadId,
+          turnId:p.turnId,approvalId:p.approvalId,projectRevision:store.getProject(projectId).revision}),
+      refresh:async()=>requireOwner(await refreshWorkerGrant(grant)).id===owner.id,
+    });
+  }
   catch (error) { void coordinator.close(); throw error; }
   return coordinator;
 }

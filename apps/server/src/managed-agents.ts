@@ -42,6 +42,10 @@ export type ManagedAgentsConfig=
 interface Binding { worker:FixtureManagedWorker|LiveManagedWorker; root:string; bindingHash:string;workspaceHash:string }
 interface Connection { adapter:CodexAdapter; record:ManagedAgentRecord; lost:boolean; faulted:boolean }
 type Reauthorize=()=>Promise<Principal>;
+interface ApprovalPolicy {
+  current(preview:ApprovalPreview,ownerId:string,requestId:string):boolean;
+  refresh():Promise<boolean>;
+}
 export interface ManagedApprovalPreview extends ApprovalPreview {adapterCanAccept:boolean;context:ApprovalContext}
 interface ApprovalGrant extends ApprovalCommand {
   projectId:string;sessionId:string;threadId:string;turnId:string;itemId:string;requestId:string;
@@ -90,6 +94,7 @@ export class ManagedAgentManager {
   private lockToken:string|null=null;
   private readonly connections=new Map<string,Connection>();
   private readonly grants=new Map<string,ApprovalGrant>();
+  private approvalPolicy?:ApprovalPolicy;
   constructor(core:CoreStore,auth:Authenticator,config:ManagedAgentsConfig){
     if(config.mode==='fixture'&&auth.mode!=='local-fixture')throw new Error('Managed fixture transport requires local fixture authentication');
     if(config.mode==='live'&&(auth.mode!=='external'||typeof config.authorizeLiveOperation!=='function'))throw new Error('Live managed agents require external authentication and an explicit operator authorization policy');
@@ -106,6 +111,10 @@ export class ManagedAgentManager {
     this.core=core;this.config=config;
   }
   mode(){return this.config.mode;}
+  bindApprovalPolicy(policy:ApprovalPolicy){
+    if(this.approvalPolicy)throw Error('approval_policy_already_bound');
+    this.approvalPolicy=policy;
+  }
   enableFixturePreviewCapture():void{if(this.config.mode!=='fixture')throw new Error('Preview capture is fixture-only');this.fixturePreviewCapture=true;}
   assertPreviewStagingIsolation(root:string):void{
     for(const path of [this.config.stateDirectory,...this.config.workers.map(w=>w.workspaceRoot)])
@@ -302,6 +311,8 @@ export class ManagedAgentManager {
         grant.projectId!==request.projectId||grant.sessionId!==request.sessionId||grant.threadId!==request.threadId||grant.turnId!==request.turnId||grant.itemId!==request.itemId||
         request.projectId!==projectId||request.actorId!==who.id)return false;
       try{
+        if(grant.decision==='accept' && this.core.orchestration.enrolled(projectId) &&
+          (await this.approvalPolicy?.refresh())!==true)throw Error('grant_required');
         await this.freshOwner(projectId,grant.actor,grant.reauthorize);
       }catch{grant.denied='approval_authorization_revoked';return false;}
       try{
@@ -479,7 +490,9 @@ export class ManagedAgentManager {
   }
   private bindApproval(preview:ApprovalPreview,ownerId:string):ManagedApprovalPreview{
     const context=this.core.managedApprovalContext(preview,ownerId);
-    const canAccept=preview.canAccept&&context.status==='verified';
+    const canAccept=preview.canAccept&&context.status==='verified'&&
+      (!this.core.orchestration.enrolled(preview.projectId) ||
+        this.approvalPolicy?.current(preview,ownerId,context.requestId)===true);
     // Exact provider digest is kept internal. Browser reviews only a
     // Core-scoped digest that also commits to the immutable private source,
     // current validated selection and effective ability to approve.

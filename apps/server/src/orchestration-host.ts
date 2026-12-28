@@ -69,7 +69,8 @@ export class OrchestrationHost {
       const allowed=new Set(publisher.approvedHtmlSha256), worker=publisher.workerId;
       this.#unbind=store.orchestration.bindPublisher((project,owner,lineage,sha256)=>{
         if(this.#closed||project!==this.#projectId||owner!==this.#owner.id||lineage.workerId!==worker||
-          !allowed.has(sha256)||!installation.grant.current())return false;
+          !allowed.has(sha256)||!installation.grant.current()||
+          !store.orchestration.currentLease(project,owner,this.#mode,this.#coordinator.lease()))return false;
         const admission=store.orchestration.outputSource(project,owner,lineage);
         return this.#coordinator.publishable({...admission,...lineage,projectRevision:store.getProject(project).revision});
       });
