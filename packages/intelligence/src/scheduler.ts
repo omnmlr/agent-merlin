@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import { closeSync, constants, lstatSync, openSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
@@ -25,6 +26,7 @@ const policy = z.strictObject({
 });
 export type SchedulingPolicy = z.infer<typeof policy>;
 export interface Schedule {
+  grantId: string;
   policy: SchedulingPolicy;
   binding: string;
   generation: number;
@@ -37,12 +39,15 @@ export interface Schedule {
   resumes: number;
   readbacks: Record<string, number>;
 }
-export interface DispatchFence {
+export interface SchedulerLease {
+  grantId: string;
   generation: number;
   binding: string;
+  expiresAt: number;
+}
+export interface DispatchFence extends SchedulerLease {
   workerId: string;
   resource: string;
-  expiresAt: number;
 }
 
 export function schedulingPolicy(raw: SchedulingPolicy, registry: Registry) {
@@ -93,7 +98,7 @@ export function takeGeneration(s: State, config: ReturnType<typeof schedulingPol
     'scheduler_binding_changed');
   check(Number.isSafeInteger(s.changedAt + config.policy.maxDurationMs) && s.changedAt >= 0, 'invalid_clock');
   s.schedule = old ?? {
-    ...config, generation: 0, startedAt: s.changedAt, expiresAt: s.changedAt + config.policy.maxDurationMs,
+    ...config, grantId: randomUUID(), generation: 0, startedAt: s.changedAt, expiresAt: s.changedAt + config.policy.maxDurationMs,
     turns: 0, instructions: 0, inputBytes: 0, reservedUnits: 0, resumes: 0, readbacks: {},
   };
   check(Number.isSafeInteger(++s.schedule.generation), 'generation_exhausted');
@@ -104,7 +109,7 @@ export function fenceFor(s: State, registry: Registry, workerId: string): Dispat
   if (!grant) return;
   const worker = registry.workers.find(w => w.workerId === workerId);
   check(worker?.resource, 'unregistered_worker');
-  return { generation: grant.generation, binding: grant.binding, expiresAt: grant.expiresAt,
+  return { grantId: grant.grantId, generation: grant.generation, binding: grant.binding, expiresAt: grant.expiresAt,
     workerId, resource: worker.resource };
 }
 

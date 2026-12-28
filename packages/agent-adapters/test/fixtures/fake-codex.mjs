@@ -84,7 +84,9 @@ createInterface({input:process.stdin}).on("line",line => {
     if (params.sandbox !== "workspace-write" || params.approvalPolicy !== "on-request" || params.approvalsReviewer !== "user" || params.ephemeral !== false) {
       error(id,-32602);return;
     }
-    save(); result(id,threadResponse());
+    save();
+    if (flags.includes("lost-thread")) {process.exit(0); return;}
+    result(id,threadResponse());
   } else if (method === "thread/resume") {
     if (params.threadId !== state.threadId) error(id,-32602);
     else {result(id,threadResponse());const running=active(); if(running) notify("item/started",{threadId:state.threadId,turnId:running.id,item:{id:"replayed-"+running.id,type:"commandExecution",status:"inProgress"}});}

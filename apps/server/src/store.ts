@@ -10,6 +10,7 @@ import type { AgentEvent } from '@agent-merlin/agent-adapters';
 import { normalizeManagedEvent, validateManagedSnapshot } from './managed-events.ts';
 import { initSponsorSchema,SponsorState } from './sponsor-state.ts';
 import { initOwnerDesignSchema,OwnerDesignState } from './owner-design-state.ts';
+import { initOrchestrationSchema, OrchestrationState, type ScopedDispatch } from './orchestration-state.ts';
 import { MANAGED_PREVIEW_SURFACE_ID,MANAGED_PREVIEW_ENTRYPOINT,MANAGED_PREVIEW_HTML_MAX_BYTES } from './preview-contract.ts';
 import type { ManagedPreviewLineage,ManagedPreviewReceipt,StoredManagedPreview } from './preview-contract.ts';
 import { PREVIEW_LIMITS } from '@merlin/workspace-preview';
@@ -49,18 +50,21 @@ const legalTransitions: Record<SessionStatus, readonly SessionStatus[]> = {
 
 export class CoreStore {
   private readonly db: DatabaseSync;
+  readonly storagePath: string;
   readonly sponsorState:SponsorState;
   readonly ownerDesignState:OwnerDesignState;
+  readonly orchestration:OrchestrationState;
   private readonly listeners = new Set<(event: Event) => void>();
   private deliveryQueue: Event[] = [];
   private delivering = false;
   private readonly now: () => Date;
   constructor(path: string, now: () => Date = () => new Date()) {
+    this.storagePath=path;
     this.now=now;
     this.db=new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
     const version=this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if(Number(version)>9){this.db.close();throw new Error('Database schema is newer than this Core version');}
+    if(Number(version)>10){this.db.close();throw new Error('Database schema is newer than this Core version');}
     try{
     this.db.exec(`
       BEGIN IMMEDIATE;
@@ -196,9 +200,11 @@ export class CoreStore {
         );
       `);
       initOwnerDesignSchema(this.db);
-      this.db.exec('PRAGMA user_version = 9; COMMIT;');
+      initOrchestrationSchema(this.db);
+      this.db.exec(Number(version)===10?'COMMIT;':'PRAGMA user_version = 9; COMMIT;');
     }catch(err){try{this.db.exec('ROLLBACK;');}catch{/* no open migration transaction */}this.db.close();throw err;}
     this.sponsorState=new SponsorState(this.db,this);
+    this.orchestration=new OrchestrationState(this.db,this);
     this.ownerDesignState=new OwnerDesignState(this.db,{
       project:id=>this.getProject(id),scope:id=>this.projectScope(id),owner:(id,subject)=>{this.requireRole(id,subject,['owner']);},
       surface:(id,sid)=>this.getSurface(id,sid),requirements:(id,subject)=>this.getView(id,subject).requirements,
@@ -697,7 +703,7 @@ export class CoreStore {
     });
   }
   /** Durable admission fence: pending/uncertain requests are never automatically replayed. */
-  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest,fixture?:FixtureManagedAdmission):ManagedOperationResponse|null {
+  beginManagedOperation(projectId:string,subjectId:string,requestId:string,operation:string,sid:string|null,requestFingerprint:string,instruction?:InstructionRequest,fixture?:FixtureManagedAdmission,dispatch?:ScopedDispatch):ManagedOperationResponse|null {
     return this.write(()=>{
       this.requireRole(projectId,subjectId,['owner']);
       const old=this.db.prepare('SELECT * FROM managed_operations WHERE project_id=? AND id=?').get(projectId,requestId) as Row|undefined;
@@ -726,12 +732,13 @@ export class CoreStore {
         binding={projectId,actorId:subjectId,kind:'managed',operation,requestId,requestFingerprint,fixtureBinding:fixture.fixtureBinding,workerId:fixture.workerId,sessionId:sid,threadId:expectThread,expectedTurnId};
       }
       this.db.prepare('INSERT INTO managed_operations(project_id,id,subject_id,operation,session_id,fingerprint,status) VALUES(?,?,?,?,?,?,?)').run(projectId,requestId,subjectId,operation,sid,requestFingerprint,'pending');
+      const measured=this.orchestration.admit(projectId,subjectId,requestId,operation,sid,dispatch);
       if(binding)this.insertFixtureBinding(binding);
       if(instruction){
         if(!sid||!['submit','steer','queue'].includes(operation))fail(400,'invalid_instruction','Instruction is not a prompt operation');
         const agent=this.getManagedAgent(projectId,sid);
         if(agent.ownerId!==subjectId)fail(403,'managed_scope_mismatch','Managed agent owner differs');
-        const selection=verifyCanonicalSelection(projectId,instruction.selection,surfaceId=>this.getSurface(projectId,surfaceId));
+        const selection=measured??verifyCanonicalSelection(projectId,instruction.selection,surfaceId=>this.getSurface(projectId,surfaceId));
         const prompt=providerInstruction(instruction.originalInstruction,selection);
         this.db.prepare(`INSERT INTO managed_instruction_events(source_event_id,project_id,request_id,session_id,thread_id,actor_id,operation,
           original_instruction,selection_json,provider_prompt_hash,expected_turn_id,start_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -781,6 +788,7 @@ export class CoreStore {
       }
       const r=this.db.prepare("UPDATE managed_operations SET status='complete',response=? WHERE project_id=? AND id=? AND status='pending'").run(JSON.stringify(response),projectId,requestId);
       if(Number(r.changes)!==1)fail(409,'operation_uncertain','Operation receipt is no longer pending');
+      this.orchestration.complete(projectId,requestId,response);
       if(this.db.prepare("SELECT 1 FROM fixture_operation_bindings WHERE project_id=? AND kind='managed' AND request_id=?").get(projectId,requestId)){
         const bound=this.db.prepare("UPDATE fixture_operation_bindings SET receipt_sha256=? WHERE project_id=? AND kind='managed' AND request_id=? AND receipt_sha256 IS NULL").run(fingerprint(jsonObject(response)),projectId,requestId);
         if(Number(bound.changes)!==1)fail(409,'operation_uncertain','Fixture receipt digest was already recorded');

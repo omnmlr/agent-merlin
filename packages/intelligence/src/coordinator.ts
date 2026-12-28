@@ -56,6 +56,11 @@ export class Coordinator {
     return next;
   }
 
+  lease() {
+    const {grantId, binding, generation, expiresAt} = this.#engine.snapshot().schedule!;
+    return {grantId, binding, generation, expiresAt};
+  }
+
   async start() {
     check(!this.#started && !this.#closing, 'already_started');
     this.#started = true;
@@ -115,7 +120,7 @@ export class Coordinator {
   current(c: Command): boolean {
     if (this.#closing || this.#faulted || !c.fence || c.projectId !== this.#project) return false;
     const {pending, schedule} = this.#engine.snapshot();
-    return !!pending && !!schedule && c.fence.generation === schedule.generation &&
+    return !!pending && !!schedule && c.fence.grantId === schedule.grantId && c.fence.generation === schedule.generation &&
       c.fence.binding === schedule.binding && digest(pending) === digest(c) &&
       (c.kind === 'interrupt' || c.kind === 'resume' || this.#clock() < schedule.expiresAt);
   }

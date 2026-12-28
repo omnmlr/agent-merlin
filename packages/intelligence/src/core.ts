@@ -31,7 +31,7 @@ function response(value: unknown): Record<string, unknown> {
 
 // Core returns a bounded recent window. Keep only attributed observations
 // of the exact active turn, never assistant text or an ability to approve.
-function activity(a: Agent, history: Event[]) {
+export function activity(a: Agent, history: Event[]) {
   if (!a.activeTurnId || a.connection !== 'attached') return a;
   const reviews = new Set<string>();
   const result = { ...a };

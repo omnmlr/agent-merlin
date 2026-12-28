@@ -41,6 +41,7 @@ export function briefing(s: State, fresh: boolean, next: Next) {
       workerId: a.workerId, sessionId: a.sessionId, threadId: a.threadId, mode: a.mode,
       phase: a.phase, connection: a.connection, turn: a.activeTurnId, queued: a.queue.length,
       lastItem: a.activity, observedReviewRequests: a.reviewIds ?? [],
+      ...(a.threadTotalTokens !== undefined ? {threadTotalTokens: a.threadTotalTokens} : {}),
     })) ?? [],
     commitments,
     ...(w?.managed ? {

@@ -146,7 +146,7 @@ export type UnavailableReason = "disabled" | "configuration" | "transport" | "au
   "unsupported" | "resume-not-owned" | "session-unavailable" | "protocol";
 export type OpenResult<T extends ManagedAgentAdapter = ManagedAgentAdapter> =
   { status: "available"; mode: RunMode; verification: "handshake-only" | "fixture"; adapter: T } |
-  { status: "unavailable"; reason: UnavailableReason; message: string; mode: RunMode };
+  { status: "unavailable"; reason: UnavailableReason; message: string; mode: RunMode; threadOutcome?: "unknown" };
 
 export function asRecord(value: unknown): JsonRecord | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as JsonRecord : null;
