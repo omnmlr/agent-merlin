@@ -2,7 +2,7 @@
 
 Merlin's purpose is to turn agent work into something a person can see, direct
 and verify. Start with the interaction, then inspect the evidence behind it.
-The older public preview, historical main checkpoint, private Fly fixture,
+The public preview, historical main checkpoint, private Fly fixture,
 separate native speech receipts and current qualified merged source are
 distinct milestones. None is presented as a complete live-model or live-call
 qualification.
@@ -19,10 +19,13 @@ correction and inspect the rendered change and revision. Merlin's compact
 presence can expand into contextual controls, with the canvas left open for
 the work itself.
 
-This is the older **v2 static, browser-local fixture**, not a public Sprite or
-model endpoint. No sign-in, provider or private Core is required. The actual
-interaction changes the local preview; it does not simulate live agent work.
-The public preview has not been updated to the current merged source.
+These instructions were independently reproduced on the **historical v2 static,
+browser-local fixture**: no sign-in, provider or private Core was required;
+the rendered local edit did not simulate live agent work. The active public URL
+now has a successful v3 publication according to hosting metadata. Its behavior
+and repository identity still require a fresh independent check; do not assume
+v2's browser result or newer source features are deployed. See the [publication
+record](hackmas-release-gate.md#public-preview-publication-record).
 
 To reproduce the source version, use Node 24.24.0 and the committed lockfile:
 
@@ -227,7 +230,7 @@ tests or private fixture deployment alone.
 | Integration | Evidence available | Live qualification still missing |
 | --- | --- | --- |
 | Fly Sprites | Actual private fixture release build, 11 integration checks and private ingress, plus native short speech operations observed separately | Actual model/managed-agent run combining a scoped connector with persistent agent work after observed wake |
-| Box | Scoped synthetic upload/readback, immutable hash pin, bounded checkpoint/handoff and actual protected-browser local Core preview archive proof using synthetic Box transport. Provider UI authorization was approved, but Fly connector exchange failed | Usable dedicated connector/folder authorization and actual artifact archive with verified hash readback; no native Box connector is established |
+| Box | Scoped synthetic upload/readback, immutable hash pin, bounded checkpoint/handoff and actual protected-browser local Core preview archive proof using synthetic Box transport. An earlier OAuth exchange failed; a later operator-observed dashboard grant was restricted to the private Sprite. | A verified dedicated folder and native data-plane archive with byte/hash readback; the grant does not prove either. The generic artifact operation is distinct from fixture-only managed-preview archiving. |
 | Pinecone | Canonical approved-requirement synthetic index/search workflow, scope filtering and separately authorized fixture readback; exact identities and revisions checked | Real scoped upsert, readback and retrieval matching the approved revision; no hosted embedding or actual provider result established |
 | Deepgram | Consented local WAV/word-timing and buffered speech tests; synthetic voice relay/admission and local silent-PCM playback; separately operator-observed actual native STT (2.355s synthetic sentence) and finite Draco TTS on a private Fly Sprite | Full model-driven agent call, actual continuous duplex provider voice, and integration into the qualified live workflow; isolated native receipts are not a public demonstration |
 | WorkOS | Local signed-token/session tests over HTTPS, ACL and revocation | Actual isolated staging sign-in, tenant/role enforcement and real provider revocation |
