@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { rmSync,writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lab, selected } from './orchestration-lab.ts';
+import { configuration,directories,lab,selected } from './orchestration-lab.ts';
+import { createCoreServer } from '../src/server.ts';
+import { CoreStore } from '../src/store.ts';
+import { createFixtureAuthenticator } from '../src/auth.ts';
 
 const html='<!doctype html><title>Synthetic preview</title><button>Fixture only</button>';
 const sha=createHash('sha256').update(html).digest('hex');
@@ -17,6 +20,8 @@ async function baseline(t:TestContext,allow=sha){
   assert.deepEqual(proposal.body.status.tasks,[]);
   await x.order('site',proposal.body.suggestion.direction);
   const s=await x.until(s=>s.tasks[0]?.reason==='awaiting_publication');
+  assert.equal(s.outputPolicy,'manual');
+  assert.deepEqual(s.outputReservations,[]);
   const observed=selected(s,'site');
   const body={requestId:'publish-0',sessionId:observed.sessionId,expectedTurnId:observed.turnId,expectedRevision:null};
   return {x,observed,body};
@@ -100,4 +105,43 @@ test('revocation immediately denies an unexpired asset ticket and subsequent cap
   assert.equal(revoked.artifacts[0]?.current,false);
   assert.equal(revoked.tasks[0]?.status,'blocked');
   assert.equal((await x.req('/previews/session',{revision,sha256})).code,404);
+});
+
+test('installation binds opt-in to one reviewed fixture publisher before the first owner order',async()=>{
+  const root=directories(),store=new CoreStore(join(root,'core','project.sqlite'));
+  const owner='fixture-owner',id=store.createProject('Isolated',owner).id;
+  const auth=createFixtureAuthenticator([{id:owner,token:'disposable-test-owner'}]);
+  try{
+    const invalid=configuration(root,id,owner);
+    invalid.orchestration.reviewedOutputs='publish-and-verify';
+    assert.throws(()=>createCoreServer({store,auth,...invalid}),/reviewed_fixture_publisher_required/);
+    const config=configuration(root,id,owner,[sha]);
+    const original=createCoreServer({store,auth,...config});
+    await original.stop();
+    config.orchestration.reviewedOutputs='publish-and-verify';
+    assert.throws(()=>createCoreServer({store,auth,...config}),/scheduler_binding_changed/);
+  } finally{store.close();rmSync(root,{recursive:true,force:true});}
+});
+
+test('unapproved bytes consume only one automatic attempt and never gain a surface',async t=>{
+  const x=await lab(t,{html:['a'.repeat(64)],reviewedOutputs:'publish-and-verify'});
+  let attempts=0;
+  const check=x.store.orchestration.authorizePublication.bind(x.store.orchestration);
+  x.store.orchestration.authorizePublication=(...args)=>{attempts++;return check(...args);};
+  await x.order('website',web);
+  const waiting=await x.until(s=>s.outputReservations.length===1&&attempts===1);
+  assert.deepEqual(waiting.artifacts,[]);
+  assert.equal(waiting.tasks[0]?.reason,'awaiting_publication');
+  const observed=selected(waiting,'website');
+  await x.order('audit',{kind:'start',capability:'audit',workerId:'inspector'});
+  await x.until(s=>s.tasks[1]?.status==='running');
+  assert.equal(attempts,1);
+  await x.restart();
+  await x.order('resume',{kind:'resume',sessionId:observed.sessionId,threadId:observed.threadId});
+  const after=await x.until(s=>s.tasks[0]?.reason==='awaiting_publication');
+  assert.deepEqual(after.outputReservations,waiting.outputReservations);
+  assert.deepEqual(after.artifacts,[]);
+  assert.equal(x.count('studio','turn/start'),1);
+  await x.order('discard',{kind:'discard',observed});
+  assert.equal((await x.status()).tasks[0]?.reason,'output_declined');
 });

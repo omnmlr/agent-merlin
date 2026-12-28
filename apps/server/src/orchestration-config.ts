@@ -17,6 +17,8 @@ export interface OrchestrationConfig {
   policy: SchedulingPolicy;
   workers: readonly WorkerRegistration[];
   grant: WorkerAuthorization;
+  /** Only for the sole publisher with a fixture HTML and evidence allowlist. */
+  reviewedOutputs?: 'publish-and-verify';
   /** Required in addition to external identity and per-operation live authorization. */
   connector?: {
     kind:'fly-connector';
@@ -94,6 +96,8 @@ export function qualifyInstallation(
   }
   const originalIdentity=identity();
   const allowed=evidence?.projects[0];
+  if(config.reviewedOutputs!==undefined && (config.reviewedOutputs!=='publish-and-verify' ||
+    mode!=='fixture' || !preview || !allowed))throw Error('reviewed_fixture_publisher_required');
   const publishers=config.workers.filter(w=>w.capabilities.some(k=>k!=='audit'));
   if (mode==='fixture' && (publishers.length||preview||evidence) &&
     (!preview||!allowed||evidence?.projects.length!==1||allowed.projectId!==projectId||allowed.ownerId!==ownerId||
@@ -104,7 +108,8 @@ export function qualifyInstallation(
   // Persist a binding digest only. Paths and operator callbacks stay private.
   const scope=fingerprint(jsonObject({version:1,scope:id(policy.scope,'grant scope'),corePath,roots,database,
     provider:agents.mode==='live'?agents.workers.map(w=>[w.workerId,w.codexHome,w.binary]):null,
-    connector:connector??null, reviewed:allowed??null}));
+    connector:connector??null, reviewed:allowed??null,
+    ...(config.reviewedOutputs?{reviewedOutputs:config.reviewedOutputs}:{})}));
   const expiry=connector?.expiresAt;
   return {catalog,scheduling:{...policy,scope},grant:{
     refresh:(signal:AbortSignal)=>grant.refresh(signal),

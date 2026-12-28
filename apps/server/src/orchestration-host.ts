@@ -9,11 +9,13 @@ import type { CoreStore } from './store.ts';
 import type { Authenticator, Principal } from './types.ts';
 import type { WorkspacePreviewHostConfig } from './preview-host.ts';
 import type { IntentEvidenceHostConfig } from './intent-evidence-host.ts';
+import { ReviewedOutput, type ReviewedOutputHosts } from './reviewed-output.ts';
 
 type Reauthorize=()=>Promise<Principal>;
 type Mode='fixture'|'live';
 export type WorkspaceStatus=ManagedStatus & {
   enabled:true; contract:'merlin.orchestration/v1'; workers:{workerId:string;capabilities:readonly string[]}[];
+  outputPolicy:'manual'|'publish-and-verify';
 };
 
 function page(query:URLSearchParams) {
@@ -54,16 +56,21 @@ export class OrchestrationHost {
   #failed=false;
   #closed=false;
   #unbind?:()=>void;
+  #outputs?:ReviewedOutput;
   constructor(store:CoreStore, auth:Authenticator, manager:ManagedAgentManager, agents:ManagedAgentsConfig,
-    config:OrchestrationConfig,preview?:WorkspacePreviewHostConfig,evidence?:IntentEvidenceHostConfig) {
+    config:OrchestrationConfig,preview?:WorkspacePreviewHostConfig,evidence?:IntentEvidenceHostConfig,hosts?:ReviewedOutputHosts) {
     const installation=qualifyInstallation(store.storagePath,auth,agents,config,preview,evidence);
+    if(config.reviewedOutputs && !hosts)throw Error('output_hosts_required');
     this.#store=store;
     this.#projectId=config.projectId;
     this.#owner=structuredClone(config.owner);
     this.#workers=structuredClone(config.workers);
     this.#mode=agents.mode;
     this.#coordinator=attachCoordinator(store,manager,{...installation,
+      onOutputReady:config.reviewedOutputs?()=>this.#outputs?.wake():undefined,
       projectId:this.#projectId,owner:this.#owner,database:config.database,timeoutMs:30000});
+    if(config.reviewedOutputs && hosts)this.#outputs=new ReviewedOutput({...hosts,
+      projectId:this.#projectId,owner:this.#owner,store,coordinator:this.#coordinator,grant:installation.grant});
     const publisher=evidence?.projects[0];
     if(publisher){
       const allowed=new Set(publisher.approvedHtmlSha256), worker=publisher.workerId;
@@ -82,7 +89,7 @@ export class OrchestrationHost {
   async close(){
     this.#closed=true;
     this.#unbind?.();
-    await this.#coordinator.close();
+    await Promise.all([this.#outputs?.close(),this.#coordinator.close()]);
   }
   #assert(projectId:string,who:Principal) {
     if(projectId!==this.#projectId || this.#store.projectScope(projectId)!==(who.authScope??null))
@@ -95,6 +102,7 @@ export class OrchestrationHost {
   }
   #view(status:ManagedStatus):WorkspaceStatus {
     return {...status,enabled:true,contract:'merlin.orchestration/v1',
+      outputPolicy:this.#outputs?'publish-and-verify':'manual',
       workers:this.#workers.map(({workerId,capabilities})=>({workerId,capabilities}))};
   }
   async handle(projectId:string, who:Principal, method:string, segments:string[], raw:unknown,

@@ -573,7 +573,8 @@ export function createCoreServer(options:CoreServerOptions) {
   try{
     if(options.intelligenceFixture)intelligence=new FixtureIntelligenceHost(store,auth,options.intelligenceFixture,()=>server.address());
     if(options.orchestration&&bindings&&managed){
-      orchestration=new OrchestrationHost(store,auth,managed,bindings,options.orchestration,options.previewHost,options.intentEvidence);
+      orchestration=new OrchestrationHost(store,auth,managed,bindings,options.orchestration,options.previewHost,
+        options.intentEvidence,previews&&intents?{previews,intents}:undefined);
       server.once('listening',()=>orchestration?.start());
     }
   }

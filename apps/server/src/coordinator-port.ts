@@ -39,6 +39,7 @@ interface Attachment {
   scheduling: SchedulingPolicy;
   grant: WorkerAuthorization;
   timeoutMs?: number;
+  onOutputReady?: () => void;
 }
 
 function receipt(c: WorkerCommand, expected: SchedulingPolicy['mode'], row: ManagedOperationResponse|null): Receipt {
@@ -139,7 +140,7 @@ export function attachCoordinator(store: CoreStore, manager: ManagedAgentManager
   coordinator=new Coordinator({
     projectId,actorId:owner.id,database:input.database,catalog:input.catalog,host,
     scheduling:input.scheduling,timeoutMs:input.timeoutMs,
-    subscribe:notice=>store.subscribe(notice),
+    subscribe:notice=>store.subscribe(notice),onOutputReady:input.onOutputReady,
     authorize:async ({actorId,command},signal)=>actorId===owner.id && command.projectId===projectId &&
       command.kind!=='action' && !!command.fence && (await fresh(signal)).id===owner.id,
   });

@@ -250,3 +250,62 @@ test('controlled site, exact Ink correction, restart, independent proof and prot
   assert.equal(x.count('studio','thread/resume'),1);
   t.diagnostic('Synthetic stdio | studio 3 starts, 1 resume | independent inspector 1 start, 1 interrupt | protected height failed on revision 2');
 });
+
+test('opted-in consumer pins and independently measures reviewed output with no connected client',
+  {timeout:120000},async t=>{
+  const x=await lab(t,{html:[original,revised,regression].map(sha),flags:'controlled-site',
+    reviewedOutputs:'publish-and-verify'});
+  const source=join(x.root,'studio','site.html');
+  writeFileSync(source,original);
+  async function unattended(eventType:string,order:()=>Promise<unknown>){
+    // Observe Core's post-commit hook. No HTTP status, subscription, publish
+    // or verification request is made while the worker and verifier run.
+    let unsubscribe=()=>{},timer:NodeJS.Timeout|undefined;
+    const committed=new Promise<void>((resolve,reject)=>{
+      unsubscribe=x.store.subscribe(e=>{if(e.type===eventType&&e.projectId===x.projectId)resolve();});
+      timer=setTimeout(()=>reject(Error('missing committed '+eventType)),40000);
+    });
+    try{await Promise.all([order(),committed]);}finally{unsubscribe();clearTimeout(timer);}
+    return x.status();
+  }
+  const s=await unattended('surface.created',()=>x.order('check',{kind:'start',capability:'website'}));
+  assert.equal(s.outputPolicy,'publish-and-verify');
+  assert.equal(s.tasks[0]?.status,'reviewing');
+  assert.equal(s.tasks[0]?.acceptedBy,null);
+  assert.equal(s.artifacts[0]?.htmlSha256,sha(original));
+  const observed=selected(s,'check');
+  const captured=await x.req('/intents/capture',{requestId:'initial',expectedProjectRevision:s.projectRevision,
+    expectedSurfaceRevision:0,manifestSha256:s.artifacts[0]?.artifact.sha256,target:{kind:'semantic',semanticId:'continue'}});
+  assert.equal(captured.code,201,JSON.stringify(captured.body));
+  const {capture}=captured.body;
+  const correction=await x.req('/intents/correct',{requestId:'exact',captureId:capture.captureId,selection:capture.selection,
+    channel:'text',final:true,text:"Set width to 164px; don't change the height."});
+  assert.equal(correction.body.result.status,'proposed',JSON.stringify(correction.body.result));
+  const {requirement}=correction.body.proposal;
+  const approval=await x.req('/intents/requirements/'+requirement.id+'/approve',
+    {requestId:'confirm',planHash:requirement.spec.planHash});
+  assert.equal(approval.code,200,JSON.stringify(approval.body));
+  const {review}=(await x.status()).requirements[0]!;
+  const pass=await unattended('intent.verificationRecorded',()=>x.order('wider',
+    {kind:'queue',workerId:'studio',capability:'revise',observed,review}));
+  assert.equal(pass.artifacts[1]?.htmlSha256,sha(revised));
+  assert.equal(pass.tasks[1]?.phase,'verified',JSON.stringify(pass.tasks));
+  const id=pass.tasks[1]?.evidence?.verificationId;
+  assert(id);
+  const readback=await x.req('/intents/verifications/'+id);
+  assert.deepEqual(readback.body.verification.report.checks.map((c:any)=>c.actual),[164,44,212]);
+  writeFileSync(source,regression);
+  const fail=await unattended('intent.verificationRecorded',()=>x.order('later',
+    {kind:'start',capability:'rebuild',after:['wider']}));
+  assert.equal(fail.tasks[1]?.phase,'regressed');
+  assert.equal(fail.tasks[2]?.status,'blocked');
+  assert.deepEqual(fail.tasks[2]?.evidence?.issues,['height']);
+  assert.deepEqual(fail.outputReservations.map(v=>v.kind),['publish','publish','verify','publish','verify']);
+  await x.restart();
+  const restored=await x.status();
+  assert.deepEqual(restored.outputReservations,fail.outputReservations);
+  assert.deepEqual(restored.tasks[2]?.evidence,fail.tasks[2]?.evidence);
+  assert.equal(x.store.getEvents(x.projectId,0).events.filter(e=>e.type==='intent.verificationRecorded').length,2);
+  assert.equal(x.count('studio','turn/start'),3);
+  t.diagnostic('3 unattended fixture pins, 2 independent verifications, 1 protected regression, no browser client');
+});
