@@ -53,6 +53,9 @@ function unavailable(reason:Unavailable['reason']):Unavailable {
   return {status:'unavailable',reason,inference:'NOT RUN'};
 }
 
+// The diagnostic is fixed at this boundary; never classify an exception by its message.
+class OwnerCredentialPolicyError extends Error {}
+
 function parse(raw:unknown):NativePlan {
   const obj=asObject(jsonObject(raw));
   onlyKeys(obj,['version','enabled','projectId','ownerId','authScope','corePath','database','stateDirectory','workers','budget','connector']);
@@ -65,7 +68,7 @@ function parse(raw:unknown):NativePlan {
     'unitsPerInstruction','maxProviderUnits','expiresAt']);
   // A descriptor can identify the funding policy, never supply a key. Missing
   // or shared credentials cannot silently fall back to Merlin's operator.
-  if(connector.credentialSource!=='owner-api-key')throw Error('owner_api_key_required');
+  if(connector.credentialSource!=='owner-api-key')throw new OwnerCredentialPolicyError('owner_api_key_required');
   const budget=asObject(obj.budget);
   if('mode' in budget)throw Error('invalid_plan');
   for(const rawWorker of obj.workers){
@@ -142,12 +145,25 @@ function inspect(plan:NativePlan) {
   } finally {db.close();}
 }
 
-export function preflightNativeHost(raw?:unknown):NativePreflight {
-  if(!raw||asDisabled(raw))return unavailable('disabled');
+type NativeDiagnostic='disabled'|'owner_api_key_required'|'invalid_plan'|'local_installation_invalid'|'operator_authorization_required';
+
+/** Local CLI diagnostic, not a provider/identity proof. It exposes only a
+ * fixed category, never an exception message, storage path or account detail. */
+export function diagnoseNativeHost(raw?:unknown):{result:NativePreflight;diagnostic:NativeDiagnostic} {
+  if(!raw||asDisabled(raw))return {result:unavailable('disabled'),diagnostic:'disabled'};
+  let plan:NativePlan;
+  try {plan=parse(raw);}
+  catch(error){
+    return {result:unavailable('configuration'),diagnostic:error instanceof OwnerCredentialPolicyError
+      ?'owner_api_key_required':'invalid_plan'};
+  }
   try {
-    const plan=parse(raw);
-    return {status:'configured',mode:'live',workers:plan.workers.length,resume:inspect(plan),operator:'required',inference:'NOT RUN'};
-  }catch{return unavailable('configuration');}
+    return {result:{status:'configured',mode:'live',workers:plan.workers.length,resume:inspect(plan),
+      operator:'required',inference:'NOT RUN'},diagnostic:'operator_authorization_required'};
+  }catch{return {result:unavailable('configuration'),diagnostic:'local_installation_invalid'};}
+}
+export function preflightNativeHost(raw?:unknown):NativePreflight {
+  return diagnoseNativeHost(raw).result;
 }
 function asDisabled(raw:unknown){return typeof raw==='object'&&raw!==null&&(raw as {enabled?:unknown}).enabled===false;}
 
