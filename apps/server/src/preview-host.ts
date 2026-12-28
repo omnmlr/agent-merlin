@@ -155,6 +155,7 @@ export class WorkspacePreviewHost {
       if(prepared.replay)return prepared.replay;
       if(!isolated(this.#root,captured.workspaceRoot)||!isolated(this.#root,captured.privateStateRoot))
         fail(503,'preview_staging_unsafe','Preview staging must be separate from worker workspace and private session storage');
+      this.#store.orchestration.authorizePublication(projectId,who.id,captured.lineage,captured.bytes);
       try{
         const published=this.#stage(projectId,prepared.revision,captured.bytes);
         const base=makePreviewSurface(this.#publisher,published.pin,{surfaceId:MANAGED_PREVIEW_SURFACE_ID,title:'Managed worker preview'});

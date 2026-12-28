@@ -9,8 +9,8 @@ parser rejects the scheduler's new fence field. The test demonstrates that
 actual mismatch without issuing an HTTP mutation.
 
 The new explicit `scheduled-fixture-v2` protocol is intentionally narrower:
-one registered synthetic checkpoint worker/resource, fixed template, exact
-session, current generation/binding/deadline, prior-turn identity, and
+one registered synthetic checkpoint worker/resource and exact `checkpoint` capability, fixed template, exact
+session, immutable scheduler grant UUID and current generation/binding/deadline, prior-turn identity, and
 open, submit or exact interrupt only. It rejects all other instructions,
 tools, selections, review fields, and command types; no path or credential
 parameters exist. Current owner/tenant/project authority and the exact
@@ -18,7 +18,7 @@ parameters exist. Current owner/tenant/project authority and the exact
 the trusted fixture host, not from a browser or provider. Both are checked
 before the atomic commit; expiry, local clock regression, unrelated
 predecessor, replay and bounded admission/interrupt counts fail closed.
-The small dedicated SQLite database fixes its immutable scope and allowance.
+The small dedicated SQLite database fixes its immutable scope, actual scheduler grant UUID and allowance. The trusted host takes the UUID and expiry from `Coordinator.lease()` before starting the coordinator; it refuses reopening a ledger with a different grant. A mismatched command cannot execute or read back a receipt, even if its shape is valid.
 There is no generic transport dispatch or actual provider cost.
 
 The complete strict command envelope, version, scope and fingerprint bind

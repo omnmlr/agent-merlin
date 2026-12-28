@@ -25,17 +25,18 @@ export interface IntentEvidenceHostConfig {
 }
 type Reauthorize=()=>Promise<Principal>;
 type Binding={projectId:string;ownerId:string;workerId:string;viewport:Readonly<Viewport>;allow:ReadonlySet<string>;targets:readonly RegisteredSemanticTarget[];digest:string};
-type TargetInput={kind:'coordinate';x:number;y:number}|{kind:'semantic';semanticId:string};
+type TargetInput={kind:'coordinate';x:number;y:number}|{kind:'semantic';semanticId:string}|
+  {kind:'ink';x:number;y:number;semanticId:string};
 const sha=(v:string|Uint8Array)=>createHash('sha256').update(v).digest('hex');
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function digest(v:unknown):string{if(!hex(v))fail(400,'invalid_intent_digest','Expected exact SHA-256 digest');return v;}
 function targetInput(raw:unknown,viewport:Viewport):TargetInput{
   const t=asObject(raw,'target');
   if(t.kind==='semantic'){onlyKeys(t,['kind','semanticId']);return {kind:'semantic',semanticId:id(t.semanticId,'semanticId')};}
-  if(t.kind==='coordinate'){
-    onlyKeys(t,['kind','x','y']);const {x,y}=t;
+  if(t.kind==='coordinate'||t.kind==='ink'){
+    onlyKeys(t,t.kind==='ink'?['kind','x','y','semanticId']:['kind','x','y']);const {x,y}=t;
     if(typeof x!=='number'||typeof y!=='number'||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=viewport.width||y>=viewport.height)fail(400,'invalid_intent_coordinate','Use coordinates in the registered CSS viewport');
-    return {kind:'coordinate',x,y};
+    return t.kind==='ink'?{kind:'ink',x,y,semanticId:id(t.semanticId,'semanticId')}:{kind:'coordinate',x,y};
   }
   fail(400,'invalid_intent_target','Use registered semantic ID or CSS viewport coordinate');
 }
@@ -113,14 +114,17 @@ export class IntentEvidenceHost {
     const requestFingerprint=fingerprint(jsonObject({requestId,expectedProjectRevision,expectedSurfaceRevision,manifestSha256,target}));
     const previous=this.#store.existingIntentCapture(projectId,who.id,requestId,requestFingerprint);
     if(previous)return {status:200,body:{capture:captureView(previous,true)}};
-    const semantic=target.kind==='semantic'?b.targets.find(t=>t.semanticId===target.semanticId):undefined;
-    if(target.kind==='semantic'&&!semantic)fail(400,'intent_target_unregistered','Semantic target is not registered by host');
+    const enrolled=this.#store.orchestration.enrolled(projectId);
+    const semantic=target.kind!=='coordinate'?b.targets.find(t=>t.semanticId===target.semanticId):undefined;
+    if((enrolled||target.kind!=='coordinate')&&!semantic)fail(400,'intent_target_unregistered','Semantic target is not registered by host');
     this.#enter();
     try{
       const {source,bundle,ChromiumEvidenceRuntime}=await this.#pin(b,expectedProjectRevision,expectedSurfaceRevision,manifestSha256);
       const current=await this.#fresh(projectId,who,reauthorize);
       if(current.digest!==b.digest)fail(409,'intent_setup_changed','Evidence setup changed');
-      const captureId=randomUUID(),setupBaseId='intent-setup-'+captureId,objectId=semantic?.objectId??'selected-'+captureId;
+      // Preserve the registered projection across builds for the compiler's
+      // existing requirement guards. Every observation still has a fresh ID.
+      const captureId=randomUUID(),setupBaseId='intent-setup-'+(enrolled?b.digest:captureId),objectId=semantic?.objectId??'selected-'+captureId;
       const setup:RuntimeSetup={setupId:setupBaseId,projectId,surfaceId:MANAGED_PREVIEW_SURFACE_ID,title:'Managed worker measured preview',bundle,pin:source.candidate,viewport:b.viewport,actions:[],chromiumPath:this.#chromiumPath};
       const driver=new ChromiumEvidenceRuntime(setup),signal=AbortSignal.timeout(30_000);
       try{
@@ -128,8 +132,10 @@ export class IntentEvidenceHost {
         if(target.kind==='semantic')await driver.captureSemantic(objectId,target.semanticId,signal);
         else await driver.captureAt(objectId,{x:target.x,y:target.y},signal);
         const selectedStableId=driver.anchors()[0]?.fingerprint.stableId,protectedTargets:Target[]=[];
+        if(target.kind==='ink' && selectedStableId!==target.semanticId)
+          fail(409,'intent_target_mismatch','The measured point is not the selected control');
         for(const t of b.targets){
-          const props=t.protect??[];if(!props.length)continue;
+          const props=t.protect??[];if(!enrolled&&!props.length)continue;
           let protectedId=t.objectId;
           if(t.semanticId===selectedStableId)protectedId=objectId;
           else await driver.captureSemantic(protectedId,t.semanticId,signal);
@@ -214,13 +220,21 @@ export class IntentEvidenceHost {
     if(segments.length===3&&segments[0]==='verifications'&&segments[2]==='review')return this.#review(projectId,who,b,id(segments[1],'verificationId'),raw,reauthorize);
     const body=asObject(raw);
     if(path==='correct'||path==='answer'){
-      onlyKeys(body,path==='correct'?['requestId','captureId','text']:['requestId','captureId','choiceId']);
+      const grounded=path==='correct' && this.#store.orchestration.enrolled(projectId);
+      onlyKeys(body,path==='correct'?['requestId','captureId','text',...(grounded?['channel','final','selection']:[])]:['requestId','captureId','choiceId']);
       const requestId=id(body.requestId,'requestId'),captureId=id(body.captureId,'captureId');
       const capture=this.#store.getIntentCapture(projectId,who.id,captureId);
+      if(grounded){
+        if((body.channel!=='voice' && body.channel!=='text')||body.final!==true)
+          fail(400,'final_required','Corrections require final typed or voice input');
+        const selected=protocolBoundary(sharedSelection,body.selection,'exact measured selection');
+        if(fingerprint(jsonObject(selected))!==fingerprint(jsonObject(capture.selection)))
+          fail(409,'stale_selection','Use the exact measured selection');
+      }
       if(capture.bindingDigest!==b.digest||!b.allow.has(capture.source.htmlSha256))fail(409,'intent_setup_changed','Capture no longer belongs to the reviewed fixture setup');
       const {compileIntent}=await import('@merlin/intent');await this.#fresh(projectId,who,reauthorize);
       const receipt=path==='correct'
-        ?this.#store.correctIntent(projectId,who.id,captureId,requestId,fingerprint(jsonObject(body)),str(body.text,'text',INTENT_CORRECTION_MAX_CHARS),compileIntent)
+        ?this.#store.correctIntent(projectId,who.id,captureId,requestId,fingerprint(jsonObject(body)),str(body.text,'text',INTENT_CORRECTION_MAX_CHARS),compileIntent,grounded&&body.channel==='voice'?'voice':'text')
         :this.#store.answerIntent(projectId,who.id,captureId,requestId,fingerprint(jsonObject(body)),digest(body.choiceId),compileIntent);
       return {status:receipt.replayed?200:201,body:receipt};
     }

@@ -176,3 +176,42 @@ test('a mixed transport directory or absent policy grants no dispatch', async t 
   assert.equal((await e.run()).reason, 'refresh_required');
   assert.equal(host.calls.length, 0);
 });
+
+test('an oversized order cannot starve fitting work or open a session just to reject input',async t=>{
+  const {open,host}=lane(t,{maxInputBytes:6});
+  host.world.agents=host.world.agents.filter(a=>a.workerId!=='frontend');
+  const e=open();
+  t.after(()=>e.close());
+  await e.refresh();
+  await send(e,1,'code','too large');
+  await send(e,2,'film','small');
+  await e.run();
+  assert.deepEqual(host.calls.map(c=>c.kind),['submit']);
+  assert.equal(host.calls[0].prompt,'small');
+  assert.equal(e.snapshot().schedule.inputBytes,5);
+  assert.equal(e.next().reason,'input_budget');
+});
+
+test('fresh status reads validate state and deadline without repeated journal growth',async t=>{
+  const {open,host,setTime}=lane(t);
+  const e=open();
+  t.after(()=>e.close());
+  await e.refresh();
+  const before=e.trace().length;
+  const read=host.read.bind(host);
+  let calls=0;
+  host.read=()=>{calls++;return read();};
+  for(let i=1;i<=80;i++){setTime(1000+i);await e.refresh();}
+  assert.equal(e.trace().length,before);
+  assert.equal(e.status().observedAt,1080);
+  assert.equal(calls,80);
+  host.world.cursor++;
+  await e.refresh();
+  assert.equal(e.trace().length,before+1);
+  setTime(10_999);
+  await e.refresh();
+  setTime(11_000);
+  await send(e,1);
+  await e.run();
+  assert.equal(host.calls.length,0);
+});

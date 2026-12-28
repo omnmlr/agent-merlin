@@ -108,6 +108,7 @@ const agent = z.object({
     itemType: z.enum(['agentMessage', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'plan', 'webSearch']),
   }).optional(),
   reviewIds: z.array(opaque).max(100).optional(),
+  threadTotalTokens: rev.optional(),
   queue: z.array(z.object({ id, status: z.enum(['queued', 'dispatching', 'uncertain']) })).max(20),
 });
 export type Agent = z.infer<typeof agent>;

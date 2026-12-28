@@ -111,7 +111,7 @@ export function interpret(text: string, objectId: string, objects: Objects) {
     m = /^make (?:it|this) (\d+(?:\.\d+)?)(?:\s*px| pixels?)? (wide|tall|high)$/i.exec(s);
     if (m) return [reading(change(/^wide$/i.test(m[2]!) ? 'width' : 'height', m[1]!))];
 
-    m = /^make (?:it|this) (?:(\d+)(?:\s*px| pixels?)? )?(bigger|larger|smaller|wider|narrower|taller|shorter)$/i.exec(s);
+    m = /^(?:make (?:it|this)|(?:it|this) should be) (?:(\d+)(?:\s*px| pixels?)? )?(bigger|larger|smaller|wider|narrower|taller|shorter)$/i.exec(s);
     if (m) {
       const kind = m[2]!;
       const direction = /smaller|narrower|shorter/i.test(kind) ? -1 : 1;

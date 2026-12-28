@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {Coordinator} from '@merlin/intelligence';
@@ -20,14 +21,15 @@ const observed=(task)=>({jobId:task.jobId,sessionId:task.sessionId,threadId:task
 function setup(t){
  const path=temporary(t),journal=join(path,'journal.sqlite'),ledger=join(path,'fixture.sqlite');
  let now=1000,owner=true,c,host,db,loss=false,dispatches=0,last;
- const options=()=>({enabled:true,mode:'local-synthetic',db,scope,expiresAt:61000,maxAdmissions:4,maxInterrupts:2,
+ const options=()=>({enabled:true,mode:'local-synthetic',db,scope,grantId:c.lease().grantId,expiresAt:c.lease().expiresAt,maxAdmissions:4,maxInterrupts:2,
   now:()=>now,currentOwner:s=>owner&&JSON.stringify(s)===JSON.stringify(scope),currentFence:command=>c?.current(command)===true});
  async function open(){
-  db=new DatabaseSync(ledger);host=new ScheduledFixtureHost(options());
+  db=new DatabaseSync(ledger);
   const transport={actorId:scope.actorId,projectId:scope.projectId,read:s=>host.read(s),lookup:(cmd,s)=>host.lookup(cmd,s),
    execute(cmd,s){dispatches++;last=structuredClone(cmd);const receipt=host.execute(cmd,s);if(loss&&cmd.kind==='submit'){loss=false;throw Error('synthetic lost response');}return receipt;}};
   c=new Coordinator({projectId:scope.projectId,actorId:scope.actorId,database:journal,catalog,host:transport,scheduling,now:()=>now,
    authorize:()=>owner,subscribe:notice=>host.subscribe(notice)});
+  host=new ScheduledFixtureHost(options());
   await c.start();await c.settled();return c;
  }
  async function close(){if(c){await c.close();c=undefined;}if(db){db.close();db=undefined;}}
@@ -36,21 +38,28 @@ function setup(t){
 }
 
 test('exact scheduled fixture wire v2 accepts the actual fenced command, v1 preserves its rejection',()=>{
- const raw={kind:'open',requestId:'1'.repeat(64),jobId:'job',projectId:'studio',projectRevision:0,basis:'2'.repeat(64),workerId,
-  fence:{generation:1,binding:'3'.repeat(64),workerId,resource,expiresAt:61000}};
+ const grantId=randomUUID();
+ const raw={kind:'open',capability:'checkpoint',requestId:'1'.repeat(64),jobId:'job',projectId:'studio',projectRevision:0,basis:'2'.repeat(64),workerId,
+  fence:{grantId,generation:1,binding:'3'.repeat(64),workerId,resource,expiresAt:61000}};
  const result=scheduledFixtureWire(scope,raw);
  assert.equal(result.wire.schema,'scheduled-fixture-v2');assert.deepEqual(result.wire.command.fence,raw.fence);assert.throws(()=>fixtureReceiptWire(raw,'studio'),/fence/);
- assert.throws(()=>scheduledFixtureWire(scope,{...raw,review:{}}));assert.throws(()=>scheduledFixtureWire({...scope,projectId:'other'},raw));
+ assert.throws(()=>scheduledFixtureWire(scope,{...raw,review:{}}));
+ assert.throws(()=>scheduledFixtureWire(scope,{...raw,capability:'website'}));
+ const {capability:omittedCapability,...withoutCapability}=raw;
+ assert.throws(()=>scheduledFixtureWire(scope,withoutCapability));assert.throws(()=>scheduledFixtureWire({...scope,projectId:'other'},raw));
  assert.notEqual(result.fingerprint,scheduledFixtureWire(scope,{...raw,fence:{...raw.fence,generation:2}}).fingerprint);
+ assert.notEqual(result.fingerprint,scheduledFixtureWire(scope,{...raw,fence:{...raw.fence,grantId:randomUUID()}}).fingerprint);
+ const {grantId:omitted,...incomplete}=raw.fence;
+ assert.throws(()=>scheduledFixtureWire(scope,{...raw,fence:incomplete}));
 });
 
 test('real Coordinator commits fixed synthetic task, lost ack recovers original durable receipt on reopen without replay, explicit owner acceptance',async t=>{
  const f=setup(t);let c=await f.open();f.lose();
  await c.order(order(1,start),async()=>true);await c.settled();
  let status=await c.status();assert.equal(status.tasks[0].status,'uncertain');assert.equal(f.dispatches(),2);
- const original=f.last();assert.equal(original.kind,'submit');assert.equal(original.previousTurnId,null);
+ const original=f.last();const grant=c.lease().grantId;assert.equal(original.capability,'checkpoint');assert.equal(original.fence.grantId,grant);assert.equal(original.kind,'submit');assert.equal(original.previousTurnId,null);
  const historical=f.host().lookup(original,signal());assert.equal(historical.status,'accepted');assert.equal(f.host().lookup({...original,basis:'f'.repeat(64)},signal()).status,'unknown');
- await f.close();c=await f.open();await c.settled();
+ await f.close();c=await f.open();await c.settled();assert.equal(c.lease().grantId,grant);
  status=await c.status();const active=status.tasks[0];assert.equal(active.status,'running');assert.equal(f.dispatches(),2);
  const proof=f.host().observeTerminal(identity(active));assert.equal(proof.terminal,'completed');
  await c.settled();const review=(await c.status()).tasks[0];assert.equal(review.status,'reviewing');assert.deepEqual(f.host().terminalEvidence(identity(active)),proof);
@@ -85,12 +94,22 @@ test('arbitrary prompt, rejected owner/fence, stale predecessor and exhausted gr
 test('host independently enforces exact predecessor, immutable receipt and finite admission ceiling',()=>{
  const db=new DatabaseSync(':memory:');try{
   let expected=null,now=1000,owner=true;
-  const host=new ScheduledFixtureHost({enabled:true,mode:'local-synthetic',db,scope,expiresAt:2000,maxAdmissions:2,maxInterrupts:1,
-   now:()=>now,currentOwner:()=>owner,currentFence:c=>scheduledFixtureWire(scope,c).fingerprint===expected});
-  const common={projectId:'studio',projectRevision:0,jobId:'job',basis:'a'.repeat(64),fence:{generation:1,binding:'b'.repeat(64),workerId,resource,expiresAt:2000}};
+  const grantId=randomUUID(),foreignGrant=randomUUID();
+  const options={enabled:true,mode:'local-synthetic',db,scope,grantId,expiresAt:2000,maxAdmissions:2,maxInterrupts:1,
+   now:()=>now,currentOwner:()=>owner,currentFence:c=>scheduledFixtureWire(scope,c).fingerprint===expected};
+  const host=new ScheduledFixtureHost(options);
+  assert.throws(()=>new ScheduledFixtureHost({...options,grantId:foreignGrant}),/fixture_grant_changed/);
+  const common={projectId:'studio',projectRevision:0,jobId:'job',capability:'checkpoint',basis:'a'.repeat(64),fence:{grantId,generation:1,binding:'b'.repeat(64),workerId,resource,expiresAt:2000}};
   const run=c=>{expected=scheduledFixtureWire(scope,c).fingerprint;return host.execute(c,signal());};
   const opened={...common,kind:'open',workerId,requestId:'1'.repeat(64)};
+  const wrongGrant={...opened,fence:{...opened.fence,grantId:foreignGrant}};
+  assert.deepEqual(run(wrongGrant),{status:'rejected',requestId:opened.requestId,code:'stale'});
+  assert.equal(host.read(signal()).cursor,0);
+  assert.equal(host.lookup(wrongGrant,signal()).status,'unknown');
+  assert.deepEqual(host.execute({...opened,capability:'website'},signal()),{status:'rejected',requestId:opened.requestId,code:'invalid'});
+  assert.equal(host.read(signal()).cursor,0);
   assert.equal(run(opened).status,'accepted');
+  assert.equal(host.lookup(wrongGrant,signal()).status,'unknown');
   const submit={...common,kind:'submit',sessionId:'checkpoint-session',threadId:'checkpoint-thread',prompt:FIXTURE_CHECKPOINT,target:null,selection:null,previousTurnId:'wrong',requestId:'2'.repeat(64)};
   assert.deepEqual(run(submit),{status:'rejected',requestId:submit.requestId,code:'stale'});
   const accepted={...submit,previousTurnId:null,requestId:'3'.repeat(64)};
@@ -108,11 +127,11 @@ test('host independently enforces exact predecessor, immutable receipt and finit
 test('revocation during last host fence check and expiry during admission fail before durable effect',()=>{
  for(const change of ['revoke','expire']){
   const db=new DatabaseSync(':memory:');try{
-   let owner=true,now=1000,checks=0;
-   const host=new ScheduledFixtureHost({enabled:true,mode:'local-synthetic',db,scope,expiresAt:2000,maxAdmissions:2,maxInterrupts:1,
+   let owner=true,now=1000,checks=0;const grantId=randomUUID();
+   const host=new ScheduledFixtureHost({enabled:true,mode:'local-synthetic',db,scope,grantId,expiresAt:2000,maxAdmissions:2,maxInterrupts:1,
     now:()=>now,currentOwner:()=>owner,currentFence:()=>{if(++checks===1){if(change==='revoke')owner=false;else now=2000;}return true;}});
-   const c={kind:'open',requestId:'1'.repeat(64),projectId:'studio',projectRevision:0,jobId:'job',basis:'a'.repeat(64),workerId,
-    fence:{generation:1,binding:'b'.repeat(64),workerId,resource,expiresAt:2000}};
+   const c={kind:'open',capability:'checkpoint',requestId:'1'.repeat(64),projectId:'studio',projectRevision:0,jobId:'job',basis:'a'.repeat(64),workerId,
+    fence:{grantId,generation:1,binding:'b'.repeat(64),workerId,resource,expiresAt:2000}};
    assert.equal(host.execute(c,signal()).status,'rejected');owner=true;
    assert.equal(host.lookup(c,signal()).status,'unknown');assert.equal(host.read(signal()).agents.length,0);assert.equal(host.read(signal()).cursor,0);
   }finally{db.close();}

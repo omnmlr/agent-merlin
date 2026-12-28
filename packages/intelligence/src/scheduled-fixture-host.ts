@@ -7,16 +7,18 @@ import type { Command, Host, Receipt } from './types.ts';
 /** Private opt-in synthetic checkpoint fixture only; no Core route,
  * provider, subprocess, shell, arbitrary instructions or real artifacts. */
 export const FIXTURE_CHECKPOINT = 'Check the fixed synthetic workspace checkpoint';
-const WORKER = 'checkpoint-worker', RESOURCE = 'fixture-workspace';
+const WORKER = 'checkpoint-worker', RESOURCE = 'fixture-workspace', CAPABILITY = 'checkpoint';
 const SESSION = 'checkpoint-session', THREAD = 'checkpoint-thread';
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.int().nonnegative();
 const opaque = z.string().min(1).max(180).regex(/^[^\x00-\x1f\x7f]+$/);
 const scope = z.strictObject({ tenantId:id, projectId:id, actorId:id });
 export type FixtureScope = Readonly<z.infer<typeof scope>>;
-const fence = z.strictObject({ generation:z.int().positive(), binding:hash, workerId:z.literal(WORKER),
+const grantId = z.uuid(); // Scheduler creates an immutable UUID with its first journal generation.
+const fence = z.strictObject({ grantId,generation:z.int().positive(), binding:hash, workerId:z.literal(WORKER),
   resource:z.literal(RESOURCE), expiresAt:z.int().positive() });
-const base = { requestId:hash,jobId:id,projectId:id,projectRevision:revision,basis:hash,fence };
+const base = { requestId:hash,jobId:id,projectId:id,projectRevision:revision,basis:hash,
+  capability:z.literal(CAPABILITY),fence };
 const session = { sessionId:z.literal(SESSION),threadId:z.literal(THREAD) };
 const command = z.discriminatedUnion('kind',[
   z.strictObject({...base,kind:z.literal('open'),workerId:z.literal(WORKER)}),
@@ -25,7 +27,7 @@ const command = z.discriminatedUnion('kind',[
   z.strictObject({...base,...session,kind:z.literal('interrupt'),expectedTurnId:opaque}),
 ]);
 type FixedCommand = z.infer<typeof command>;
-const limits = z.strictObject({ scope,expiresAt:z.int().positive(),maxAdmissions:z.int().min(1).max(32),
+const limits = z.strictObject({ scope,grantId,expiresAt:z.int().positive(),maxAdmissions:z.int().min(1).max(32),
   maxInterrupts:z.int().min(1).max(8) });
 type Config = z.infer<typeof limits>;
 type FixedReceipt = Extract<Receipt,{status:'accepted'}>;
@@ -54,7 +56,7 @@ const terminalIdentity=z.strictObject({requestId:hash,jobId:id,sessionId:z.liter
 const terminalSchema=terminalIdentity.extend({schema:z.literal('synthetic-checkpoint-v2'),receiptFingerprint:hash,terminal:z.enum(['completed','interrupted']),cursor:z.int().positive()});
 export interface ScheduledFixtureOptions {
   enabled:true;mode:'local-synthetic';db:DatabaseSync;scope:FixtureScope;
-  expiresAt:number;maxAdmissions:number;maxInterrupts:number;
+  grantId:string;expiresAt:number;maxAdmissions:number;maxInterrupts:number;
   /** Trusted synchronous host callbacks, never browser or model authorization. */
   currentOwner:(s:FixtureScope)=>boolean;
   currentFence:(c:Command)=>boolean;
@@ -76,7 +78,7 @@ export class ScheduledFixtureHost implements Host {
   #listener?: (event:Event)=>void;
   constructor(o:ScheduledFixtureOptions){
     check(o.enabled===true&&o.mode==='local-synthetic'&&typeof o.currentOwner==='function'&&typeof o.currentFence==='function','fixture_host_disabled');
-    const config=limits.parse(parseJson({scope:o.scope,expiresAt:o.expiresAt,maxAdmissions:o.maxAdmissions,maxInterrupts:o.maxInterrupts}));
+    const config=limits.parse(parseJson({scope:o.scope,grantId:o.grantId,expiresAt:o.expiresAt,maxAdmissions:o.maxAdmissions,maxInterrupts:o.maxInterrupts}));
     this.#config=Object.freeze({...config,scope:Object.freeze(config.scope)});
     this.actorId=config.scope.actorId;this.projectId=config.scope.projectId;this.#db=o.db;this.#owner=o.currentOwner;this.#fence=o.currentFence;this.#clock=o.now??Date.now;
     this.#tx(()=>{
@@ -116,7 +118,7 @@ export class ScheduledFixtureHost implements Host {
     const r=recordSchema.parse(JSON.parse(String(row.body)));
     const {wire,fingerprint}=scheduledFixtureWire(this.#config.scope,r.wire.command);
     check(r.wire.schema===wire.schema&&digest(r.wire)===digest(wire)&&r.fingerprint===fingerprint&&row.fingerprint===fingerprint&&
-      row.kind===wire.command.kind&&wire.command.requestId===requestId,'fixture_receipt_binding');
+      row.kind===wire.command.kind&&wire.command.requestId===requestId&&wire.command.fence.grantId===this.#config.grantId,'fixture_receipt_binding');
     const receipt=r.receipt;
     check(receipt.status==='accepted'&&receipt.requestId===requestId,'fixture_receipt_identity');
     const a=parseAgent(receipt.agent,this.projectId),c=wire.command;
@@ -129,7 +131,9 @@ export class ScheduledFixtureHost implements Host {
   lookup(raw:Command,signal:AbortSignal):Receipt {
     try{
       signal.throwIfAborted();if(!this.#authorized())return unknown();
-      const original=scheduledFixtureWire(this.#config.scope,raw),saved=this.#record(original.wire.command.requestId);
+      const original=scheduledFixtureWire(this.#config.scope,raw);
+      if(original.wire.command.fence.grantId!==this.#config.grantId)return unknown();
+      const saved=this.#record(original.wire.command.requestId);
       return saved&&saved.fingerprint===original.fingerprint&&this.#authorized()?structuredClone(saved.receipt):unknown();
     }catch{return unknown();}
   }
@@ -141,7 +145,7 @@ export class ScheduledFixtureHost implements Host {
       const result=this.#tx(()=>{
         const {workspace:w,at}=this.#state(),now=this.#now(at);
         if(signal.aborted||!this.#authorized()||!permitted(()=>this.#fence(structuredClone(c))))return {receipt:rejected(c.requestId,'denied')};
-        if(c.fence.expiresAt!==this.#config.expiresAt||c.projectRevision!==w.project.revision||
+        if(c.fence.grantId!==this.#config.grantId||c.fence.expiresAt!==this.#config.expiresAt||c.projectRevision!==w.project.revision||
           (c.kind!=='interrupt'&&now>=this.#config.expiresAt))return {receipt:rejected(c.requestId,'stale')};
         // A duplicate or ambiguous admission never executes again. Lookup is
         // the only path for authoritative historical reconciliation.

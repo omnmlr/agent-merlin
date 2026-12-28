@@ -1,5 +1,6 @@
 import type { Job, State } from './types.ts';
 import { publicationOf } from './managed.ts';
+import { queueIssue } from './agenda.ts';
 
 export type TaskStatus = 'queued' | 'running' | 'waiting' | 'blocked' | 'reviewing' | 'completed'
   | 'failed' | 'cancelled' | 'uncertain';
@@ -19,13 +20,15 @@ function status(s: State, j: Job, fresh: boolean): TaskStatus {
 
 /** Immutable journal projection. No prompt, command text, arbitrary markup, or URL. */
 export function checkpoint(s: State, j: Job, fresh = true) {
+  const issue=queueIssue(s,j);
   const p = publicationOf(s, j);
   const current = s.workspace?.surfaces.find(v => v.id === p?.surfaceId);
   const worker = s.workspace?.agents.find(a => a.sessionId === j.sessionId);
   const turn = worker?.activeTurnId === j.turnId && worker?.threadId === j.threadId;
   return {
     jobId: j.id, skill: j.request.kind === 'work' ? j.request.skill : j.request.capability,
-    status: status(s, j, fresh), phase: j.phase, reason: j.controlIssue ?? j.reason ?? null,
+    status: issue && issue!=='awaiting_predecessor' ? 'blocked' as const : status(s, j, fresh),
+    phase: j.phase, reason: j.controlIssue ?? j.reason ?? issue ?? null,
     workerId: j.assignment?.workerId ?? null, sessionId: j.sessionId ?? null, threadId: j.threadId ?? null,
     turnId: j.turnId ?? null, predecessor: j.managed?.predecessor ?? null, after: j.after, blockedBy: j.blockedBy ?? [],
     terminal: j.managed?.terminal ?? null, admissionId: j.managed?.admissionId ?? null,
@@ -57,9 +60,9 @@ export interface TaskChange {
   task: Checkpoint;
 }
 
-export function recap(tasks: Checkpoint[], fresh: boolean) {
+export function recap(tasks: Checkpoint[], fresh: boolean, decisions:readonly {kind:'clarification'|'plan-review'}[] = []) {
   if (!fresh) return 'The workspace needs a fresh read. Task details are last observed.';
-  if (!tasks.length) return 'No managed tasks have been requested.';
+  if (!tasks.length && !decisions.length) return 'No managed tasks have been requested.';
   const problems = tasks.filter(t => ['blocked', 'failed', 'uncertain'].includes(t.status));
   const active = tasks.filter(t => t.status === 'running');
   const reviewing = tasks.filter(t => t.status === 'reviewing');
@@ -72,6 +75,9 @@ export function recap(tasks: Checkpoint[], fresh: boolean) {
       'Revision ' + first.evidence.revision + ' failed a protected check.' :
       first.jobId + ' is ' + first.status + '.');
   }
+  if (decisions.length) lines.push(decisions.length + ' owner decision' + (decisions.length===1?'':'s') + ' pending (' +
+    decisions.filter(d=>d.kind==='clarification').length + ' clarification, ' +
+    decisions.filter(d=>d.kind==='plan-review').length + ' plan review).');
   if (active.length) lines.push('Working on ' + active.slice(0,3).map(t => t.jobId).join(', ') +
     (active.length > 3 ? ' and ' + (active.length - 3) + ' more.' : '.'));
   if (reviewing.length) lines.push('Review needed for ' + reviewing[0]!.jobId + '.');

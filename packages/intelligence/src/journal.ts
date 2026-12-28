@@ -148,6 +148,13 @@ export class Journal {
     }
     mutate(next);
     if (next.schedule) check(next.jobs.length <= next.schedule.policy.maxTasks, 'task_budget');
+    // Status polling still revalidates the complete canonical view, including
+    // grant expiry. A newer read time alone does not need a durable event.
+    if (next.schedule && !seen.length && (event==='observed'||event==='read_failed') &&
+      JSON.stringify({...next,changedAt:this.#state.changedAt,observedAt:this.#state.observedAt})===JSON.stringify(this.#state)) {
+      this.#state=next;
+      return;
+    }
     const revision = this.#revision + 1;
     const encoded = JSON.stringify(next);
     this.#db.exec('BEGIN IMMEDIATE');

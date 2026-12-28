@@ -9,6 +9,7 @@ import { Journal, flag } from './journal.ts';
 import { reserve, schedulingPolicy } from './scheduler.ts';
 import { parseManagedFacts, recordOrder, type ManagedOrder } from './managed.ts';
 import { checkpoint, recap } from './checkpoint.ts';
+import { reserveOutput } from './outputs.ts';
 import { approvalBasis, compileObserved, replay, type Capture, type Compilation } from './proof.ts';
 import { applyReceipt, validateReceipt } from './receipts.ts';
 import type { Command, Host, Next, Options, Receipt, State } from './types.ts';
@@ -55,7 +56,13 @@ export class Intelligence {
       mode: s.schedule?.policy.mode, nextSeq: s.lastUserSeq + 1, taskCursor: this.#db.taskCursor,
       coreCursor: view.cursor, refreshRequired: view.refreshRequired, observedAt: view.observedAt,
       budget: view.budget, next: view.next, agents: view.agents, tasks, unresolved: view.unresolvedRequests,
-      artifacts: view.publications ?? [], requirements: view.pins ?? [], recap: recap(tasks, !view.refreshRequired) });
+      outputReservations:s.schedule?.outputs??[], artifacts: view.publications ?? [],
+      requirements: view.pins ?? [], pendingDecisions:view.pendingDecisions??[],
+      recap: recap(tasks, !view.refreshRequired, view.pendingDecisions??[]) });
+  }
+  reserveOutput() {
+    check(!this.#closed && !this.#busy, 'admission_busy');
+    return this.#fresh ? reserveOutput(this.#db) : null;
   }
   takeAlerts() {
     const alerts = structuredClone(this.#state.alerts);

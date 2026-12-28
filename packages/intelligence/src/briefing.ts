@@ -41,6 +41,7 @@ export function briefing(s: State, fresh: boolean, next: Next) {
       workerId: a.workerId, sessionId: a.sessionId, threadId: a.threadId, mode: a.mode,
       phase: a.phase, connection: a.connection, turn: a.activeTurnId, queued: a.queue.length,
       lastItem: a.activity, observedReviewRequests: a.reviewIds ?? [],
+      ...(a.threadTotalTokens !== undefined ? {threadTotalTokens: a.threadTotalTokens} : {}),
     })) ?? [],
     commitments,
     ...(w?.managed ? {
@@ -49,8 +50,18 @@ export function briefing(s: State, fresh: boolean, next: Next) {
         current: observed && !p.revoked && w.surfaces.some(v => v.id === p.surfaceId &&
           v.revision === p.artifact.revision && v.artifact?.id === p.artifact.id && v.artifact.sha256 === p.artifact.sha256),
       })),
-      pins: w.managed.approved.map(p => ({requirementId:p.requirementId, approvalEventId:p.approvalEventId,
-        objectId:p.objectId, surfaceId:p.surfaceId, baselineRevision:p.revision})),
+      pendingDecisions: observed ? w.managed.pendingDecisions ?? [] : [],
+      pins: w.managed.approved.map(p => {
+        const baselineAvailable=observed ? w.managed!.publications.some(pub=>!pub.revoked &&
+          pub.surfaceId===p.surfaceId && pub.artifact.revision===p.revision && pub.artifact.sha256===p.manifestSha256) : null;
+        return {requirementId:p.requirementId, approvalEventId:p.approvalEventId,
+          objectId:p.objectId, surfaceId:p.surfaceId, baselineRevision:p.revision, review:p, baselineAvailable,
+          verification:baselineAvailable ? w.managed!.verifications.find(v => v.requirementId === p.requirementId &&
+            v.approvalEventId===p.approvalEventId &&
+            w.managed!.publications.some(pub => !pub.revoked && pub.publicationEventId === v.publicationEventId &&
+              pub.surfaceId===p.surfaceId && w.surfaces.some(s => s.id === pub.surfaceId && s.revision === pub.artifact.revision &&
+                s.artifact?.id===pub.artifact.id && s.artifact?.sha256 === pub.artifact.sha256))) ?? null : null};
+      }),
     } : {}),
     constraints: s.protections.map(f => ({ field: name(f), observedEqual: observed ? valueAt(s, f) === f.value : null })),
     requirements: s.intents.map(i => ({ id: i.id, status: i.status,
