@@ -1,7 +1,7 @@
 # Hack-mas submission gate (operator and reviewer)
 
 This page separates what a judge can reproduce today from what the operator must
-prove before submitting. The reference source is
+prove before submitting. The detailed historical source/build reference is
 [`7d2a1b4`](https://github.com/omnmlr/agent-merlin/commit/7d2a1b431ea09f09b08d573c6aa67de3ea178537)
 (main, 28 December 2026). No provider, account, billing, public deployment or
 submission was changed to prepare this record.
@@ -16,10 +16,25 @@ submission was changed to prepare this record.
    local-fixture confirmation.
 
 An independent real-browser review on 28 December reproduced these steps on the
-public v2 preview. This shows the central interaction without requesting
-credentials. It is browser-local editing, **not** a Codex run, Sprite, live model
-or live connector. Do not describe v2 as the newly built release. The newer
-source contains additional Ink, orchestration, voice and festive tests.
+historical public v2 preview. It showed a central interaction without requesting
+credentials: browser-local editing, **not** a Codex run, Sprite, live model or
+live connector. Since that review, a v3 publication has succeeded at the same
+URL; recheck the exact interaction on v3 before recording it. The newer
+repository source contains additional Ink, orchestration, voice and festive tests.
+
+### Public preview publication record
+
+A read-only hosting metadata check on 29 December 2026 (WAT) reported the same
+public URL, active access, and v3 as the latest successful published version.
+The saved site source commit is `a3920cf474cb246fc2ee1ec786bdb4574ea9713f`.
+Its saved tar archive records 24 files and 3,031,040 bytes, with archive digest
+`sha256:149cb56c95a8f98510602cdd98dac41c1b4e0f866f7c68d0aeb4829a932e51b0`.
+These are hosting-side metadata, not this repository's public build inventory:
+the archive byte count/hash are not directly comparable to the regular-file
+tree byte count/hash in CI. The source correspondence, current browser behavior
+and deployed bytes have not been independently requalified. No new deployment
+was performed in this review. Treat the public site as a fixture companion, not
+as an actual Sprite or connector endpoint.
 
 ## Exact source qualification
 
@@ -44,6 +59,16 @@ The ordinary authenticated web output was not substituted for the public output.
 This matches the earlier CI inventory at `02eeaae`. Identical file count and
 digest are build evidence; they are not proof of deployed bytes or a deployed
 live agent. No new static artifact was uploaded by this record.
+
+The latest independently verified repository source at this review was
+[PR 24 head `613fd9a`](https://github.com/omnmlr/agent-merlin/commit/613fd9a2026ac233b20603c097d8dd249b30996c),
+which passed [all 39 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52370074958/job/161983662662).
+GitHub's [comparison to merge `45b39d2`](https://github.com/omnmlr/agent-merlin/compare/613fd9a2026ac233b20603c097d8dd249b30996c...45b39d2bfe1561440cdcbc853d6c0c4c836d89dc)
+reported zero changed files. It adds owner-bound Codex quota observations,
+not a real Codex account or model operation. The separate natural [main push
+run](https://github.com/omnmlr/agent-merlin/actions/runs/52409421018) was still
+in progress at review; check its actual conclusion before citing a green main
+run or any new build inventory.
 
 ### Rebuild and qualify a separately approved static preview candidate
 
@@ -100,12 +125,77 @@ recording sequence and evidence plan, **not** a claim it is already qualified.
 | 15–40s: Point and speak | Circle a visible object or select it precisely, then ask for a correction using one short consented speech sample | Real native Deepgram connector used through the workflow; exact selected revision; observable agent result |
 | 40–65s: Verify | Review the proposed edit and independent actual measurements; approve and show the resulting revision | Real generated candidate, independently measured change, preserved constraint and approval |
 | 65–85s: Return after sleep/restart | Reopen the workspace and show the saved, correct decision and revision | Observe real persistent state across a supported sleep/wake or restart, not a simulated state reset |
-| 85–105s: Box (only if connected) | Archive the reviewed artifact into a dedicated folder and reopen the exact saved bytes | Exact native Box write and readback from the scoped folder, matching digest; no unrelated files accessed |
+| 85–105s: Box (only if proven) | Archive a current owner-approved artifact into a dedicated folder; after restart, recover that exact archive | Exact native Box write, persisted pin and readback from the scoped folder, matching digest; no unrelated files accessed. This is not restoration of a superseded design revision. |
 | 105–120s: Finish | Show the approved festive mode as personality / separate fun visual feature | Record the actual UI switching on and off; do not suggest a provider if it is a typed local command |
 
-A 90-second honest demo with real Sprite/Deepgram workflow is preferable to
-a two-minute demo pretending Box or other providers work. The extra sponsor
-beats are optional until truly demonstrated.
+The highest-value 90-second judge story is one continuous, demonstrated
+workflow, not partner logos. If the live workflow qualifies, record: 0–12s the
+real canvas and assignment; 12–28s a running agent on the authorized Sprite;
+28–45s exact-object direction, reviewed change and independent measurement;
+45–65s archive the current approved artifact, show the operation receipt and
+cut explicitly to the real restart; 65–83s read the same bytes through Box and
+compare SHA-256; 83–90s close on the result and source/demo links. Add a clear
+caption for any cut or elapsed time. Omit the Box beat unless the exact native
+archive/readback is verified; a real Sprite/connector agent is still required.
+
+Until that qualification, the honest 90-second *engineering preview* can show
+verified local selection/correction (0–15s), deterministic Core worker and
+independent measured result (15–45s), owner-reviewed fixture archive and
+retrieval across Core restart (45–75s), and links plus the separate infrastructure
+and finite native speech milestones (75–90s). Label each fixture segment visibly
+and do not splice it into native footage as a single live workflow. This fallback
+is product/engineering evidence, not proof of eligibility or the Box award.
+
+### Box evidence checklist
+
+The current source has two different contracts: the generic owner-approved
+Surface artifact routes in [SponsorHost](../apps/server/src/sponsor-host.ts)
+(`artifacts/approve`, `artifacts/archive`, `artifacts/retrieve`) and richer
+managed-preview routes (`artifacts/preview/*`) explicitly restricted to fixture
+mode. The public canvas and managed panel do not expose a native Box archive or
+restore UI. The [durable state](../apps/server/src/sponsor-state.ts) requires the
+exact current server-owned surface/artifact digest and marks superseded approvals
+as non-current. Retrieval of a current pinned artifact after restart is recovery,
+not rollback of a superseded historical design.
+
+Offline rehearsal (no provider account):
+
+1. Register a synthetic, non-sensitive artifact with a canonical current
+   surface digest/revision; approve that exact source as owner. Record SHA-256,
+   byte count and source revision. Reject changed bytes, foreign/viewer access
+   and caller-supplied folder override without dispatch.
+2. Archive once through the synthetic transport; record the exact request,
+   approval, pin and completed receipt, `provider=box`, `mode=fixture`,
+   `result=synthetic-fixture`, metadata verified. Assert exactly one synthetic
+   upload POST; duplicate attempts or uncertain replay must not emit another.
+3. Stop and restart actual local Core on the same durable database, not just
+   reload a browser. Recover the prior operation/pin/usage; retrieve with a new
+   read request and compare full bytes, length and SHA-256 against the canonical
+   artifact. Require `digestVerified=true` and `Cache-Control: no-store`.
+   Reject tampered download, revoked approval or advanced source and verify no
+   additional upload; do not equate a denied old-revision read with rollback.
+4. The existing [Core sponsor tests](../apps/server/test/sponsor-host.test.ts)
+   cover generic exact digest, denial and uncertain restart fencing; the
+   [protected intent-evidence browser tests](../apps/server/test/intent-evidence-host.browser.ts)
+   exercise the actual verified preview's separate synthetic archive recovery
+   across restart. Replay them from the exact reviewed source. Only count a
+   successful generic restart regression when observed; never equate the
+   browser fixture transport with a native operation.
+
+For native qualification only after separate operator approval: use the
+verified dedicated Sprite, WorkOS-backed external owner/tenant identity,
+operator configuration, exact non-root Box folder and bounded allowance. The
+successful dashboard grant is merely discovery; follow the existing native
+operator boundaries, not fixture auth. A successful native receipt must be
+`provider=box`, `mode=live`, `result=provider-response-validated`, with the exact
+canonical revision/hash pin and metadata verification, followed by independent
+byte/hash readback. The owner-private operation lookup and usage record must
+survive an actual restart; any uncertain write must be reconciled, not replayed.
+Keep provider file IDs, credentials/private URLs and unrelated data out of
+public evidence. Stop on scope, entitlement, budget, integrity or authorization
+uncertainty. If the rich preview remains fixture-only, demonstrate the bounded
+native generic artifact operation separately and label it; no claim of a live
+managed-preview restore or historical rollback.
 
 ## Live operational decisions (still gated)
 
@@ -174,13 +264,14 @@ submission is ready.
   workflow, with an authorized synthetic sample and redacted logs. A real code
   run with Deepgram is the shortest path to base contest qualification even
   if other connectors remain unavailable.
-- **Box:** the approved consent/exchange attempt failed at Fly and no working
-  connector has been established. Wait for a legitimate resolution from Fly or
-  a fresh operator-approved normal connection attempt. Only after verified
-  folder/connector scope and native upload/readback should Box be listed as
-  connected or the partner integration be claimed. Local archive fixtures
-  still provide testable engineering evidence but do not qualify as a live Box
-  demonstration.
+- **Box:** an earlier approved OAuth exchange failed at Fly. A later operator
+  dashboard review recorded a native Box grant restricted to the already
+  dedicated, private Sprite; this is control-plane evidence only. The exact
+  folder identity and native data-plane upload/readback have not been verified.
+  Do not claim the partner integration or a connected workflow until those are
+  demonstrated through the exact bounded, authorized operation. Local archive
+  fixtures provide testable engineering evidence but do not qualify as a live
+  Box demonstration.
 - **Pinecone, WorkOS:** describe as local fixture or unqualified until actual
   scoped provider operation is verified. No unsupported claims in a demo.
 - **Public preview:** publish only the independently approved static tree,
