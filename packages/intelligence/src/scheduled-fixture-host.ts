@@ -7,7 +7,7 @@ import type { Command, Host, Receipt } from './types.ts';
 /** Private opt-in synthetic checkpoint fixture only; no Core route,
  * provider, subprocess, shell, arbitrary instructions or real artifacts. */
 export const FIXTURE_CHECKPOINT = 'Check the fixed synthetic workspace checkpoint';
-const WORKER = 'checkpoint-worker', RESOURCE = 'fixture-workspace';
+const WORKER = 'checkpoint-worker', RESOURCE = 'fixture-workspace', CAPABILITY = 'checkpoint';
 const SESSION = 'checkpoint-session', THREAD = 'checkpoint-thread';
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.int().nonnegative();
@@ -17,7 +17,8 @@ export type FixtureScope = Readonly<z.infer<typeof scope>>;
 const grantId = z.uuid(); // Scheduler creates an immutable UUID with its first journal generation.
 const fence = z.strictObject({ grantId,generation:z.int().positive(), binding:hash, workerId:z.literal(WORKER),
   resource:z.literal(RESOURCE), expiresAt:z.int().positive() });
-const base = { requestId:hash,jobId:id,projectId:id,projectRevision:revision,basis:hash,fence };
+const base = { requestId:hash,jobId:id,projectId:id,projectRevision:revision,basis:hash,
+  capability:z.literal(CAPABILITY),fence };
 const session = { sessionId:z.literal(SESSION),threadId:z.literal(THREAD) };
 const command = z.discriminatedUnion('kind',[
   z.strictObject({...base,kind:z.literal('open'),workerId:z.literal(WORKER)}),

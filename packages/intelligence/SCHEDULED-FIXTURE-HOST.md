@@ -9,7 +9,7 @@ parser rejects the scheduler's new fence field. The test demonstrates that
 actual mismatch without issuing an HTTP mutation.
 
 The new explicit `scheduled-fixture-v2` protocol is intentionally narrower:
-one registered synthetic checkpoint worker/resource, fixed template, exact
+one registered synthetic checkpoint worker/resource and exact `checkpoint` capability, fixed template, exact
 session, immutable scheduler grant UUID and current generation/binding/deadline, prior-turn identity, and
 open, submit or exact interrupt only. It rejects all other instructions,
 tools, selections, review fields, and command types; no path or credential
