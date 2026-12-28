@@ -6,7 +6,7 @@ Imagine pointing at something an agent is building, explaining what should chang
 
 [**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Current quality gates](https://github.com/omnmlr/agent-merlin/actions/runs/52228531425) · [Hack-mas release gate](docs/hackmas-release-gate.md)
 
-The public preview is the **older v2 static, browser-local fixture**. Try selecting an object, making an actual visual change and inspecting its revision without signing in. It does not connect to a model, Sprite, provider account or private Core. The newer source-only features described below are not deployed to that preview.
+The public preview is offered as a **browser-local fixture**, not a live agent endpoint. On 28 December, its v2 build was independently exercised: select an object, make an actual visual change and inspect its revision without signing in. The hosting metadata now records a successful v3 publication at the same URL; v3's interactive behavior and its exact correspondence to this repository have not been independently requalified. See the [release gate](docs/hackmas-release-gate.md#public-preview-publication-record) for the distinction.
 
 ## Why Merlin?
 
@@ -60,7 +60,7 @@ controls but no microphone, live audio or connected agent.
 
 | Stage | Evidence | Boundary |
 | --- | --- | --- |
-| Public preview (v2) | Interactive local selection, real rendered correction and revision | Older offline fixture; no deployed agent and not the current merged source |
+| Public preview (historical v2 behavior; active v3 publication) | Independently reproduced v2 local selection, rendered correction and revision; v3 successful publish metadata | v3 interaction/exact repository match not independently rechecked; no evidence of a deployed agent |
 | Historical main source | [8f24bab](https://github.com/omnmlr/agent-merlin/commit/8f24bab293c6f3f4d7c1545c264e34c78a691236) · [35/35 hosted CI steps passed](https://github.com/omnmlr/agent-merlin/actions/runs/52092402277) | Synthetic managed worker, persistent Core/preview, independent evidence, reviewed audio and auth tests; no live inference |
 | Private Fly release | [fd56062](https://github.com/omnmlr/agent-merlin/commit/fd56062e3b4b6b94de8ab00e2133da451dadb4d4) built on an actual private Fly Sprite; 11 integration checks passed; private ingress verified | Protected infrastructure and fixture execution, **not** a live agent or native connector qualification |
 | Separate private native speech evidence | Operator-observed native Deepgram STT (2.355s synthetic utterance) and finite Draco TTS on a private Fly Sprite; separate private receipts | Bounded speech operations only; not continuous live dialogue, model inference or a public endpoint |
@@ -150,9 +150,13 @@ Short native Deepgram STT/TTS operations have been separately exercised on a
 private Fly Sprite with operator-observed private receipts. They are evidence of bounded connector operations, not
 a complete live agent call or model-driven workflow. Real WorkOS sign-in,
 actual model or managed-agent execution, Box archive/readback and Pinecone
-retrieval remain unqualified. A Box authorization attempt was approved in
-the provider UI, but the Fly connector exchange failed; no usable native Box
-connector, archive or readback has been established. Adapter tests and synthetic speech do not imply
+retrieval remain unqualified. An earlier Box OAuth exchange failed; a later
+operator dashboard review recorded a native Box grant restricted to the
+private qualification Sprite. That grant is control-plane evidence, not proof
+of data access: dedicated folder identity, live archive and byte-verified
+readback remain unproved. The richer managed-preview archive is explicitly
+fixture-only; it cannot be described as native recovery or historical rollback.
+Adapter tests and synthetic speech do not imply
 live provider access, eligibility for a partner prize or a completed submission.
 See the [qualification matrix](docs/judge-demo.md#3-hack-mas-qualification)
 and [Sprite operator kit](infra/sprites/README.md).
