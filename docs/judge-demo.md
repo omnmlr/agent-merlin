@@ -7,6 +7,9 @@ separate native speech receipts and current qualified merged source are
 distinct milestones. None is presented as a complete live-model or live-call
 qualification.
 
+For a short, exact current release record and the still-gated real Sprite demo,
+see the [Hack-mas submission gate](hackmas-release-gate.md).
+
 ## 1. See the product in two minutes
 
 [Open the public interactive preview](https://agent-merlin-preview.astute-flute-3078.chatgpt.site).
@@ -98,7 +101,10 @@ was verified with zero-file source diff and passed
 
 [PR 16](https://github.com/omnmlr/agent-merlin/pull/16) passed [39/39 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52214258057); its merge [02eeaae](https://github.com/omnmlr/agent-merlin/commit/02eeaae76873eb81cf4a09c2b86bbc3e134dc316) passed [39/39 natural main quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52217953345). The recovered Astra coordinator is integrated into opt-in local Core orchestration with two protected Chromium/process scenarios: actual rendered registered-object correction, reconnect/restart, canonical publication and independent measurements; and unattended reviewed fixture publication with no connected client (three pins, two measured verifications, one protected regression). The status projection exposes only pending decision IDs and hashes and invalidates verification when its approved baseline is revoked; actual revocation and restart are exercised. The worker subprocess is deterministic and synthetic, not a live model. The scheduled checkpoint host remains a separate synthetic host, not Core's native provider transport.
 
-The earlier 7b7c560 CI static build produced 23 files and 2,999,890 bytes (digest `af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c`). Both the earlier exact 6987c99 and latest exact 02eeaae main CI static builds produced **23 files, 3,000,994 bytes** with SHA-256 tree digest:
+[PR 18's merged main reference 7d2a1b4](https://github.com/omnmlr/agent-merlin/commit/7d2a1b431ea09f09b08d573c6aa67de3ea178537)
+passed [39/39 natural main steps](https://github.com/omnmlr/agent-merlin/actions/runs/52228531425/job/161510719097), including the approval-event commit rendezvous, protected orchestration and composite public landing gates. The same run recorded 23 files, 3,000,994 bytes and the identical public tree SHA-256 below. This is a newer source qualification, not public deployment or live-provider proof.
+
+The earlier 7b7c560 CI static build produced 23 files and 2,999,890 bytes (digest `af80ed909b95d37ff45d0dc6f30cc0a4755fd390d976bbac16d2505df14d4f8c`). The exact 6987c99, 02eeaae and 7d2a1b4 main CI static builds produced **23 files, 3,000,994 bytes** with SHA-256 tree digest:
 
 ```text
 96a549a52666165d14daaab597fe94e1c71445f3bd6ebb5c0d78bf231c4ff611
