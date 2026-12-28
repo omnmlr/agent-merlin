@@ -326,6 +326,14 @@ jobs:
         timeout-minutes: 5
         run: bash .github/scripts/qualify-owner-chrome.sh
 
+      - name: Persistent orchestration through independent protected browser evidence
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_OWNER_DESIGN_TEST_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          npm run test:browser:orchestration --workspace @merlin/server
+
       - name: Scoped private synthetic workspace call and production denial
         timeout-minutes: 3
         run: |
