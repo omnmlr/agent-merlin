@@ -73,3 +73,6 @@ try{
  assert.equal(posts().filter(w=>w.path.endsWith('/voice/replies/speak')).length,2);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
  console.log('PASS actual authorized Core local owner-authored review, separate consent/synthesis, native gesture silent PCM playback, revoke, lost response exact read-only reconciliation, exhaustion retains authority, downgrade/capture-only/viewer/standalone denial; zero external calls');
 }catch(error){if(page){console.error('Actual synthetic media state:',await page.evaluate(()=>window.replyMedia?.()).catch(()=>[]));console.error('Reply status:',await page.locator('.voice-current').innerText().catch(()=>''));}throw error;}finally{globalThis.fetch=originalFetch;await browser?.close();await web?.close();await core.stop();store.close();await rm(temp,{recursive:true,force:true});}
+
+// Run the separately labelled native-mode boundary with in-process synthetic transport.
+await import('./native-reply-ui-browser.mjs');
