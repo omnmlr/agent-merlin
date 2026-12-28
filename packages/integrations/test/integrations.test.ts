@@ -114,7 +114,7 @@ test("Pinecone accepts scoped approved memory and returns strictly matched searc
   const f:FetchLike=async(url,init)=>{
     calls++;noCredentials(init);
     assert.equal(new Headers(init?.headers).get("x-pinecone-api-version"),"2026-10");
-    if(url.endsWith("/indexes/merlin-memory"))return json({name:"merlin-memory",status:{ready:true}});
+    if(url.endsWith("/indexes/merlin-memory"))return json({name:"merlin-memory",status:{ready:true},schema:{fields:{body:{type:"string",store_text:true,embed:{model:"llama-text-embed-v2",dimension:1024,metric:"cosine"}}}}});
     assert.match(url,new RegExp("/indexes/merlin-memory/namespaces/"+pineconeNamespace(scope)+"/documents/"));
     const payload=JSON.parse(String(init?.body));
     if(url.endsWith("/upsert")){document=payload.documents[0];return json({upserted_count:1,usage:{embed_total_tokens:5}},202);}
