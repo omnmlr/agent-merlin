@@ -44,7 +44,8 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          /usr/bin/time -v -o "$RUNNER_TEMP/local-qwen-time.txt" node --experimental-strip-types --input-type=module <<'NODE'
+          status=0
+          /usr/bin/time -v -o "$RUNNER_TEMP/local-qwen-time.txt" node --experimental-strip-types --input-type=module <<'NODE' || status=$?
           import assert from 'node:assert/strict';
           import {LocalDesignInference} from './apps/server/src/local-design-inference.ts';
           const model=new LocalDesignInference({mode:'qwen-local-design',binaryPath:process.env.MERLIN_TEST_BINARY,binarySha256:process.env.MERLIN_TEST_BINARY_HASH,modelPath:process.env.MERLIN_TEST_MODEL});
@@ -66,3 +67,4 @@ jobs:
           rss=$(awk -F ': ' '/Maximum resident set size/ {print $2}' "$RUNNER_TEMP/local-qwen-time.txt")
           test -n "$rss"
           test "$rss" -le 1572864 # leave at least 512 MiB in a 2 GiB host for other processes
+          exit "$status"
