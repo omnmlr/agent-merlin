@@ -106,8 +106,14 @@ async function start(): Promise<void> {
     intelligenceFixture={mode:'fixture',projectId,ownerId:'fixture-owner',stateDirectory};
   }else if(intelligenceMode!=='disabled')throw new Error('Intelligence mode must be disabled or fixture');
   const designMode=process.env.MERLIN_OWNER_DESIGN_MODE??'disabled';
+  const localMode=process.env.MERLIN_LOCAL_DESIGN_MODE??'disabled';
+  if(localMode!=='disabled'&&(localMode!=='qwen-local-design'||designMode!=='workos-staging-structured'))
+    throw Error('Local design inference requires explicit owner structured design');
+  const localInference=localMode==='qwen-local-design'?{
+    mode:'qwen-local-design' as const,binaryPath:process.env.MERLIN_LOCAL_DESIGN_BINARY??'',binarySha256:process.env.MERLIN_LOCAL_DESIGN_BINARY_SHA256??'',modelPath:process.env.MERLIN_LOCAL_DESIGN_MODEL??''
+  }:undefined;
   const ownerDesign=designMode==='workos-staging-structured'?{
-    mode:'workos-staging-structured' as const,chromiumPath:process.env.MERLIN_OWNER_DESIGN_CHROMIUM_PATH??''
+    mode:'workos-staging-structured' as const,chromiumPath:process.env.MERLIN_OWNER_DESIGN_CHROMIUM_PATH??'',...(localInference?{localInference}:{})
   }:undefined;
   if(designMode!=='disabled'&&(!ownerDesign||!stagingWeb||fixture||!ownerDesign.chromiumPath))
     throw Error('Owner structured design requires explicit WorkOS staging web and fixed operator Chromium path');
