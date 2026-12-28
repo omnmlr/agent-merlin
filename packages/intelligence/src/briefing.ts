@@ -51,7 +51,11 @@ export function briefing(s: State, fresh: boolean, next: Next) {
           v.revision === p.artifact.revision && v.artifact?.id === p.artifact.id && v.artifact.sha256 === p.artifact.sha256),
       })),
       pins: w.managed.approved.map(p => ({requirementId:p.requirementId, approvalEventId:p.approvalEventId,
-        objectId:p.objectId, surfaceId:p.surfaceId, baselineRevision:p.revision, review:p})),
+        objectId:p.objectId, surfaceId:p.surfaceId, baselineRevision:p.revision, review:p,
+        verification:observed ? w.managed?.verifications.find(v => v.requirementId === p.requirementId &&
+          w.managed?.publications.some(pub => !pub.revoked && pub.publicationEventId === v.publicationEventId &&
+            w.surfaces.some(s => s.id === pub.surfaceId && s.revision === pub.artifact.revision &&
+              s.artifact?.sha256 === pub.artifact.sha256))) ?? null : null})),
     } : {}),
     constraints: s.protections.map(f => ({ field: name(f), observedEqual: observed ? valueAt(s, f) === f.value : null })),
     requirements: s.intents.map(i => ({ id: i.id, status: i.status,

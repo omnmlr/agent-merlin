@@ -240,30 +240,47 @@ export function observeManaged(s: State, j: Job) {
   const current = surface(s, own.surfaceId);
   const pin = facts?.publications.find(p => p.surfaceId === own.surfaceId &&
     current?.artifact && digest(p.artifact) === digest(current.artifact) && current.revision === p.artifact.revision);
-  if (!meta.review) {
+  const plan = meta.review;
+  if (!plan && pin?.publicationEventId !== own.publicationEventId) {
+    // A past decision remains an owner decision, never proof for the new pin.
+    delete j.evidence;
     if (meta.acceptedBy) { j.phase = 'completed'; delete j.reason; }
-    else if (pin?.publicationEventId === own.publicationEventId) {
-      j.phase = 'review';
-      j.reason = 'owner_acceptance';
-    } else block(s, j, 'publication_stale');
+    else block(s, j, 'publication_stale');
     return;
   }
-  const plan = meta.review;
-  if (!pin || pin.revoked || own.artifact.revision <= plan.revision || pin.artifact.revision < own.artifact.revision ||
-    !facts?.approved.some(r => digest(r) === digest(plan)) ||
-    !facts.publications.some(p => !p.revoked && p.artifact.revision === plan.revision && p.artifact.sha256 === plan.manifestSha256)) {
+  if (!facts || !pin || pin.revoked || pin.artifact.revision < own.artifact.revision ||
+    plan && (own.artifact.revision <= plan.revision ||
+      !facts.approved.some(r => digest(r) === digest(plan)))) {
     delete j.evidence;
     block(s, j, 'publication_unavailable');
     return;
   }
-  const proof = facts.verifications.find(v => v.requirementId === plan.requirementId &&
-    v.approvalEventId === plan.approvalEventId && v.publicationEventId === pin.publicationEventId);
-  if (!proof) {
+  // Every later candidate must satisfy every applicable pin. A second
+  // task or a generic rebuild must not bypass an earlier protection.
+  const required = facts.approved.filter(r => r.surfaceId === own.surfaceId && r.revision < pin.artifact.revision);
+  if (required.some(r => !facts.publications.some(p => !p.revoked && p.artifact.revision === r.revision &&
+      p.artifact.sha256 === r.manifestSha256))) {
+    delete j.evidence;
+    block(s, j, 'publication_unavailable');
+    return;
+  }
+  const proofs = required.map(r => facts.verifications.find(v => v.requirementId === r.requirementId &&
+    v.approvalEventId === r.approvalEventId && v.publicationEventId === pin.publicationEventId));
+  const unmet = proofs.find(v => v?.verdict === 'failed') ?? proofs.find(v => v && v.verdict !== 'passed');
+  const proof = unmet ?? proofs.find(v => v?.requirementId === plan?.requirementId);
+  if (!unmet && proofs.some(v => !v)) {
     delete j.evidence;
     j.phase = 'waiting';
     j.reason = 'independent_measurement_required';
     return;
   }
+  if (!plan && !unmet) {
+    delete j.evidence;
+    if (meta.acceptedBy) { j.phase = 'completed'; delete j.reason; }
+    else { j.phase = 'review'; j.reason = 'owner_acceptance'; }
+    return;
+  }
+  check(proof, 'missing_plan_binding');
   grade(s, j, { revision: pin.artifact.revision, artifactRevision: pin.artifact.revision,
     verdict: proof.verdict, details: proof.issues, verificationId: proof.verificationId,
     bundleSha256: proof.bundleSha256 });

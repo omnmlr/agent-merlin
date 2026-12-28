@@ -184,6 +184,9 @@ test('an exact approved plan joins an admitted candidate, missing proof and late
   await h.restart();
   await h.e.run();
   assert.equal(h.job(2).phase, 'regressed');
+  assert.equal(h.job(3).phase, 'regressed');
+  assert.throws(() => h.order(5,{kind:'accept',observed:h.seen(3),publicationEventId:regression.publicationEventId}),
+    /stale_acceptance/);
   assert.equal(h.job(2).managed.publicationId, result.publicationEventId);
   assert.deepEqual(h.job(4).blockedBy,['job-2']);
   assert.equal(h.host.calls.length, 3);

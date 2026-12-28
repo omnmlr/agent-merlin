@@ -1101,6 +1101,11 @@ export class CoreStore {
   private compileCapturedIntent(capture:IntentCapture,correction:Event,answer:Event|undefined,compile:CompileTrustedIntent,events:Event[]):IntentCorrectionReceipt {
     const projectId=capture.source.project.id,ownerId=capture.ownerId;
     const input:CompileInput={project:capture.source.project,surface:capture.surface,selection:capture.selection,observation:capture.observation,correction,...(answer?{answer}:{}),protected:capture.protected};
+    if(this.orchestration.enrolled(projectId)){
+      const active=this.db.prepare('SELECT requirement_id FROM intent_requirements WHERE project_id=? AND owner_id=? AND approval_event_id IS NOT NULL ORDER BY rowid')
+        .all(projectId,ownerId);
+      input.requirements=active.map(row=>this.approvedIntent(projectId,ownerId,String(row.requirement_id)).requirement);
+    }
     // Compiler accepts evidence only from the durable host capture and owner
     // events above, never browser/agent-supplied observations or plan bodies.
     const result=compile(input),data:IntentCorrectionReceipt={captureId:capture.captureId,correction,...(answer?{answer}:{}),result,replayed:false};
@@ -1117,13 +1122,13 @@ export class CoreStore {
     }
     return data;
   }
-  correctIntent(projectId:string,ownerId:string,captureId:string,requestId:string,requestFingerprint:string,text:string,compile:CompileTrustedIntent):IntentCorrectionReceipt {
+  correctIntent(projectId:string,ownerId:string,captureId:string,requestId:string,requestFingerprint:string,text:string,compile:CompileTrustedIntent,channel:'text'|'voice'='text'):IntentCorrectionReceipt {
     return this.write(events=>{
       const capture=this.getIntentCapture(projectId,ownerId,captureId);
       const old=this.db.prepare('SELECT * FROM intent_corrections WHERE project_id=? AND (capture_id=? OR request_id=? OR answer_request_id=?)').get(projectId,captureId,requestId,requestId) as Row|undefined;
       if(old){if(old.capture_id!==captureId||old.request_id!==requestId||old.request_fingerprint!==requestFingerprint||old.owner_id!==ownerId)fail(409,'intent_correction_exists','Capture already has a correction; replay its exact request or take a new capture');return {...this.checkCorrectionReceipt(projectId,capture,old),replayed:true};}
       this.assertIntentSource(projectId,ownerId,capture.source);
-      const correction=this.appendIntentPrivate(projectId,ownerId,'user','intent.corrected',{observationId:capture.observation.id,channel:'text',text});
+      const correction=this.appendIntentPrivate(projectId,ownerId,'user','intent.corrected',{observationId:capture.observation.id,channel,text});
       this.recordIntentSummary(projectId,'intent.correctionRecorded',correction,{captureId},events);
       const receipt=this.compileCapturedIntent(capture,correction,undefined,compile,events);
       this.db.prepare('INSERT INTO intent_corrections(project_id,capture_id,owner_id,request_id,request_fingerprint,data) VALUES(?,?,?,?,?,?)')
