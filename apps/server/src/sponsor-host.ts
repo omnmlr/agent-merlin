@@ -7,7 +7,7 @@ import { sponsorTenant } from './sponsor-state.ts';
 import type { SponsorBinding,SponsorState } from './sponsor-state.ts';
 import type { Authenticator,Principal } from './types.ts';
 import { asObject,id,onlyKeys,revision,str } from './validation.ts';
-import { hasOperatorFixtureReplyCapability } from './sponsor-operator.ts';
+import { hasOperatorFixtureReplyCapability,hasOperatorLiveReplyCapability } from './sponsor-operator.ts';
 import { FIXTURE_REPLY_AUDIO_BYTES,FIXTURE_REPLY_AUDIO_MS } from './sponsor-operator-fixture.ts';
 import { decodeVoiceCapture,voiceCaptureJsonLimit,VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts';
 import type { SponsorPreviewFixtureConfig,SponsorPreviewAdmission,PreviewArchiveInput } from './sponsor-preview-source.ts';
@@ -33,7 +33,7 @@ export interface SponsorHostConfig {
   authorize:SponsorPolicy;
   now?:()=>number;
 }
-interface HostProject {binding:SponsorBinding;connectors:SponsorWorkflowsConfig['connectors'];limits:Readonly<Record<Providers,SponsorLimit>>;caps:NonNullable<SponsorWorkflowsConfig['caps']>;fixtureReply:boolean;previewArchive?:Readonly<SponsorPreviewFixtureConfig>}
+interface HostProject {binding:SponsorBinding;connectors:SponsorWorkflowsConfig['connectors'];limits:Readonly<Record<Providers,SponsorLimit>>;caps:NonNullable<SponsorWorkflowsConfig['caps']>;fixtureReply:boolean;liveReply:boolean;previewArchive?:Readonly<SponsorPreviewFixtureConfig>}
 
 class DurableBudget extends SponsorBudget {
   private readonly state:SponsorState;private readonly binding:SponsorBinding;private readonly limits:Readonly<Record<Providers,SponsorLimit>>;private readonly preview?:SponsorPreviewAdmission;
@@ -105,7 +105,7 @@ export class SponsorHost {
           throw new Error('Preview archive requires an exact configured local fixture Box connector');
         previewArchive=Object.freeze({workerId:id(source.workerId,'fixture worker'),approvedHtmlSha256:Object.freeze(source.approvedHtmlSha256.map(digest))});
       }
-      const project={binding,connectors,limits,caps,fixtureReply:mode==='fixture'&&hasOperatorFixtureReplyCapability(config,projectId,core),previewArchive};
+      const project={binding,connectors,limits,caps,fixtureReply:mode==='fixture'&&hasOperatorFixtureReplyCapability(config,projectId,core),liveReply:mode==='live'&&hasOperatorLiveReplyCapability(config,projectId,core),previewArchive};
       // Construction validates exact mode/connector type and numeric policy,
       // without calling any provider or exposing a raw gateway.
       new SponsorWorkflows({scope:binding,mode:this.mode,connectors,budget:new SponsorBudget(limits),journal:{claim:()=>false},records:this.#state.records(binding),policy:()=>false,caps});
@@ -132,12 +132,12 @@ export class SponsorHost {
       streamingSpeech:false,previewArchive:!!p.previewArchive,voiceCapture:{maxBytes:p.caps.audioBytes,maxDurationMs:p.caps.audioMs,maxJsonBytes:voiceCaptureJsonLimit(p.caps.audioBytes)},
       usage:new DurableBudget(this.#state,p.binding,p.limits).usage(),limits:p.limits};
   }
-  /** A narrow, read-only snapshot of the actual finite operator fixture. It
-   * confers no consent, admission or budget reservation. An unqualified
-   * injected policy or live connector never advertises this capability. */
+  /** Read-only exact operator capability. Neither a configured connector nor
+   * an arbitrary policy grants UI authority. Disclosure is not consent,
+   * provider verification, admission or a budget reservation. */
   #replyCapability(p:HostProject){
-    if(this.mode!=='fixture'||!p.fixtureReply||!p.connectors.deepgram)
-      fail(403,'sponsor_reply_unavailable','No authorized synthetic fixture reply operation is configured');
+    if(!p.connectors.deepgram||!(this.mode==='fixture'?p.fixtureReply:p.liveReply))
+      fail(403,'sponsor_reply_unavailable','No authorized buffered reply operation is configured');
     const usage=this.#state.usage(p.binding,'deepgram'),limit=p.limits.deepgram;
     const remaining={operations:Math.max(0,limit.maxOperations-usage.operations),bytes:Math.max(0,limit.maxBytes-usage.bytes),speechChars:Math.max(0,limit.maxSpeechChars-usage.speechChars)};
     const configuredMaxChars=p.caps.speechChars??600;
@@ -149,9 +149,9 @@ export class SponsorHost {
     // authority over an already delivered private audio result or consent.
     // The stable envelope qualifies that result; submitAvailable separately
     // describes readiness for a NEW synthesis, never an admission grant.
-    return {enabled:true,mode:'fixture' as const,authority:'operator-fixture-speak-reply-v1' as const,
+    return {enabled:true,mode:this.mode,authority:this.mode==='fixture'?'operator-fixture-speak-reply-v1':'operator-native-speak-reply-v1',
       scope:{projectId:p.binding.projectId,tenantId:p.binding.tenantId,actorId:p.binding.ownerId},
-      limits:{maxChars:configuredMaxChars,maxAudioBytes:FIXTURE_REPLY_AUDIO_BYTES,maxAudioMs:FIXTURE_REPLY_AUDIO_MS},
+      limits:{maxChars:configuredMaxChars,maxAudioBytes:this.mode==='fixture'?FIXTURE_REPLY_AUDIO_BYTES:2*1024*1024,maxAudioMs:this.mode==='fixture'?FIXTURE_REPLY_AUDIO_MS:60_000},
       configuredMaxChars,maxSubmitChars,submitAvailable:maxSubmitChars>0,remaining};
   }
   async #run<T extends {evidence:SponsorEvidence}>(p:HostProject,who:Principal,reauthorize:Reauthorize,requestId:string,operation:(workflows:SponsorWorkflows,ctx:{projectId:string;tenantId:string;actorId:string;requestId:string})=>Promise<T>,preview?:SponsorPreviewAdmission):Promise<T>{

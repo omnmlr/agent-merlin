@@ -4,15 +4,15 @@ import type { LinkStatus, WorkspaceEvent } from './types.ts';
 
 export type PresencePhase='idle'|'waiting'|'recording'|'working'|'review'|'confirmed';
 export interface PresenceState {phase:PresencePhase;label:string;detail:string}
-export type VoicePresentation = {phase:VoicePhase;mode:'local'|'fixture'|'live'|'checking';kind?:'capture'}|{phase:ReplyPhase;mode:'fixture';kind:'reply'};
-export function replyPresentation(phase:ReplyPhase):PresenceState {
- const detail='Local synthetic reply · silence, no inference';
+export type VoicePresentation = {phase:VoicePhase;mode:'local'|'fixture'|'live'|'checking';kind?:'capture'}|{phase:ReplyPhase;mode:'fixture'|'live';kind:'reply'};
+export function replyPresentation(phase:ReplyPhase,mode:'fixture'|'live'='fixture'):PresenceState {
+ const detail=mode==='fixture'?'Local synthetic reply · silence, no inference':'Reviewed text · Deepgram buffered speech';
  switch(phase){
  case 'preparing':return {phase:'waiting',label:'Preparing review',detail};
  case 'review':case 'approved':return {phase:'review',label:'Review reply',detail};
- case 'registering':case 'granting':case 'speaking':return {phase:'working',label:'Fixture processing',detail};
- case 'playing':return {phase:'working',label:'Playing fixture audio',detail};
- case 'audio-ready':return {phase:'confirmed',label:'Fixture audio ready',detail};
+ case 'registering':case 'granting':case 'speaking':return {phase:'working',label:mode==='fixture'?'Fixture processing':'Synthesizing reviewed text',detail};
+ case 'playing':return {phase:'working',label:mode==='fixture'?'Playing fixture audio':'Playing approved speech',detail};
+ case 'audio-ready':return {phase:'confirmed',label:mode==='fixture'?'Fixture audio ready':'Approved speech ready',detail};
  case 'uncertain':case 'revoke-unknown':return {phase:'waiting',label:'Outcome uncertain',detail:'Inspect the original receipt; no retry'};
  case 'reconciling':return {phase:'waiting',label:'Inspecting receipt',detail};
  case 'complete-no-audio':return {phase:'confirmed',label:'Receipt confirmed',detail:'Private audio unavailable'};
@@ -23,7 +23,7 @@ export function replyPresentation(phase:ReplyPhase):PresenceState {
  }
 }
 export function voicePresentation(voice:VoicePresentation):PresenceState {
-  if(voice.kind==='reply')return replyPresentation(voice.phase);
+  if(voice.kind==='reply')return replyPresentation(voice.phase,voice.mode);
   const destination=voice.mode==='fixture'?'Synthetic transcription · no live provider':voice.mode==='live'?'Deepgram via Core':voice.mode==='checking'?'Checking Core capability':'Private local voice note';
   switch(voice.phase){
     case 'requesting-permission':return {phase:'waiting',label:'Microphone permission',detail:'Awaiting browser permission'};

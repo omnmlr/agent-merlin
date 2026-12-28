@@ -112,3 +112,44 @@ test('current role is rechecked during reply capability request; stale owner can
   stale=false;
   assert.equal((await req()).status,200);
 });
+
+test('native reply capability is restricted to exact serving WorkOS operator speech policy, with no provider requests on discovery',async t=>{
+  const store=new CoreStore(':memory:');
+  const {workOSStagingScope}=await import('../src/workos-auth.ts');
+  const scopeId=workOSStagingScope('client_replynative','https://fixture-workos.invalid','org_replynative');
+  const id=scopeId+':user_replynative',viewerId=scopeId+':user_viewnative';
+  const p=store.createProject('Native capability synthetic scope',id,scopeId),q=store.createProject('Capture-only scope',id,scopeId);
+  store.setMember(p.id,id,viewerId,'viewer');
+  let downgraded=false;
+  const external:Authenticator={mode:'external',provider:'workos-authkit-staging',authenticate(headers){
+    if(headers.authorization==='Bearer owner')return {id,authScope:scopeId,roleCeiling:downgraded?'viewer':'owner',canCreateProject:true};
+    if(headers.authorization==='Bearer viewer')return {id:viewerId,authScope:scopeId,roleCeiling:'viewer',canCreateProject:false};
+    return null;
+  }};
+  const projects=[p,q].map((x,i)=>({projectId:x.id,ownerId:id,tenantId:scopeId,caps:{speechChars:30},connectors:{deepgram:{...(i===0?speech:capture),gatewayBaseUrl:'http://sprite.internal/v1/gateway/deepgram/synthetic-native'}}}));
+  const context={store,auth:external,stagingScopes:[scopeId]},config={version:1,allowLiveDispatch:true,projects};
+  const resolve=(validate=false)=>resolveSponsorOperator({MERLIN_SPONSOR_MODE:'workos-staging',MERLIN_SPONSOR_CONFIG_JSON:JSON.stringify(config),MERLIN_SPONSOR_VALIDATE_ONLY:validate?'1':'0'},context);
+  const actualFetch=globalThis.fetch;let upstream=0,core:ReturnType<typeof createCoreServer>|undefined;
+  // The operator's exact native transport captures this in-process fail-closed
+  // fetch double at construction; it cannot contact the configured gateway.
+  globalThis.fetch=async()=>{upstream++;throw Error('No gateway/provider calls in capability tests');};
+  t.after(async()=>{globalThis.fetch=actualFetch;if(core)await core.stop();store.close();});
+  const live=(await resolve()).host!,dry=(await resolve(true)).host!;
+  const open=async(host:SponsorHostConfig|undefined)=>{
+    if(core)await core.stop();core=createCoreServer({store,auth:external,sponsorHost:host});
+    core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
+    const address=core.server.address();assert(address&&typeof address==='object');
+    return async(projectId=p.id,credential:string|null='owner')=>{
+      const r=await actualFetch('http://127.0.0.1:'+address.port+'/api/projects/'+projectId+'/sponsors/voice/replies/capability',{headers:credential?{Authorization:'Bearer '+credential}:{},signal:AbortSignal.timeout(4000)});
+      return {status:r.status,body:await r.json() as any,cache:r.headers.get('cache-control')};
+    };
+  };
+  let get=await open(live),r=await get();assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.cache,'no-store');
+  assert.deepEqual(r.body,{enabled:true,mode:'live',authority:'operator-native-speak-reply-v1',scope:{projectId:p.id,tenantId:scopeId,actorId:id},limits:{maxChars:30,maxAudioBytes:2*1024*1024,maxAudioMs:60000},configuredMaxChars:30,maxSubmitChars:20,submitAvailable:true,remaining:{operations:2,bytes:131,speechChars:100}});
+  assert.equal((await get(p.id,null)).status,401);assert.equal((await get(p.id,'viewer')).status,403);assert.equal((await get(q.id)).status,403);
+  downgraded=true;assert.equal((await get()).status,403);downgraded=false;
+  get=await open({...live});assert.equal((await get()).status,403);
+  get=await open(dry);assert.equal((await get()).status,403);
+  get=await open(undefined);assert.equal((await get()).status,503);
+  assert.equal(upstream,0);assert.equal(store.sponsorState.usage({projectId:p.id,ownerId:id,tenantId:scopeId},'deepgram').operations,0);
+});

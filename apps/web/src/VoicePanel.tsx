@@ -6,7 +6,7 @@ import { Icon } from './icons';
 import { Modal } from './Modal';
 import { Presence } from './Presence';
 import {ReplyPanel} from './ReplyPanel';
-import type {LocalReplyCapability} from './reply-capability';
+import type {ReplyCapability} from './reply-capability';
 import { voicePresentation } from './presence';
 import type { VoicePresentation } from './presence';
 
@@ -37,7 +37,7 @@ export function VoicePanel(props:Props){
   const {projectId,client,owner,online,existingDraft,onClose,onPresence}=props;
   const latest=useRef(props);latest.current=props;
   const [route,setRoute]=useState<Route>({kind:'checking'}),[snapshot,setSnapshot]=useState<VoiceSnapshot|null>(null);
-  const [replyCapability,setReplyCapability]=useState<LocalReplyCapability|null>(null),[replyOpen,setReplyOpen]=useState(false);
+  const [replyCapability,setReplyCapability]=useState<ReplyCapability|null>(null),[replyOpen,setReplyOpen]=useState(false);
   const sessionRef=useRef<VoiceSession|null>(null);
   const [discoveryRun,setDiscoveryRun]=useState(0),[forceLocal,setForceLocal]=useState(false);
   const [url,setUrl]=useState(''),[reviewed,setReviewed]=useState(false),[remoteAck,setRemoteAck]=useState(false);
@@ -153,7 +153,7 @@ export function VoicePanel(props:Props){
       <div className="voice-current" role="status" aria-live="polite"><strong>{phaseText[phase]}</strong><span className={'voice-mode '+(route.kind==='remote'?'remote':'local')}><i/>{route.kind==='checking'?'Checking Core capabilities':route.kind==='local'?'Local only · no transcription':route.cap.mode==='fixture'?'Synthetic transcription · no live provider':'Deepgram via Core · recorded upload'}</span></div>
     </div>
     {route.kind==='checking'?<div className="voice-section"><p className="muted">Checking the authenticated workspace's configured voice capability. No microphone or provider request has started.</p><button className="button secondary full" onClick={()=>setForceLocal(true)}>Continue locally</button></div>:route.kind==='local'?<p className="voice-note-caption">{route.reason} Recordings remain private in this tab; closing discards local audio.</p>:<p className="voice-note-caption">{phase==='transcript-ready'?'Review the recovered words before adding them to your direction. This never sends a prompt.':pending?'Your exact approved take is scoped to this Core request.':phase==='uncertain'?'An unknown outcome is not a safe retry. Inspect the existing receipt or revoke known consent.':<>Only your own single-speaker recording can be approved for this workspace's {route.cap.mode==='fixture'?'synthetic Deepgram path':'Deepgram transcription'}. Record, preview, confirm, then explicitly submit.</>}</p>}
-    {phase==='idle'&&replyCapability&&client&&owner&&online&&latest.current.scopeValid()&&<button className="button secondary full reply-entry" onClick={()=>setReplyOpen(true)}><Icon name="play" size={16}/> Speech reply (local fixture)</button>}
+    {phase==='idle'&&replyCapability&&client&&owner&&online&&latest.current.scopeValid()&&<button className="button secondary full reply-entry" onClick={()=>setReplyOpen(true)}><Icon name="play" size={16}/> {replyCapability.mode==='fixture'?'Speech reply (local fixture)':'Speech reply (Deepgram)'}</button>}
     {phase==='idle'&&snapshot&&<div className="voice-section"><button className="button primary full voice-record-button" onClick={start}><Icon name="mic" size={17}/> Record voice note</button><p className="fine-print">Microphone access starts only when you press Record. Up to {Math.floor(snapshot.limits.maxDurationMs/1000)} seconds. No audio plays automatically.</p>{route.kind==='local'&&client&&owner&&online&&<button className="text-button" onClick={()=>{setForceLocal(false);setDiscoveryRun(n=>n+1);}}>Check transcription availability</button>}</div>}
     {recording&&snapshot&&<div className="voice-section voice-capture">
       <div className="voice-time"><strong>{duration(snapshot.progress.durationMs)}</strong><span className="fine-print">of {duration(snapshot.limits.maxDurationMs)}</span></div>
