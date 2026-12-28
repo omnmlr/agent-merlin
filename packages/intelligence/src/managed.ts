@@ -28,10 +28,15 @@ const verification = z.strictObject({
   verificationId: id, requirementId: id, approvalEventId: id, publicationEventId: id, bundleSha256: hash,
   verdict: z.enum(['passed', 'failed', 'blocked', 'needs_review']), issues: z.array(id).max(256),
 });
+const pendingDecision = z.discriminatedUnion('kind', [
+  z.strictObject({kind:z.literal('clarification'), captureId:id, publicationEventId:id, choiceIds:z.array(id).min(1).max(16)}),
+  z.strictObject({kind:z.literal('plan-review'), captureId:id, publicationEventId:id, requirementId:id, planHash:hash}),
+]);
 const facts = z.strictObject({
   publications: z.array(publication).max(16),
   approved: z.array(plan).max(64),
   verifications: z.array(verification).max(64),
+  pendingDecisions: z.array(pendingDecision).max(32).optional(),
 });
 export type ManagedFacts = z.infer<typeof facts>;
 
@@ -63,6 +68,12 @@ export function parseManagedFacts(input: ManagedFacts, w: Workspace): ManagedFac
       data.publications.some(p => p.publicationEventId === v.publicationEventId) &&
       (v.verdict !== 'passed' || !v.issues.length), 'invalid_verification');
   }
+  const pending = data.pendingDecisions ?? [];
+  check(unique(pending.map(p=>p.captureId)) && pending.every(p=>data.publications.some(pub=>
+    !pub.revoked && pub.publicationEventId===p.publicationEventId && w.surfaces.some(s=>s.id===pub.surfaceId &&
+      s.revision===pub.artifact.revision && s.artifact?.id===pub.artifact.id && s.artifact?.sha256===pub.artifact.sha256)) &&
+    (p.kind==='clarification' ? unique(p.choiceIds) : p.requirementId==='intent-'+p.planHash &&
+      !data.approved.some(a=>a.requirementId===p.requirementId))), 'invalid_pending_decision');
   return data;
 }
 
