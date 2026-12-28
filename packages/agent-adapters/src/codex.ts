@@ -4,6 +4,8 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { StdioAppServer, RpcFailure } from "./rpc.ts";
 import type { AppServerTransport, WireNotification, WireRequest } from "./rpc.ts";
 import { validSessionRecord } from "./store.ts";
+import { parseQuota, quotaAt } from "./quota.ts";
+import type { QuotaObservation } from "./quota.ts";
 import { asRecord, asString, isRpcId, TurnMismatchError, DispatchExpiredError } from "./types.ts";
 import type {
   AdapterOpenOptions, AgentEvent, ApprovalCommand, ApprovalDecision, ApprovalPreview,
@@ -16,7 +18,7 @@ const ACTIVE = new Set<SessionPhase>(["starting", "running", "cancel-requested"]
 const ITEM_TYPES = new Set(["agentMessage", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "plan", "webSearch"]);
 const APPROVAL_METHODS = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
 const OBSERVABLE = new Set(["turn/started", "turn/completed", "item/started", "item/completed",
-  "item/agentMessage/delta", "serverRequest/resolved", "account/updated", "thread/tokenUsage/updated"]);
+  "item/agentMessage/delta", "serverRequest/resolved", "account/updated", "account/rateLimits/updated", "thread/tokenUsage/updated"]);
 type ApprovalMethod = ApprovalPreview["method"];
 interface PendingApproval { preview: ApprovalPreview; requestId: RpcId; timer: NodeJS.Timeout; }
 
@@ -102,6 +104,10 @@ export class CodexAdapter implements ManagedAgentAdapter {
   private authChanged = false;
   private faulted = false;
   private providerVerified = false;
+  private quota: QuotaObservation = {status:"unknown"};
+  private quotaRevoked = false;
+  private quotaGuard?: () => boolean;
+  private quotaSupported: boolean;
   private queueAdvanceAllowed = false;
   private approvalMap = new Map<string, PendingApproval>();
   private seenItems = new Set<string>();
@@ -110,13 +116,16 @@ export class CodexAdapter implements ManagedAgentAdapter {
   private bufferedBytes = 0;
   private pendingInterrupt: {turnId: string; completion: Promise<InterruptResult>} | null = null;
 
-  constructor(options: AdapterOpenOptions, transport: AppServerTransport, state: SessionRecord) {
+  constructor(options: AdapterOpenOptions, transport: AppServerTransport, state: SessionRecord, quotaSupported = false) {
     this.options = options;
     this.transport = transport;
     this.state = state;
     this.persistedState = structuredClone(state);
+    this.quotaSupported = quotaSupported;
     transport.onNotification = n => {
       if (!OBSERVABLE.has(n.method) || this.closed || this.faulted) return;
+      if (n.method === "account/updated" && n.params.reason !== "workspaceRoutingReady") this.quotaRevoked = true;
+      if (n.method === "account/rateLimits/updated" && (!this.quotaGuard || !this.quotaAllowed(this.quotaGuard))) return;
       this.enqueue(n, () => this.handleNotification(n));
     };
     transport.onRequest = r => {
@@ -196,6 +205,33 @@ export class CodexAdapter implements ManagedAgentAdapter {
       phase: s.phase, queue: s.queue.map(({id, status}) => ({id, status})), updatedAt: s.updatedAt,
       providerVerified: this.providerVerified
     };
+  }
+  private quotaAllowed(guard: () => boolean): boolean {
+    return typeof guard === "function" && authorized(guard) &&
+      !this.quotaRevoked && !this.closed && !this.disconnected && !this.faulted;
+  }
+  /** The authenticated host must supply a fresh owner/session authorization fence.
+   * Observations are volatile and never used for turn admission or automatic resumption. */
+  quotaSnapshot(ownerGuard: () => boolean): QuotaObservation {
+    if (!this.quotaAllowed(ownerGuard)) return {status:"unknown"};
+    if (!this.quotaSupported) return {status:"unsupported"};
+    return quotaAt(this.quota, Date.now());
+  }
+  /** Explicit observation only. No background polling, credit redemption or retry. */
+  async readQuota(ownerGuard: () => boolean): Promise<QuotaObservation> {
+    return this.serial<QuotaObservation>(async () => {
+      if (!this.quotaAllowed(ownerGuard)) return {status:"unknown"};
+      if (!this.quotaSupported) return {status:"unsupported"};
+      this.quotaGuard = ownerGuard;
+      try {
+        const result = await this.transport.request("account/rateLimits/read", {excludeResetCreditDetails:true}, 1500);
+        this.quota = this.quotaAllowed(ownerGuard) ? parseQuota(result, Date.now()) : {status:"unknown"};
+      } catch (error) {
+        this.quota = this.quotaAllowed(ownerGuard) && error instanceof RpcFailure &&
+          error.kind === "remote" && error.code === -32601 ? {status:"unsupported"} : {status:"unknown"};
+      }
+      return this.quotaSnapshot(ownerGuard);
+    });
   }
   private assertReady(): void {
     if (this.closed || this.disconnected || this.authChanged || this.faulted) throw new Error("Managed agent connection is not ready; reconnect or resolve the blocker.");
@@ -400,6 +436,11 @@ export class CodexAdapter implements ManagedAgentAdapter {
       this.authChanged = true;
       this.queueAdvanceAllowed = false;
       await this.emit("agent.authorization.changed", {reconnectRequired: true}, "system");
+      return;
+    }
+    if (n.method === "account/rateLimits/updated") {
+      if (this.quotaSupported && this.quotaGuard && this.quotaAllowed(this.quotaGuard))
+        this.quota = parseQuota(n.params, Date.now());
       return;
     }
     const p = n.params;
@@ -679,7 +720,7 @@ export async function connectCodex(
       backlog.length >= 128 || (backlogBytes += Buffer.byteLength(JSON.stringify(message))) > 8 * 1024 * 1024;
     let bootDisconnected = false;
     rpc.onNotification = n => {
-      if (!OBSERVABLE.has(n.method)) return;
+      if (!OBSERVABLE.has(n.method) || n.method === "account/rateLimits/updated") return;
       // Drop private reasoning and other unknown item types before storing replay.
       if ((n.method === "item/started" || n.method === "item/completed") && !ITEM_TYPES.has(String(asRecord(n.params.item)?.type))) return;
       if (exceedsBacklog(n)) backlogOverflow = true; else backlog.push({notification: n});
@@ -729,7 +770,7 @@ export async function connectCodex(
     };
     await options.store.save(state);
     if (backlogOverflow || bootDisconnected) throw new OpenFailure("transport", "App-server setup replay was incomplete; resume explicitly.");
-    const adapter = new CodexAdapter(normalized, rpc, state);
+    const adapter = new CodexAdapter(normalized, rpc, state, identity?.type === "chatgpt");
     // The adapter now owns the validated thread. Enqueue immediate replay before any
     // subsequent traffic; only its exact thread is admitted by notification handlers.
     for (const entry of backlog) {

@@ -109,7 +109,17 @@ createInterface({input:process.stdin}).on("line",line => {
     initialized = true;
   } else if (method === "account/read") {
     if (!initialized) {error(id,-32600);return;}
-    result(id,{account:flags.includes("signedout") ? null:{type:"apiKey"},requiresOpenaiAuth:true});
+    result(id,{account:flags.includes("signedout") ? null:{type:flags.includes("quota-chatgpt")?"chatgpt":"apiKey"},requiresOpenaiAuth:true});
+  } else if (method === "account/rateLimits/read") {
+    if (flags.includes("quota-unsupported")) {error(id,-32601);return;}
+    if (flags.includes("quota-error")) {error(id,-32000);return;}
+    if (flags.includes("quota-invalid-data")) {result(id,{rateLimits:{limitId:"codex",primary:{usedPercent:-7}}});return;}
+    const now = Math.floor(Date.now()/1000);
+    const rate = percent => ({limitId:"codex",primary:{usedPercent:percent,windowDurationMins:300,resetsAt:now+600},
+      secondary:{usedPercent:10,windowDurationMins:10080,resetsAt:now+10000},private:"PRIVATE_QUOTA_SENTINEL"});
+    if (flags.includes("quota-account-change")) notify("account/updated",{authMode:null});
+    result(id,{rateLimits:rate(100),rateLimitsByLimitId:{codex:rate(100)},rateLimitResetCredits:{credits:[{id:"PRIVATE_RESET_ID"}]}});
+    if (flags.includes("quota-reset")) setTimeout(()=>notify("account/rateLimits/updated",{rateLimits:rate(2)}),30);
   } else if (method === "thread/start") {
     if (params.sandbox !== "workspace-write" || params.approvalPolicy !== "on-request" || params.approvalsReviewer !== "user" || params.ephemeral !== false) {
       error(id,-32602);return;
