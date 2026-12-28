@@ -57,7 +57,8 @@ export class Intelligence {
       coreCursor: view.cursor, refreshRequired: view.refreshRequired, observedAt: view.observedAt,
       budget: view.budget, next: view.next, agents: view.agents, tasks, unresolved: view.unresolvedRequests,
       outputReservations:s.schedule?.outputs??[], artifacts: view.publications ?? [],
-      requirements: view.pins ?? [], recap: recap(tasks, !view.refreshRequired) });
+      requirements: view.pins ?? [], pendingDecisions:view.pendingDecisions??[],
+      recap: recap(tasks, !view.refreshRequired, view.pendingDecisions??[]) });
   }
   reserveOutput() {
     check(!this.#closed && !this.#busy, 'admission_busy');

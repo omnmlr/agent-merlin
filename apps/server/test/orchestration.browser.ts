@@ -128,18 +128,28 @@ test('controlled site, exact Ink correction, restart, independent proof and prot
   assert.equal(clarified.correction.payload.channel,'voice');
   assert.equal(clarified.result.status,'clarification');
   assert.equal(clarified.result.choices.length,2);
+  const reconnectClarification=await x.status();
+  assert.deepEqual(reconnectClarification.pendingDecisions,[{kind:'clarification',captureId:capture.captureId,
+    publicationEventId:initial.material.publicationEventId,choiceIds:clarified.result.choices.map((c:any)=>c.id)}]);
+  assert.match(reconnectClarification.recap,/1 owner decision pending/);
+  assert.doesNotMatch(JSON.stringify(reconnectClarification),/This should be wider/);
   assert.equal(x.count('studio','turn/start'),1);
   const chosen=clarified.result.choices.find((c:any)=>c.checks.some((k:any)=>k.property==='width'&&k.expected===164));
   assert(chosen);
   const proposal2=await post('/intents/answer',{requestId:'choose',captureId:capture.captureId,choiceId:chosen.id});
   const {requirement}=proposal2.proposal;
   assert.equal(requirement.status,'proposed');
+  const reconnectReview=await x.status();
+  assert.deepEqual(reconnectReview.pendingDecisions,[{kind:'plan-review',captureId:capture.captureId,
+    publicationEventId:initial.material.publicationEventId,requirementId:requirement.id,planHash:requirement.spec.planHash}]);
   assert.deepEqual(requirement.spec.checks.map((c:any)=>[c.objectId,c.property,c.expected]),[
     ['cta','width',164],['cta','height',44],['panel','width',212]]);
   const approval='/intents/requirements/'+requirement.id+'/approve';
   await post(approval,{requestId:'forged',planHash:'0'.repeat(64)},409);
   await post(approval,{requestId:'approve',planHash:requirement.spec.planHash},200);
   const approved=await x.until(s=>s.requirements.length===1);
+  assert.deepEqual(approved.pendingDecisions,[]);
+  assert.equal(approved.requirements[0]?.baselineAvailable,true);
   const review=approved.requirements[0]!.review;
   assert.equal(review.captureId,capture.captureId);
   assert.equal(review.manifestSha256,initial.material.artifact.sha256);
@@ -307,5 +317,18 @@ test('opted-in consumer pins and independently measures reviewed output with no 
   assert.deepEqual(restored.tasks[2]?.evidence,fail.tasks[2]?.evidence);
   assert.equal(x.store.getEvents(x.projectId,0).events.filter(e=>e.type==='intent.verificationRecorded').length,2);
   assert.equal(x.count('studio','turn/start'),3);
+  const baseline=restored.artifacts[0]!;
+  const revoked=await x.req('/orchestration/revoke',{requestId:'revoke-baseline',publicationEventId:baseline.publicationEventId,
+    expectedProjectRevision:restored.projectRevision,revision:baseline.artifact.revision,manifestSha256:baseline.artifact.sha256});
+  assert.equal(revoked.code,200,JSON.stringify(revoked.body));
+  const unavailable=await x.status();
+  assert.equal(unavailable.requirements[0]?.baselineAvailable,false);
+  assert.equal(unavailable.requirements[0]?.verification,null);
+  assert.equal(unavailable.tasks[1]?.status,'blocked');
+  assert.deepEqual(unavailable.pendingDecisions,[]);
+  await x.restart();
+  const revokedAfterRestart=await x.status();
+  assert.equal(revokedAfterRestart.requirements[0]?.baselineAvailable,false);
+  assert.equal(revokedAfterRestart.requirements[0]?.verification,null);
   t.diagnostic('3 unattended fixture pins, 2 independent verifications, 1 protected regression, no browser client');
 });

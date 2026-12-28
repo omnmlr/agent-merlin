@@ -146,7 +146,31 @@ export class OrchestrationState {
       verifications.push({verificationId:v.verificationId,requirementId:v.requirementId,approvalEventId:v.approvalEventId,
         publicationEventId:source.publicationEventId,bundleSha256:source.candidate.artifact.sha256,verdict:report.status,issues});
     }
-    return {publications,approved,verifications};
+    const pendingDecisions:NonNullable<ManagedFacts['pendingDecisions']>=[];
+    // Reconnect metadata only. The full private correction and plan are never
+    // copied into the scheduler journal, and stale captures cannot be answered.
+    const surface=latest && this.#core.getSurface(projectId,latest.surfaceId);
+    if(latest && !latest.revoked && surface && surface.artifact && surface.revision===latest.artifact.revision &&
+      surface.artifact.sha256===latest.artifact.sha256 && surface.artifact.id===latest.artifact.id){
+      const currentRevision=this.#core.getProject(projectId).revision;
+      for(const row of this.#db.prepare(`SELECT capture_id FROM intent_corrections WHERE project_id=? AND owner_id=? AND answer_request_id IS NULL ORDER BY rowid LIMIT 33`).all(projectId,who.id)){
+        const captureId=String(row.capture_id);
+        const capture=this.#core.getIntentCapture(projectId,who.id,captureId);
+        if(capture.source.project.revision!==currentRevision || capture.source.publicationEventId!==latest.publicationEventId)continue;
+        const receipt=this.#core.getIntentCorrection(projectId,who.id,captureId);
+        if(receipt.result.status==='clarification')pendingDecisions.push({kind:'clarification',captureId,
+          publicationEventId:latest.publicationEventId,choiceIds:receipt.result.choices.map(c=>c.id)});
+      }
+      for(const row of this.#db.prepare(`SELECT requirement_id,proposed_revision FROM intent_requirements WHERE project_id=? AND owner_id=? AND approval_event_id IS NULL ORDER BY rowid LIMIT 33`).all(projectId,who.id)){
+        if(Number(row.proposed_revision)!==currentRevision)continue;
+        const requirementId=String(row.requirement_id);
+        const {requirement,capture}=this.#core.getIntentProposal(projectId,who.id,requirementId);
+        if(requirement.status!=='proposed'||capture.source.publicationEventId!==latest.publicationEventId)continue;
+        pendingDecisions.push({kind:'plan-review',captureId:capture.captureId,publicationEventId:latest.publicationEventId,
+          requirementId,planHash:String(requirement.spec.planHash)});
+      }
+    }
+    return {publications,approved,verifications,pendingDecisions};
   }
 
   admitted(projectId:string, requestId:string) {
