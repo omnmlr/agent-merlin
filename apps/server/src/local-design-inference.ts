@@ -57,7 +57,7 @@ export class LocalDesignInference{
       const promptPath=join(dir,'prompt.txt');
       const prompt='<|im_start|>system\nYou are a narrow design adviser. Suggest one CSS pixel dimension of a selected button, width or height, from 16 to 1024. Keep the other dimension unchanged. If the request is unclear, unsafe, or asks for more, emit {"kind":"clarify"}. Emit only JSON complying with the grammar. Never take actions.<|im_end|>\n<|im_start|>user\nCurrent width: '+width+' px; current height: '+height+' px. Request: '+text+'<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n';
       await writeFile(promptPath,prompt,{mode:0o600,flag:'wx',signal});
-      const args=['--model',this.#model,'--file',promptPath,'--no-conversation','--no-display-prompt','--simple-io','--ctx-size',String(LOCAL_LIMITS.context),'--predict',String(LOCAL_LIMITS.outputTokens),'--threads','1','--threads-batch','1','--batch-size','64','--ubatch-size','64','--gpu-layers','0','--no-context-shift','--temp','0','--seed','42','--grammar',grammar];
+      const args=['--model',this.#model,'--file',promptPath,'--no-conversation','--no-display-prompt','--simple-io','--color','off','--ctx-size',String(LOCAL_LIMITS.context),'--predict',String(LOCAL_LIMITS.outputTokens),'--threads','1','--threads-batch','1','--batch-size','64','--ubatch-size','64','--gpu-layers','0','--no-context-shift','--temp','0','--seed','42','--grammar',grammar];
       const result=await new Promise<string>((resolve,reject)=>{
         signal.throwIfAborted();
         const child=spawn(this.#binary,args,{cwd:dir,env:{PATH:'/usr/bin:/bin',LANG:'C',HOME:dir,OMP_NUM_THREADS:'1'},stdio:['ignore','pipe','pipe'],shell:false});
@@ -70,7 +70,9 @@ export class LocalDesignInference{
         child.once('close',code=>{signal.removeEventListener('abort',stop);if(failed||signal.aborted||code!==0)reject(unavailable());else resolve(out);});
         if(signal.aborted)stop();
       });
-      return parseLocalDraft(result);
+      // Pinned llama-completion prints this exact terminal marker after EOG.
+      // Strip only that runner marker, never arbitrary model output.
+      return parseLocalDraft(result.replace(/ \[end of text\]\n\s*$/,''));
     }catch{throw unavailable();}
     finally{try{if(dir)await rm(dir,{recursive:true,force:true});}finally{this.#active=false;}}
   }
