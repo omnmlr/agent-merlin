@@ -355,16 +355,14 @@ Keyboard Escape restores visible focus; pointer dismiss leaves the compact
 wizard unboxed. Actual mobile swipes decay back to the brighter sparse neutral
 black grid. No external provider, real microphone, or deployment was used.
 
-### Owner-authored local speech reply pilot
+### Owner-authored buffered speech reply pilot
 
 From the summoned voice-input dialog, **Speech reply (local fixture)** is
-shown only after Core confirms the exact resolver-authorized local fixture
-capability (`GET /api/projects/:id/sponsors/voice/replies/capability`). This
+shown only after Core confirms the exact resolver-authorized local fixture capability (`GET /api/projects/:id/sponsors/voice/replies/capability`). **Speech reply (Deepgram)** is separately shown only when the current owner receives an exact native-mode operator capability from explicitly enabled WorkOS staging. This
 is not generated assistant speech: owner-authored text is explicitly reviewed
 with its private hash, confirmed locally, submitted in a separate action, and
 played only through a real user gesture. The current built-in fixture returns
-a validated 100 ms silent PCM WAV. No answer is invented; no live provider or
-browser speech synthesis is used. Scope, stable audio limits and new-submit
+a validated 100 ms silent PCM WAV. The native path may consume credits only after the separately reviewed owner text is explicitly submitted through the existing approved Deepgram HTTP route and its exact consent/budget gates. Playback is bounded validated PCM, not browser TTS or a live call. The capability makes no claim of provider verification. No answer is invented. Scope, stable audio limits and new-submit
 availability are independently checked. A read-only receipt lookup never
 replays private audio lost in transit; the UI cannot resubmit an attempted
 reply. New synthesis availability is separate from authorization to play or
@@ -379,8 +377,7 @@ npm run build -w @merlin/web
 CHROMIUM_PATH=/path/to/chromium npm run test:browser:reply-ui -w @merlin/web
 ```
 
-The harness verifies exact review/confirmation, approval/grant/speech, native
-PCM playback, no autoplay, revoke, loss of an actual successful response and
+The harness runs both the existing fixture and a separate synthetic external-auth/native-mode case. In the latter, the host captures an in-process fetch double before operator resolution; actual network/provider calls are impossible and the returned test WAV is silence. Neither case proves live provider operation or WorkOS sign-in. The harness verifies exact review/confirmation, approval/grant/speech, native PCM playback, no autoplay, revoke, loss of an actual successful response and
 read-only reconciliation, exhausted budget, role loss, transcribe-only denial,
 viewer/standalone no discovery, and zero external calls. The public fixture
 continues to run offline.
