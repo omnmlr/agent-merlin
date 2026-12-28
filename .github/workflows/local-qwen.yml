@@ -48,8 +48,17 @@ jobs:
           import assert from 'node:assert/strict';
           import {LocalDesignInference} from './apps/server/src/local-design-inference.ts';
           const model=new LocalDesignInference({mode:'qwen-local-design',binaryPath:process.env.MERLIN_TEST_BINARY,binarySha256:process.env.MERLIN_TEST_BINARY_HASH,modelPath:process.env.MERLIN_TEST_MODEL});
-          const start=performance.now();
-          const draft=await model.suggest('Set the width to exactly 180 pixels; preserve height.',148,44);
-          console.log(JSON.stringify({syntheticRequest:true,model:'Qwen3-0.6B-Q4_K_M',draft,wallMs:Math.round(performance.now()-start),effect:'not-executed'}));
-          assert.deepEqual(draft,{kind:'width',value:180});
+          const cases=[
+            ['Set the width to exactly 180 pixels; preserve height.',{kind:'width',value:180}],
+            ['Make the button 68 pixels tall and leave width unchanged.',{kind:'height',value:68}],
+            ['Make the button look more interesting.',{kind:'clarify'}],
+          ];
+          const results=[];
+          for(const [request,expected] of cases){
+            const start=performance.now();
+            const draft=await model.suggest(request,148,44);
+            console.log(JSON.stringify({syntheticRequest:true,model:'Qwen3-0.6B-Q4_K_M',draft,expected,wallMs:Math.round(performance.now()-start),effect:'not-executed'}));
+            results.push(draft);
+          }
+          assert.deepEqual(results,cases.map(([,expected])=>expected));
           NODE
