@@ -33,9 +33,9 @@ jobs:
           cmake --build "$RUNNER_TEMP/llama-build" --target llama-completion --parallel 4
           binary="$RUNNER_TEMP/llama-build/bin/llama-completion"
           test -x "$binary"
-          model="$RUNNER_TEMP/Qwen3-0.6B-Q4_K_M.gguf"
-          curl --fail --silent --show-error --location --max-time 120 --output "$model" 'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/8e42d41f70cb6c571f58c3f31bd9287b372d97cc/Qwen3-0.6B-Q4_K_M.gguf'
-          printf '%s  %s\n' b0638f08417a2d3c8652760462eb5407c6e30173cf9608ad0820757a281eea0e "$model" | sha256sum --check
+          model="$RUNNER_TEMP/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+          curl --fail --silent --show-error --location --max-time 120 --output "$model" 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/dd26da440ef0330c47919d1ecae0966d24022222/qwen2.5-1.5b-instruct-q4_k_m.gguf'
+          printf '%s  %s\n' 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e "$model" | sha256sum --check
           chmod go-w "$binary" "$model"
           echo "MERLIN_TEST_BINARY=$binary" >> "$GITHUB_ENV"
           echo "MERLIN_TEST_BINARY_HASH=$(sha256sum "$binary" | cut -d' ' -f1)" >> "$GITHUB_ENV"
@@ -44,7 +44,7 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          /usr/bin/time -v node --experimental-strip-types --input-type=module <<'NODE'
+          /usr/bin/time -v -o "$RUNNER_TEMP/local-qwen-time.txt" node --experimental-strip-types --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import {LocalDesignInference} from './apps/server/src/local-design-inference.ts';
           const model=new LocalDesignInference({mode:'qwen-local-design',binaryPath:process.env.MERLIN_TEST_BINARY,binarySha256:process.env.MERLIN_TEST_BINARY_HASH,modelPath:process.env.MERLIN_TEST_MODEL});
@@ -57,8 +57,12 @@ jobs:
           for(const [request,expected] of cases){
             const start=performance.now();
             const draft=await model.suggest(request,148,44);
-            console.log(JSON.stringify({syntheticRequest:true,model:'Qwen3-0.6B-Q4_K_M',draft,expected,wallMs:Math.round(performance.now()-start),effect:'not-executed'}));
+            console.log(JSON.stringify({syntheticRequest:true,model:'Qwen2.5-1.5B-Instruct-Q4_K_M',draft,expected,wallMs:Math.round(performance.now()-start),effect:'not-executed'}));
             results.push(draft);
           }
           assert.deepEqual(results,cases.map(([,expected])=>expected));
           NODE
+          cat "$RUNNER_TEMP/local-qwen-time.txt"
+          rss=$(awk -F ': ' '/Maximum resident set size/ {print $2}' "$RUNNER_TEMP/local-qwen-time.txt")
+          test -n "$rss"
+          test "$rss" -le 1572864 # leave at least 512 MiB in a 2 GiB host for other processes

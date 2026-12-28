@@ -14,7 +14,7 @@ test('offline draft syntax is an inert, exact single dimension',()=>{
 test('missing or wrong digest artifacts never execute and consume only bounded attempts',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'merlin-qwen-test-'));
   try{
-    const binaryPath=join(dir,'llama-completion'),modelPath=join(dir,'Qwen3-0.6B-Q4_K_M.gguf');
+    const binaryPath=join(dir,'llama-completion'),modelPath=join(dir,'qwen2.5-1.5b-instruct-q4_k_m.gguf');
     assert.throws(()=>new LocalDesignInference({mode:'qwen-local-design',binaryPath,binarySha256:'0'.repeat(64),modelPath}));
     writeFileSync(binaryPath,'not an executable',{mode:0o700});writeFileSync(modelPath,'not a model',{mode:0o600});
     const inference=new LocalDesignInference({mode:'qwen-local-design',binaryPath,binarySha256:'0'.repeat(64),modelPath});

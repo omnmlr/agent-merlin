@@ -6,7 +6,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 import {tmpdir} from 'node:os';
 
-export const LOCAL_MODEL={name:'Qwen3-0.6B-Q4_K_M',revision:'8e42d41f70cb6c571f58c3f31bd9287b372d97cc',sha256:'b0638f08417a2d3c8652760462eb5407c6e30173cf9608ad0820757a281eea0e',license:'Apache-2.0',runtimeRevision:'7b923e60af99239b876f33c192b736623ab573cf'} as const;
+export const LOCAL_MODEL={name:'Qwen2.5-1.5B-Instruct-Q4_K_M',revision:'dd26da440ef0330c47919d1ecae0966d24022222',sha256:'6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e',license:'Apache-2.0',runtimeRevision:'7b923e60af99239b876f33c192b736623ab573cf'} as const;
 export const LOCAL_LIMITS={context:1024,outputTokens:64,threads:1,wallMs:45000,attempts:3,stdoutBytes:4096,stderrBytes:65536} as const;
 export interface LocalDesignConfig {mode:'qwen-local-design';binaryPath:string;binarySha256:string;modelPath:string}
 export type LocalDesignDraft={kind:'clarify'}|{kind:'width'|'height';value:number};
@@ -38,7 +38,7 @@ export class LocalDesignInference{
   constructor(config:LocalDesignConfig){
     if(config.mode!=='qwen-local-design'||!/^[0-9a-f]{64}$/.test(config.binarySha256))throw unavailable();
     this.#binary=fixedFile(config.binaryPath,'llama-completion',true);
-    this.#model=fixedFile(config.modelPath,'Qwen3-0.6B-Q4_K_M.gguf',false);
+    this.#model=fixedFile(config.modelPath,'qwen2.5-1.5b-instruct-q4_k_m.gguf',false);
     this.#binaryHash=config.binarySha256;
   }
   get available(){return this.#attempts<LOCAL_LIMITS.attempts&&!this.#active;}
@@ -50,12 +50,12 @@ export class LocalDesignInference{
     let dir:string|undefined;
     try{
       fixedFile(this.#binary,'llama-completion',true);
-      fixedFile(this.#model,'Qwen3-0.6B-Q4_K_M.gguf',false);
+      fixedFile(this.#model,'qwen2.5-1.5b-instruct-q4_k_m.gguf',false);
       if(await sha(this.#binary,signal)!==this.#binaryHash||await sha(this.#model,signal)!==LOCAL_MODEL.sha256)throw unavailable();
       signal.throwIfAborted();
       dir=await mkdtemp(join(tmpdir(),'merlin-local-'));
       const promptPath=join(dir,'prompt.txt');
-      const prompt='<|im_start|>system\nConvert the request to one JSON suggestion for a button dimension. A numeric width becomes {"kind":"width","value":N}; a numeric height becomes {"kind":"height","value":N}. Use the requested number. Keeping the other dimension unchanged is allowed. Ask for clarification only when no single dimension can be determined. Examples:\nRequest: make the button 220 pixels wide without changing height.\nJSON: {"kind":"width","value":220}\nRequest: set the height to 52 px.\nJSON: {"kind":"height","value":52}\nRequest: make it nicer.\nJSON: {"kind":"clarify"}\nUse numbers 16 to 1024. Return the JSON only. Never execute anything.<|im_end|>\n<|im_start|>user\nCurrent width: '+width+' px; current height: '+height+' px. Request: '+text+'<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n';
+      const prompt='<|im_start|>system\nConvert the request to one JSON suggestion for a button dimension. A numeric width becomes {"kind":"width","value":N}; a numeric height becomes {"kind":"height","value":N}. Use the requested number. Keeping the other dimension unchanged is allowed. Ask for clarification only when no single dimension can be determined. Examples:\nRequest: make the button 220 pixels wide without changing height.\nJSON: {"kind":"width","value":220}\nRequest: set the height to 52 px.\nJSON: {"kind":"height","value":52}\nRequest: make it nicer.\nJSON: {"kind":"clarify"}\nUse numbers 16 to 1024. Return the JSON only. Never execute anything.<|im_end|>\n<|im_start|>user\nCurrent width: '+width+' px; current height: '+height+' px. Request: '+text+'<|im_end|>\n<|im_start|>assistant\n';
       await writeFile(promptPath,prompt,{mode:0o600,flag:'wx',signal});
       const args=['--model',this.#model,'--file',promptPath,'--no-conversation','--no-display-prompt','--simple-io','--color','off','--ctx-size',String(LOCAL_LIMITS.context),'--predict',String(LOCAL_LIMITS.outputTokens),'--threads','1','--threads-batch','1','--batch-size','64','--ubatch-size','64','--gpu-layers','0','--no-context-shift','--temp','0','--seed','42','--grammar',grammar];
       const result=await new Promise<string>((resolve,reject)=>{

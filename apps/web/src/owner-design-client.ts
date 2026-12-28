@@ -119,7 +119,7 @@ export class OwnerDesignClient {
   const p=a.state.pin;
   if(!validDesignInstruction(a.instruction))return invalid();
   const x=obj(await this.call('/local-suggestion',{expectedProjectRevision:p.projectRevision,expectedSurfaceRevision:p.surfaceRevision,artifactSha256:p.artifact.sha256,objectId:OWNER_DESIGN_OBJECT,instruction:a.instruction},signal)),d=obj(x.draft);
-  if(!exact(x,['model','draft','effect'])||x.model!=='Qwen3-0.6B-Q4_K_M'||x.effect!=='not-authorized-or-executed')return invalid();
+  if(!exact(x,['model','draft','effect'])||x.model!=='Qwen2.5-1.5B-Instruct-Q4_K_M'||x.effect!=='not-authorized-or-executed')return invalid();
   if(d.kind==='clarify'&&exact(d,['kind']))return null;
   if(!exact(d,['kind','value'])||(d.kind!=='width'&&d.kind!=='height')||!validDesignDimension(d.value))return invalid();
   return 'Set '+d.kind+' to '+String(d.value)+'px and keep '+(d.kind==='width'?'height':'width');
