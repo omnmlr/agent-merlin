@@ -18,10 +18,13 @@ try{
  browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
  for(const [name,viewport,reducedMotion] of [
    ['desktop',{width:1440,height:900},'no-preference'],['mobile390',{width:390,height:844},'no-preference'],
-   ['mobile360',{width:360,height:800},'no-preference'],['small',{width:320,height:700},'reduce'],
+   ['mobile360',{width:360,height:800},'no-preference'],
+   ['mobile320',{width:320,height:700},'no-preference'],['small',{width:320,height:700},'reduce'],
    ['reduced',{width:1280,height:800},'reduce']
  ]){
-   const page=await browser.newPage({viewport,deviceScaleFactor:1,reducedMotion});
+   // Exercise normal 320px motion on a real mobile-emulated touch context;
+   // retain the original 320px reduced-motion fallback as a separate case.
+   const page=await browser.newPage({viewport,deviceScaleFactor:1,reducedMotion,...(name==='mobile320'?{isMobile:true,hasTouch:true}:{})});
    page.setDefaultTimeout(10000);
    page.on('pageerror',e=>errors.push(name+': '+e.message));page.on('response',r=>{if(r.status()>=400)failed.push(r.url()+' '+r.status())});
    await page.route('**/*',r=>{
@@ -61,6 +64,7 @@ try{
    if(reducedMotion==='reduce'){assert.equal(mode,'reduced-motion');assert.equal(first,second);}
    else{assert.equal(mode,'running',name+' ordinary motion should remain enabled');assert.ok(second>first);}
    const metric={name,mode,framesInHalfSecond:second-first,quality:await field.getAttribute('data-quality'),timing:await timing(page)};
+   if(name==='mobile320')assert.equal(metric.quality,'low','normal-motion compact phone uses adaptive low quality');
    if(viewport.width<=760){
      const control=await page.locator('#motion-control').boundingBox();assert.ok(control&&control.y>=0&&control.y+control.height<=viewport.height,'mobile motion control fits');
      const box=await cta.boundingBox();assert.ok(box&&box.y+box.height<viewport.height,'mobile primary CTA fits');
@@ -115,8 +119,8 @@ try{
      assert.ok(footBrand.x+footBrand.width<Math.min(docBox.x,socialBox.x));
    }
    metric.footerSocialFits=true;
-   if(name==='desktop'||name==='mobile390')await foot.screenshot({path:join(output,'blue-'+name+'-footer.png')});
-   if(name==='desktop'||name==='mobile390'){
+   if(name==='desktop'||name==='mobile390'||name==='mobile320')await foot.screenshot({path:join(output,'blue-'+name+'-footer.png')});
+   if(name==='desktop'||name==='mobile390'||name==='mobile320'){
      await page.screenshot({path:join(output,'blue-'+name+'-full.png'),fullPage:true});
    }
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
