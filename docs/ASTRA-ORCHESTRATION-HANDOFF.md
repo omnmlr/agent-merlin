@@ -52,3 +52,15 @@ Server typecheck and Intelligence build passed. A restricted command sandbox run
 ### Grounded input and protected plans
 
 Publication commit `64118058da51ab073e2c5faa5dd685f8a9066083`. Added a narrow size-grammar alias in the existing intent compiler for “this should be wider”. Existing ambiguity resolution, checks and plan hashing still apply. An enrolled capture now requires a registered object. The new Ink target validates its point against the claimed stable ID. Final corrections require the exact measured selection. Registered captures share an evidence setup identity and include the active approved plan set. Later candidates cannot be accepted around a missing or failing prior check. `npm test --workspace @merlin/intent` passed 63/63, `node --experimental-strip-types --test packages/intelligence/test/orders.test.mjs` passed 7/7, server typecheck passed. No skips. Browser integration is the next independent proof.
+
+### Browser and process proof
+
+Grounded input commit `b4488ed6c666dd3402ac645741fd66903a601528`. The [full local scenario](../apps/server/test/orchestration.browser.ts) passed 1/1 without skips on sandbox-enabled Chromium 156.0.8078.79 via `CHROMIUM_PATH=/usr/lib/chromium/chromium node --experimental-strip-types --test apps/server/test/orchestration.browser.ts` after evidence-runtime build and server typecheck. Repeat with the [workspace command](../packages/intelligence/ORCHESTRATION-API.md#ground-a-correction-in-an-existing-ink-target).
+
+| Pin | Served HTML SHA-256 (904 bytes each) | Button, adjacent panel | Observation |
+| --- | --- | --- | --- |
+| 0 | `b36c4d7447319640fa809c87beb82adf5684cab93dcdeafa462e32b78372c454` | 148 × 44, 212 | Same bytes before and after restart |
+| 1 | `a059c0c53714cbf6284978832e7dfe1c60b48b4206c5a32b289f44a8e281ae79` | 164 × 44, 212 | Approved correction independently passed |
+| 2 | `fc36c0f90cd5bca1e29af0ae30d6ae9adae52c1622d0e2e6df9986997975af32` | 164 × 52, 212 | Height failed, previous eligibility invalidated, dependent audit blocked |
+
+Two synthetic stdio children, real loopback HTTP, SSE, ticketed navigation, measured click, offline independent browser replay and SQLite restart. The controlled worker applies the approved width to the prior file. The regression changes a disposable source file. The test loses the submit receipt after Core commits, interrupts the separate inspector, restarts, reads the receipt back and explicitly resumes one exact studio thread. Trace totals were three studio starts, one studio resume, one inspector start and one inspector interrupt. No live inference or real voice transport.

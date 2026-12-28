@@ -29,7 +29,34 @@ function finish(turn, status = "completed") {
   save();
   notify("turn/completed", {threadId: state.threadId, turn});
 }
-function items(turn) {
+// The controlled-site exercise loads a real disposable source or applies a
+// reviewed numeric constraint to the previous output. No turn-number script.
+function materializeSite(prompt) {
+  const output=join(process.cwd(),"preview.html");
+  const first=prompt.split("\n")[0];
+  let html;
+  if (first.startsWith("Check the website ") || first.startsWith("Rebuild the current local static page ")) {
+    html=readFileSync(join(process.cwd(),"site.html"),"utf8");
+  } else {
+    const values=/^Apply only this approved layout change to preview\.html\. (\[.*\]) Stay /.exec(first);
+    if (!values) throw Error("missing bounded plan");
+    const checks=JSON.parse(values[1]);
+    const changes=checks.filter(c=>c.role==="change");
+    const change=changes[0];
+    if (changes.length!==1 || change.objectId!=="cta" || change.property!=="width" ||
+      !Number.isInteger(change.px) || change.px<=0 || change.px>800 ||
+      !prompt.includes('"objectId":"cta"') ||
+      !checks.some(c=>c.objectId==="cta"&&c.property==="height"&&c.role==="preserve"))
+      throw Error("unsupported plan");
+    html=readFileSync(output,"utf8");
+    const original=/button\{width:\d+px;/g;
+    if (html.match(original)?.length!==1) throw Error("ambiguous control");
+    html=html.replace(original,"button{width:"+change.px+"px;");
+  }
+  if(!html.includes('data-merlin-id="continue"'))throw Error("missing local control");
+  writeFileSync(output,html);
+}
+function items(turn,prompt) {
   const base = {threadId: state.threadId, turnId: turn.id};
   if (flags.includes("duplicate-activity")) {
     notify("turn/started", {threadId: state.threadId, turn});
@@ -50,7 +77,10 @@ function items(turn) {
   notify("item/started", {...base, item:{id:"cmd-"+turn.id,type:"commandExecution",status:"inProgress",command:"PRIVATE_COMMAND_SENTINEL",aggregatedOutput:"PRIVATE_OUTPUT_SENTINEL"}});
   notify("item/commandExecution/outputDelta", {...base, itemId:"cmd-"+turn.id, delta:"PRIVATE_OUTPUT_SENTINEL"});
   notify("item/completed", {...base, item:{id:"cmd-"+turn.id,type:"commandExecution",status:"completed",exitCode:0,durationMs:5,command:"PRIVATE_COMMAND_SENTINEL"}});
-  writeFileSync(join(process.cwd(),"preview.html"), "<!doctype html><title>Synthetic preview</title><button>Fixture only</button>");
+  if(flags.includes("controlled-site") && prompt!=="hold") materializeSite(prompt);
+  else {
+    writeFileSync(join(process.cwd(),"preview.html"), "<!doctype html><title>Synthetic preview</title><button>Fixture only</button>");
+  }
   const item = {id:"file-"+turn.id,type:"fileChange",status:"completed",changes:[
     {path:join(process.cwd(),"preview.html"),kind:{type:"add"},diff:"PRIVATE_DIFF_SENTINEL"},
     {path:"/private/outside-project",kind:{type:"add"},diff:"ignore"},
@@ -99,7 +129,7 @@ createInterface({input:process.stdin}).on("line",line => {
     if (prompt === "timeout") return; // persisted admission, intentionally lost response.
     result(id,{turn});
     notify("turn/started",{threadId:state.threadId,turn});
-    items(turn);
+    try { items(turn,prompt); } catch { finish(turn,"failed"); return; }
     if (prompt === "disconnect") {setTimeout(()=>process.exit(0),30); return;}
     if (prompt === "approve" || prompt === "approve-file" || prompt === "expire") {
       const requestId="approval-wire-"+turn.id;
