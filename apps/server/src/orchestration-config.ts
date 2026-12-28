@@ -22,6 +22,10 @@ export interface OrchestrationConfig {
   /** Required in addition to external identity and per-operation live authorization. */
   connector?: {
     kind:'fly-connector';
+    /** The installed provider credential belongs to the authorized deployment owner. */
+    credentialSource:'owner-api-key';
+    /** Non-secret UUID, issued by the operator for this exact connector/key configuration. */
+    credentialBindingId:string;
     explicitlyEnabled:true;
     isolatedExecution:true;
     accountEntitled:true;
@@ -65,7 +69,9 @@ export function qualifyInstallation(
     if (auth.mode!=='local-fixture'||config.owner.authScope!==undefined||connector) throw Error('fixture_auth_required');
   } else {
     if(auth.mode!=='external'||!config.owner.authScope||preview||evidence||typeof agents.authorizeLiveOperation!=='function'||
-      connector?.kind!=='fly-connector'||connector.explicitlyEnabled!==true||connector.isolatedExecution!==true||
+      connector?.kind!=='fly-connector'||connector.credentialSource!=='owner-api-key'||
+      typeof connector.credentialBindingId!=='string'||!/^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(connector.credentialBindingId)||
+      connector.explicitlyEnabled!==true||connector.isolatedExecution!==true||
       connector.accountEntitled!==true||connector.hardLimitEnforced!==true||
       !Number.isSafeInteger(connector.expiresAt)||connector.expiresAt<=Date.now()||
       connector.unitsPerInstruction!==policy.unitsPerInstruction||connector.maxProviderUnits!==policy.maxProviderUnits)
