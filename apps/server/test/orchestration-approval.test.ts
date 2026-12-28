@@ -13,8 +13,21 @@ async function pending(t:TestContext,flags=''){
   const responses=()=>readFileSync(join(x.root,'sessions','inspector.jsonl'),'utf8')
     .trim().split('\n').map(line=>JSON.parse(line))
     .filter(m=>!m.method&&String(m.id).startsWith('approval-wire')).map(m=>m.result.decision);
+  // The adapter exposes volatile pending IDs before its asynchronous Core
+  // event sink finishes. A review ID alone is not durable preview readiness.
+  const stream=await x.events();
   await x.order('inspect',{kind:'start',workerId:'inspector',capability:'audit'});
-  const observed=await x.until(s=>s.tasks[0]?.reviews.length===1);
+  const observed=await x.until(s=>{
+    const task=s.tasks[0];
+    if(!task || task.reviews.length!==1 || !task.admissionId)return false;
+    const sameTurn=(e:(typeof stream.events)[number])=>e.payload.sessionId===task.sessionId &&
+      e.payload.threadId===task.threadId && e.payload.turnId===task.turnId;
+    const committed=stream.events.find(e=>e.source==='agent' && e.type==='agent.approval.requested' &&
+      e.payload.approvalId===task.reviews[0] && sameTurn(e));
+    return !!committed && stream.events.some(e=>e.source==='system' && e.type==='agent.turn.accepted' &&
+      sameTurn(e) && typeof e.seq==='number' && typeof committed.seq==='number' && e.seq<committed.seq);
+  });
+  await stream.stop();
   const task=observed.tasks[0]!;
   assert.equal(task.status,'reviewing');
   assert.doesNotMatch(JSON.stringify(observed),/echo synthetic-approval|SENTINEL|fixture approval/);
@@ -26,7 +39,7 @@ async function pending(t:TestContext,flags=''){
   };
   const first=await preview();
   assert.equal(first.turnId,task.turnId);
-  assert.equal(first.context.status,'verified');
+  assert.equal(first.context.status,'verified',JSON.stringify(first.context));
   assert.equal(first.context.requestId,task.admissionId);
   assert.deepEqual(responses(),[]);
   const accept={requestId:'once',expectedDigest:first.digest,decision:'accept'};
