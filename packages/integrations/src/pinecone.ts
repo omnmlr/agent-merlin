@@ -27,9 +27,29 @@ export class PineconeMemory {
     await authorize(this.#authorize,{provider:"pinecone",operation:"verify-index",scope:this.#scope});
     const result=record(await this.#gateway.json("/indexes/"+this.#index,{headers,retryReads:true}),"pinecone");
     if (result.name!==this.#index || !isRecord(result.status) || typeof result.status.ready!=="boolean") badResponse("pinecone","Index identity/status could not be verified.");
-    // This is control-plane verification only. Schema compatibility, actual
-    // embedding/search and freshness are verified during intended operations.
-    return {name:this.#index,ready:result.status.ready};
+    // A pending index is still unqualified. For a ready index, require the
+    // documented 2026-10 describe schema to confirm the exact text field
+    // that our upserts, embedded search and fetch-by-ID contract use.
+    // An old vector schema or a body whose source text is not stored cannot
+    // support this workload, even when the index itself reports ready.
+    if(!result.status.ready)return {name:this.#index,ready:false};
+    const schema=result.schema;
+    const fields=isRecord(schema)?schema.fields:undefined;
+    const body=isRecord(fields)&&Object.hasOwn(fields,"body")?fields.body:undefined;
+    const embed=isRecord(body)?body.embed:undefined;
+    if(!isRecord(body)||body.type!=="string"||body.store_text!==true||
+      !isRecord(embed)||typeof embed.model!=="string"||embed.model.trim().length===0)
+      badResponse("pinecone","Index document body storage and embedding could not be verified.");
+    // Explicitly non-stored named string fields also cannot be requested in
+    // include_fields. A field omitted from the schema may be stored as
+    // metadata; that remains valid. Do not use the returned public host.
+    if(isRecord(fields)&&documentFields.some(field=>{
+      const declared=Object.hasOwn(fields,field)?fields[field]:undefined;
+      return isRecord(declared)&&declared.type==="string"&&declared.store_text===false;
+    }))badResponse("pinecone","An index document field required for readback is not stored.");
+    // Control-plane evidence only, not an actual embedding/search/readback,
+    // an authorization grant, a spending assurance or provider verification.
+    return {name:this.#index,ready:true};
   }
   #toDocument(input:MemoryRecord) {
     if (!isRecord(input) || !kindOf(input.kind) || !Number.isSafeInteger(input.revision) || input.revision<0) invalid("pinecone","Invalid memory record.");
