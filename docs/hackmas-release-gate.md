@@ -109,6 +109,60 @@ beats are optional until truly demonstrated.
 
 ## Live operational decisions (still gated)
 
+### First narrow Deepgram stage (without Box)
+
+The checked-in [single-Sprite qualification runbook](../infra/sprites/SINGLE_SPRITE_QUALIFICATION.md#actual-recorded-speech-proof-one-operation-only)
+defines a narrower first operation, not a full agent workflow. **Box is not a
+dependency.** WorkOS **hosted AuthKit staging sign-in** is a dependency of the
+current Core's live sponsor mode; this is independent of whether the native
+Fly WorkOS connector is connected. The earlier private fixture bearer is not
+authorized for live dispatch.
+
+Use only the already dedicated, authorized private operator resource. Before
+even waking it, reverify remaining Fly free credit, expiry, existing cap and
+private scope, no conflicting workload or spend authorization change. The
+historical envelope is $0.25 cap / stop before $0.20 / $0.50 separate reserve;
+never raise a smaller actual cap or assume metering is a hard guarantee.
+Separately reverify Deepgram promotional balance/expiry, no automatic recharge
+or paid fallback, and exact native gateway access for only the intended
+resource. Discovery is not a provider operation receipt.
+
+Follow the reviewed runbook's exact WorkOS staging boundary: real external
+authentication plus independently qualified trusted HTTPS origin/callback, a
+separate staging DB and an already verified owner/tenant/project. Enable only
+the existing `MERLIN_SPONSOR_MODE=workos-staging` path with a private trusted
+operator descriptor. First validate via `MERLIN_SPONSOR_VALIDATE_ONLY=1` and
+`allowLiveDispatch:false`; this performs no live call. Only an explicitly
+authorized operator can subsequently switch live dispatch on for the exact
+one-operation Deepgram binding. Do not substitute local fixture auth,
+fabricated identities, direct provider calls or broader connectivity.
+
+Limit the logical budget to one `transcribe-utterance`, no TTS, up to 15
+seconds and 480,044 bytes of a reviewed, non-sensitive consented mono
+16-bit 16-kHz WAV (prefer a 5–10 second neutral sample). The workflow must show
+the actual transcript and timestamps from native prerecorded HTTP, plus an
+owner-private completed operation receipt whose mode is `live`, provider is
+`deepgram`, operation is `transcribe-utterance`, result is
+`provider-response-validated`, and capture/consent/revision match. Reconcile
+an uncertain outcome by the exact original receipt, never another POST; stop
+the Sprite, inspect actual usage, revoke the take's local consent and discard
+its private output. The native connector does **not** support real-time
+WebSocket voice or a Voice Agent route; never imply otherwise.
+
+This bounded transcription is meaningful connector/application integration,
+but does not itself prove agent execution. To claim the real personal-agent
+workflow, separately qualify the actual managed-worker execution using the
+[native operator contract](../packages/intelligence/NATIVE-OPERATOR.md), including
+distinct authorized isolated worker and hard usage enforcement, trusted
+external authenticator, exact one-task scope and independently observed
+terminal/receipt. No personal desktop Codex session, fixture auth or
+always-allow operator callback. No new instance or permission expansion is
+authorized by this document. If either prerequisite is unavailable, HOLD at
+the verified fixture/connector evidence rather than claim an end-to-end
+submission is ready.
+
+
+
 - **Fly:** the historical private fixture and separate native speech receipts
   do not establish a complete live run. Before any live operation, the operator
   must independently verify the exact private Sprite, authorized configuration,
