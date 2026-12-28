@@ -462,3 +462,43 @@ test("unreviewable amendments stay denied and a delayed authorization cannot cha
   assert.deepEqual((await s.trace()).filter(w => w.result?.decision).map(w => w.result.decision), ["decline"]);
   await assert.rejects(a.decideApproval(decision), /matches/);
 });
+
+
+test("quota read is owner fenced, observes exhausted and normal reset without dispatch",async(t)=>{
+  const s=await setup(t,{flags:"quota-chatgpt quota-reset"});
+  const a=await s.adapter();
+  assert.deepEqual(await a.readQuota(()=>false),{status:"unknown"});
+  assert.ok(!(await s.trace()).some(w=>w.method==="account/rateLimits/read"));
+  assert.equal((await a.readQuota(()=>true)).status,"exhausted");
+  assert.equal(a.quotaSnapshot(()=>true).primary?.windowDurationMins,300);
+  assert.deepEqual(a.quotaSnapshot(()=>false),{status:"unknown"});
+  assert.doesNotMatch(JSON.stringify(a.quotaSnapshot(()=>true)),/PRIVATE_/);
+  await until(()=>a.quotaSnapshot(()=>true).primary?.usedPercent===2);
+  assert.equal(a.quotaSnapshot(()=>true).status,"available");
+  const methods=(await s.trace()).map(w=>w.method);
+  assert.equal(methods.filter(m=>m==="account/rateLimits/read").length,1);
+  assert.ok(!methods.some(m=>m?.startsWith("turn/")||m?.includes("ResetCredit")));
+});
+test("account change invalidates in-flight quota response before publication",async(t)=>{
+  const s=await setup(t,{flags:"quota-chatgpt quota-account-change"});
+  const a=await s.adapter();
+  assert.deepEqual(await a.readQuota(()=>true),{status:"unknown"});
+  await until(()=>s.events.some(e=>e.type==="agent.authorization.changed"));
+  assert.deepEqual(a.quotaSnapshot(()=>true),{status:"unknown"});
+  await assert.rejects(a.submit("should not dispatch"),/not ready/);
+  assert.ok(!(await s.trace()).some(w=>w.method?.startsWith("turn/")));
+});
+test("quota unknown, unsupported and API-key-only remain distinct",async(t)=>{
+  for(const [flags,status,expectedReads] of [
+    ["quota-chatgpt quota-malformed","unknown",1],
+    ["quota-chatgpt quota-error","unknown",1],
+    ["quota-chatgpt quota-unsupported","unsupported",1],
+    ["","unsupported",0]
+  ] as const) {
+    const s=await setup(t,{flags});const a=await s.adapter();
+    assert.equal((await a.readQuota(()=>true)).status,status);
+    const wire=await s.trace();
+    assert.equal(wire.filter(w=>w.method==="account/rateLimits/read").length,expectedReads);
+    assert.ok(!wire.some(w=>w.method?.startsWith("turn/")));
+  }
+});

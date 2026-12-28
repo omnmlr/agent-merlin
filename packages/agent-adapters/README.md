@@ -102,3 +102,26 @@ A trusted in-process caller may pass a synchronous `beforeConnect` fence for the
 Private schema 1 snapshots may additionally include `interruptTurnId`, `pendingStart` and `observedTotalTokens`. An unacknowledged interrupt stays pending across a disconnect and exact active-turn resume. Duplicated, conflicting or missing history leaves the adapter uncertain. Rejoining an active thread can establish activity without proving the identity of a lost command. Core still requires the exact durable receipt before resolving that command.
 
 The additive agent event `agent.turn.usage` carries `turnId` and `threadTotalTokens` alongside the existing scope fields. It is the greatest observed [thread token total](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ThreadTokenUsage.ts) for the attached session, never a bill or a fresh per-turn charge. Ignore lower, duplicate, foreign and late samples. Missing usage stays unknown. Use an independently enforced provider allowance before live work. A bounded notification backlog disconnects on overload. Reconcile from the owned thread and Core receipts before proceeding.
+
+
+## Optional owner-only Codex quota observation
+
+The existing authorized `CodexAdapter` may be queried in-process with
+`readQuota(ownerGuard)` and `quotaSnapshot(ownerGuard)`. The trusted host must
+provide a fresh synchronous fence for the exact owner and managed session on each
+call. This is not exposed as a public route. A supported ChatGPT account can
+report primary and secondary Codex windows using the documented
+[app-server rate-limit interface](https://learn.chatgpt.com/docs/app-server).
+API-key and other account types report unsupported, not unlimited. A missing,
+malformed, expired or disconnected reading is unknown/stale; reaching a
+reported reset time does not establish that capacity has actually reset.
+
+Only bounded numeric Codex window data are held in memory. No account identity,
+credit details or raw provider response is persisted or published to event
+subscribers. Provider account-change notifications invalidate the observation,
+including in-flight reads. One explicit read can receive subsequent
+rate-limit updates while the original fence remains valid. No poller,
+credit-reset redemption, new login, turn admission, automatic resume or
+dispatch is added. Existing owner authorization and independent live
+usage-budget enforcement remain mandatory. The new tests exercise only offline
+synthetic app-server and parser behavior.
