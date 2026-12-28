@@ -6,6 +6,7 @@ export { inspectSchedule } from './scheduler.ts';
 export type { ManagedOrder, ManagedFacts, ObservedTurn, ReviewedPlan, Publication } from './managed.ts';
 export { Coordinator, type CoordinatorOptions, type ManagedStatus } from './coordinator.ts';
 export type { Checkpoint, TaskChange, TaskStatus } from './checkpoint.ts';
+export type { OutputReservation, OutputOperation } from './outputs.ts';
 export { Intelligence } from './engine.ts';
 export type { Capture, Compilation } from './proof.ts';
 export { CoreHost, type CoreOptions, type CoreTransport } from './core.ts';

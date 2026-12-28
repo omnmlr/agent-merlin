@@ -204,3 +204,59 @@ test('deadline interrupts only known turns and a completed race is never reporte
   assert.equal(h.job(1).managed.terminal, 'completed');
   assert.equal(h.job(1).phase, 'review');
 });
+
+test('local output is reserved once per exact admission or plan and candidate, including a crash before Core', async t => {
+  const h=await setup(t);
+  h.order(1,web); await h.e.run();
+  assert.equal(h.e.reserveOutput(),null);
+  h.host.finish(); await h.e.refresh();
+  const pin=h.e.reserveOutput();
+  assert.equal(pin.kind,'publish');
+  assert.equal(pin.input.expectedRevision,null);
+  assert.equal(pin.input.sessionId,h.seen(1).sessionId);
+  assert.equal(pin.input.expectedTurnId,h.seen(1).turnId);
+  assert.equal(h.e.reserveOutput(),null);
+  await h.restart();
+  assert.equal(h.e.reserveOutput(),null);
+  assert.equal(h.e.status().tasks[0].reason,'awaiting_publication');
+  const baseline=await h.publish(1);
+  const review={requirementId:'intent-'+hash(5),planHash:hash(5),captureId:'cap',approvalEventId:'approval',
+    surfaceId:baseline.surfaceId,objectId:'cta',revision:0,manifestSha256:baseline.artifact.sha256,selectionDigest:hash(3)};
+  h.facts.approved.push(review);
+  await h.e.refresh();
+  assert.equal(h.e.reserveOutput(),null);
+  h.order(2,{...web,kind:'queue',observed:h.seen(1),review});
+  await h.e.run(); h.host.finish(); await h.e.refresh();
+  const second=h.e.reserveOutput();
+  assert.equal(second.input.expectedRevision,0);
+  assert.notEqual(second.input.requestId,pin.input.requestId);
+  const result=await h.publish(2);
+  const proof=h.e.reserveOutput();
+  assert.equal(proof.kind,'verify');
+  assert.equal(proof.input.requirementId,review.requirementId);
+  assert.equal(proof.input.manifestSha256,result.artifact.sha256);
+  await h.restart();
+  assert.equal(h.e.reserveOutput(),null);
+  assert.equal(h.e.status().tasks[1].evidence,null);
+  assert.equal(h.e.status().tasks[1].reason,'independent_measurement_required');
+  assert.deepEqual(h.e.status().outputReservations.map(a=>a.kind),['publish','publish','verify']);
+  h.order(3,web); await h.e.run(); h.host.finish();
+  await h.publish(3);
+  baseline.revoked=true; await h.e.refresh();
+  assert.equal(h.e.reserveOutput(),null);
+  assert.equal(h.e.status().tasks[2].status,'blocked');
+});
+
+test('disconnected, uncertain and expired output has no background publication grant',async t=>{
+  const h=await setup(t);
+  h.order(1,web);await h.e.run();h.host.finish();
+  const worker=h.host.world.agents[0];
+  worker.connection='detached';
+  await h.e.refresh();
+  assert.equal(h.e.reserveOutput(),null);
+  worker.connection='attached';await h.e.refresh();
+  h.advance(grant.maxDurationMs);
+  await h.e.refresh();
+  assert.equal(h.e.reserveOutput(),null);
+  assert.deepEqual(h.e.status().outputReservations,[]);
+});

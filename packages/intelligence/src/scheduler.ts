@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { parseJson } from '@merlin/protocol';
 import { check, digest, id, parseCatalog, type Catalog, type Registry } from './boundary.ts';
 import type { Command, Job, State } from './types.ts';
+import type { OutputReservation } from './outputs.ts';
 
 /** Bounds belong to one explicit grant. Reopening its journal never renews them. */
 const policy = z.strictObject({
@@ -38,6 +39,7 @@ export interface Schedule {
   reservedUnits: number;
   resumes: number;
   readbacks: Record<string, number>;
+  outputs?: OutputReservation[];
 }
 export interface SchedulerLease {
   grantId: string;

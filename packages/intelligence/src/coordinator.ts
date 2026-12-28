@@ -10,6 +10,8 @@ export interface CoordinatorOptions extends Omit<Options, 'scheduling' | 'model'
   scheduling: SchedulingPolicy;
   /** Only committed, scoped Core notifications. A returning stream may duplicate earlier messages. */
   subscribe: (notice: (event: Event) => void) => () => void;
+  /** Internal wakeup only. A consumer must reserve before it attempts local output. */
+  onOutputReady?: () => void;
 }
 export type ManagedStatus = ReturnType<Intelligence['status']>;
 
@@ -21,6 +23,7 @@ export class Coordinator {
   #engine: Intelligence;
   #project: string;
   #subscribe: CoordinatorOptions['subscribe'];
+  #onOutputReady?: () => void;
   #unsubscribe?: () => void;
   #deadline?: NodeJS.Timeout;
   #clock: () => number;
@@ -36,6 +39,7 @@ export class Coordinator {
 
   constructor(options: CoordinatorOptions) {
     this.#subscribe = options.subscribe;
+    this.#onOutputReady = options.onOutputReady;
     this.#project = options.projectId;
     this.#clock = options.now ?? Date.now;
     this.#engine = new Intelligence(options);
@@ -109,6 +113,7 @@ export class Coordinator {
       const next = await this.#engine.step();
       if (next.kind === 'dispatch' || next.kind === 'verify' ||
         (next.kind==='blocked' && next.reason==='policy_denied' && this.#engine.next().kind==='dispatch')) this.#dirty = true;
+      if (!this.#dirty && !this.#closing) this.#onOutputReady?.();
     }).catch(() => {
       if (!this.#closing) this.#faulted = true;
     }).finally(() => {
@@ -182,6 +187,14 @@ export class Coordinator {
     return this.#serialize(async () => {
       await this.#engine.refresh();
       return this.#engine.status();
+    });
+  }
+
+  async reserveOutput() {
+    return this.#serialize(async () => {
+      check(this.#onOutputReady, 'output_disabled');
+      await this.#engine.refresh();
+      return this.#engine.reserveOutput();
     });
   }
 
