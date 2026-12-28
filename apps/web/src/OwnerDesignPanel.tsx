@@ -24,7 +24,9 @@ export function OwnerDesignPanel(props:Props){
  const [heading,setHeading]=useState(''),[buttonText,setButtonText]=useState(''),[width,setWidth]=useState('148'),[height,setHeight]=useState('44'),[instruction,setInstruction]=useState('');
  const [attempt,setAttempt]=useState<ProposalAttempt|null>(null),[proposal,setProposal]=useState<ProposalResponse|null>(null),[approval,setApproval]=useState<ApprovalAttempt|null>(null),[receipt,setReceipt]=useState<DesignReceipt|null>(null),[outcome,setOutcome]=useState<VerificationOutcome|null>(null);
  const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[uncertain,setUncertain]=useState<PendingKind>(null);
+ const [localAvailable,setLocalAvailable]=useState(false);
  const current=cap.design;
+ useEffect(()=>{setLocalAvailable(false);if(!visible||!selected||!current)return;const c=new AbortController();void client.localAvailable(c.signal).then(v=>{if(!c.signal.aborted)setLocalAvailable(v);}).catch(()=>{});return()=>c.abort();},[client,visible,selected,current?.pin.artifact.sha256]);
  const alive=()=>active.current&&latest.current.client===client&&latest.current.scopeValid();
  useEffect(()=>{active.current=true;return()=>{active.current=false;running.current?.abort();running.current=null;latest.current.onBusy(false);};},[]);
  const permitted=visible&&alive()&&!busy&&!running.current;
@@ -55,6 +57,19 @@ export function OwnerDesignPanel(props:Props){
      mark();await client.create(crypto.randomUUID(),snap.project.revision,document,signal);if(!ok())return;setNotice('Core confirmed creation. Loading the canonical document.');setUncertain(null);await refreshPublic();
    });
  };
+ const suggestLocal=()=>{
+   if(!permitted||!selected||!current||uncertain||proposal||!localAvailable||!validDesignInstruction(instruction))return;
+   const a={requestId:crypto.randomUUID(),state:current,instruction};
+   transact('Generating a bounded offline draft…',null,async(signal,ok)=>{
+     const c=await refreshExact();if(!ok())return;if(!c.design||!sameDesignPin(c.design.pin,a.state.pin))throw new OwnerDesignError(409,'stale_design');
+     setLocalAvailable(false);
+     const draft=await client.localSuggestion(a,signal);if(ok()){
+       if(draft){setInstruction(draft);setNotice('Offline model draft only. Review and adjust the correction, then measure it separately. Nothing changed.');}
+       else setNotice('The offline model could not confidently suggest one dimension. Write an exact correction.');
+       setLocalAvailable(await client.localAvailable(signal));
+     }
+   });
+ };
  const makeProposal=()=>{
    if(!permitted||!selected||!current||uncertain||proposal||!validDesignInstruction(instruction))return;
    const selectedState=current,text=instruction,requestId=crypto.randomUUID();
@@ -82,7 +97,7 @@ export function OwnerDesignPanel(props:Props){
   {busy&&<p role="status" className="voice-pending"><span className="voice-pending-dot"/>{busy}</p>}{error&&<p role="alert" className="error">{error}</p>}{notice&&<p className="voice-result" role="status">{notice}</p>}
   {!current?<section className="owner-design-section" aria-label="Create structured design"><h3>Create a document</h3><label className="field"><span>Heading</span><input aria-label="Design heading" value={heading} maxLength={80} onChange={e=>setHeading(e.target.value)} disabled={!!busy||!!uncertain}/></label><label className="field"><span>Primary button text</span><input aria-label="Design button text" value={buttonText} maxLength={80} onChange={e=>setButtonText(e.target.value)} disabled={!!busy||!!uncertain}/></label><div className="owner-design-dimensions"><label className="field"><span>Width (px)</span><input type="number" min="16" max="1024" aria-label="Design width" disabled={!!busy||!!uncertain} value={width} onChange={e=>setWidth(e.target.value)}/></label><label className="field"><span>Height (px)</span><input type="number" min="16" max="1024" aria-label="Design height" disabled={!!busy||!!uncertain} value={height} onChange={e=>setHeight(e.target.value)}/></label></div><button className="button primary full" disabled={!permitted||!!uncertain||!validDesignText(heading)||!validDesignText(buttonText)||!validDesignDimension(+width)||!validDesignDimension(+height)} onClick={create}>Create structured document</button></section>
   :<section className="owner-design-section" aria-label="Current structured design"><div className="owner-design-row"><strong>Current document · r{current.pin.surfaceRevision}</strong><span className="tiny-label">Project r{current.project.revision}</span></div><span className="fine-print">Typed values · {current.document.width} × {current.document.height} CSS px</span>{!selected&&!proposal&&!uncertain&&<button className="button secondary full" onClick={onSelect}>Select primary button</button>}
-   {selected&&!proposal&&!uncertain&&<><div className="owner-design-selection"><Icon name="pointer" size={15}/> Primary button · {current.pin.objectId} · r{current.pin.surfaceRevision}</div><label className="field"><span>Exact correction</span><textarea aria-label="Design correction" value={instruction} rows={3} maxLength={400} onChange={e=>setInstruction(e.target.value)} placeholder="Set width to 180px and keep height" disabled={!!busy}/></label><button className="button primary full" disabled={!permitted||!validDesignInstruction(instruction)} onClick={makeProposal}>Measure and propose</button></>}
+   {selected&&!proposal&&!uncertain&&<><div className="owner-design-selection"><Icon name="pointer" size={15}/> Primary button · {current.pin.objectId} · r{current.pin.surfaceRevision}</div><label className="field"><span>Exact correction</span><textarea aria-label="Design correction" value={instruction} rows={3} maxLength={400} onChange={e=>setInstruction(e.target.value)} placeholder="Set width to 180px and keep height" disabled={!!busy}/></label><button className="button primary full" disabled={!permitted||!validDesignInstruction(instruction)} onClick={makeProposal}>Measure and propose</button>{localAvailable&&<button className="button secondary full" disabled={!permitted||!validDesignInstruction(instruction)} onClick={suggestLocal}>Draft with offline model</button>}</>}
   </section>}
   {uncertain==='create'&&<p className="fine-print">Creation receipt unavailable. Inspect only; do not create a second document.</p>}
   {uncertain==='proposal'&&<button className="button secondary full" disabled={!permitted} onClick={inspectProposal}>Inspect original proposal</button>}

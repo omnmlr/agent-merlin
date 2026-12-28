@@ -1,0 +1,70 @@
+name: Offline Qwen qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/server/src/local-design-inference.ts'
+      - 'apps/server/test/local-design-inference.test.ts'
+      - '.github/workflows/local-qwen.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Build pinned official CPU runtime and verify pinned official public model
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/llama-source"
+          git -C "$RUNNER_TEMP/llama-source" init
+          git -C "$RUNNER_TEMP/llama-source" fetch --depth=1 https://github.com/ggml-org/llama.cpp.git 7b923e60af99239b876f33c192b736623ab573cf
+          git -C "$RUNNER_TEMP/llama-source" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/llama-source" rev-parse HEAD)" = 7b923e60af99239b876f33c192b736623ab573cf
+          cmake -S "$RUNNER_TEMP/llama-source" -B "$RUNNER_TEMP/llama-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON
+          cmake --build "$RUNNER_TEMP/llama-build" --target llama-completion --parallel 4
+          binary="$RUNNER_TEMP/llama-build/bin/llama-completion"
+          test -x "$binary"
+          model="$RUNNER_TEMP/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+          curl --fail --silent --show-error --location --max-time 120 --output "$model" 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/dd26da440ef0330c47919d1ecae0966d24022222/qwen2.5-1.5b-instruct-q4_k_m.gguf'
+          printf '%s  %s\n' 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e "$model" | sha256sum --check
+          chmod go-w "$binary" "$model"
+          echo "MERLIN_TEST_BINARY=$binary" >> "$GITHUB_ENV"
+          echo "MERLIN_TEST_BINARY_HASH=$(sha256sum "$binary" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "MERLIN_TEST_MODEL=$model" >> "$GITHUB_ENV"
+      - name: Real local inference of bounded synthetic correction
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          status=0
+          /usr/bin/time -v -o "$RUNNER_TEMP/local-qwen-time.txt" node --experimental-strip-types --input-type=module <<'NODE' || status=$?
+          import assert from 'node:assert/strict';
+          import {LocalDesignInference} from './apps/server/src/local-design-inference.ts';
+          const model=new LocalDesignInference({mode:'qwen-local-design',binaryPath:process.env.MERLIN_TEST_BINARY,binarySha256:process.env.MERLIN_TEST_BINARY_HASH,modelPath:process.env.MERLIN_TEST_MODEL});
+          const cases=[
+            ['Set the width to exactly 180 pixels; preserve height.',{kind:'width',value:180}],
+            ['Make the button 68 pixels tall and leave width unchanged.',{kind:'height',value:68}],
+            ['Make the button look more interesting.',{kind:'clarify'}],
+          ];
+          const results=[];
+          for(const [request,expected] of cases){
+            const start=performance.now();
+            const draft=await model.suggest(request,148,44);
+            console.log(JSON.stringify({syntheticRequest:true,model:'Qwen2.5-1.5B-Instruct-Q4_K_M',draft,expected,wallMs:Math.round(performance.now()-start),effect:'not-executed'}));
+            results.push(draft);
+          }
+          assert.deepEqual(results,cases.map(([,expected])=>expected));
+          NODE
+          cat "$RUNNER_TEMP/local-qwen-time.txt"
+          rss=$(awk -F ': ' '/Maximum resident set size/ {print $2}' "$RUNNER_TEMP/local-qwen-time.txt")
+          test -n "$rss"
+          test "$rss" -le 1572864 # leave at least 512 MiB in a 2 GiB host for other processes
+          exit "$status"

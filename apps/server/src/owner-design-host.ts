@@ -13,7 +13,9 @@ import type { OwnerDesignState } from './owner-design-state.ts';
 import { asObject,fingerprint,id,jsonObject,onlyKeys,revision,str } from './validation.ts';
 import { CoreError,fail } from './errors.ts';
 
-export interface OwnerDesignHostConfig {mode:'workos-staging-structured';chromiumPath:string}
+import {LocalDesignInference,LOCAL_MODEL} from './local-design-inference.ts';
+import type {LocalDesignConfig} from './local-design-inference.ts';
+export interface OwnerDesignHostConfig {mode:'workos-staging-structured';chromiumPath:string;localInference?:LocalDesignConfig}
 type Reauthorize=()=>Promise<Principal>;
 const MODE='workos-staging-structured' as const;
 function digest(v:unknown):string {
@@ -31,6 +33,7 @@ function planView(data:NonNullable<ReturnType<OwnerDesignState['lookupProposal']
 export class OwnerDesignHost {
   readonly #state:OwnerDesignState;
   readonly #chromiumPath:string;
+  readonly #local:LocalDesignInference|null;
   #busy=false;
   constructor(store:CoreStore,auth:Authenticator,config:OwnerDesignHostConfig){
     if(auth.mode!=='external'||auth.provider!=='workos-authkit-staging'||!auth.browserOrigin||!auth.reauthorizeStreams||config.mode!==MODE)
@@ -38,7 +41,7 @@ export class OwnerDesignHost {
     if(!isAbsolute(config.chromiumPath))throw Error('Owner design requires a fixed operator Chromium executable');
     const executable=realpathSync(config.chromiumPath),st=lstatSync(executable);
     if(!st.isFile()||(st.mode&0o111)===0||(st.mode&0o022)!==0)throw Error('Owner design browser must be an existing regular executable');
-    this.#chromiumPath=executable;this.#state=store.ownerDesignState;
+    this.#chromiumPath=executable;this.#state=store.ownerDesignState;this.#local=config.localInference?new LocalDesignInference(config.localInference):null;
   }
   async #fresh(who:Principal,reauthorize:Reauthorize):Promise<Principal>{
     const current=await reauthorize();
@@ -55,6 +58,28 @@ export class OwnerDesignHost {
     const historic=method==='GET'&&parts.length===2&&parts[0]==='receipts';
     if(!historic&&query.size)fail(400,'invalid_design_query','This design route does not accept query arguments');
     if(method==='GET'&&parts.length===0)return {status:200,body:{enabled:true,mode:MODE,limits:DESIGN_LIMITS,design:this.#state.current(projectId,current)}};
+    if(method==='GET'&&parts.length===1&&parts[0]==='local-suggestion'){
+      this.#state.requireCurrent(projectId,current);
+      return {status:200,body:{available:!!this.#local?.available}};
+    }
+    if(method==='POST'&&parts.length===1&&parts[0]==='local-suggestion'){
+      this.#state.requireCurrent(projectId,current);
+      if(!this.#local?.available)fail(409,'local_suggestion_disabled','Offline suggestion is unavailable');
+      const body=asObject(raw);onlyKeys(body,['expectedProjectRevision','expectedSurfaceRevision','artifactSha256','objectId','instruction']);
+      if(body.objectId!==DESIGN_OBJECT)fail(400,'design_target_unregistered','Only the fixed primary button may be selected');
+      const expected={projectRevision:revision(body.expectedProjectRevision,'expectedProjectRevision'),surfaceRevision:revision(body.expectedSurfaceRevision,'expectedSurfaceRevision'),artifactSha256:digest(body.artifactSha256)};
+      const prompt=instruction(body.instruction);
+      this.#enter();
+      try{
+        const state=this.#state.requireCurrent(projectId,current);
+        this.#state.ensurePin(state,expected);
+        const draft=await this.#local.suggest(prompt,state.document.width,state.document.height);
+        const fresh=await this.#fresh(who,reauthorize);
+        this.#state.ensurePin(this.#state.requireCurrent(projectId,fresh),expected);
+        return {status:200,body:{model:LOCAL_MODEL.name,draft,effect:'not-authorized-or-executed'}};
+      }catch(error){if(error instanceof CoreError)throw error;fail(409,'local_suggestion_blocked','Offline suggestion was unavailable');}
+      finally{this.#busy=false;}
+    }
     if(method==='POST'&&parts.length===0){
       const body=asObject(raw);onlyKeys(body,['requestId','expectedProjectRevision','heading','buttonText','width','height']);
       const requestId=id(body.requestId,'requestId'),expectedProjectRevision=revision(body.expectedProjectRevision,'expectedProjectRevision');

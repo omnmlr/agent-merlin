@@ -481,6 +481,11 @@ test('Owner structured design is disabled by default and exact owner-only typed 
     assert.equal(state.pin.artifact.kind,'browser-bundle');assert.match(state.pin.artifact.sha256,/^[a-f0-9]{64}$/);
     assert.deepEqual(state.surface.actions,[]);
     assert.equal(state.surface.state.renderedMeasurements,false);
+    assert.deepEqual((await x.req(base+'/local-suggestion',a)).data,{available:false});
+    assert.equal((await x.req(base+'/local-suggestion',a,{instruction:'Set width to 180 pixels'})).status,409);
+    assert.equal((await x.req(base+'/local-suggestion',b)).status,404);
+    assert.equal((await x.req(base+'/local-suggestion',b,{instruction:'Read foreign project'})).status,404);
+    assert.equal((await x.req(base+'/local-suggestion',null)).status,401);
     const replay=await x.req(base,a,payload);assert.equal(replay.status,200);assert.equal(replay.data.replayed,true);assert.deepEqual(replay.data.state,state);
     assert.equal((await x.req(base,a,{...payload,width:216})).status,409);
     assert.equal((await x.req(base,a,{...payload,requestId:'different-create'})).status,409);
