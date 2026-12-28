@@ -18,6 +18,19 @@ Most agent workflows separate the conversation from the thing being built. Merli
 
 The long-term vision is a persistent, collaborative workspace for existing agents, starting with coding and design workflows. Existing agents do the work; Merlin provides the coordination, context, review and verification. The current prototype deliberately focuses on bounded workflows instead of claiming it can control every application.
 
+## Bring your own API key (BYOK)
+
+Merlin is open source and does not bundle a model key or an inference allowance.
+Real model work is disabled by default; each self-hosted deployment owner must
+provide their own eligible provider API key through the trusted hosting
+connector and authorize its bounded usage. Your provider bills your account,
+not Merlin's maintainers. The API key stays in the hosting control plane,
+never in the browser, repository, project workspace, or a Merlin plan file.
+See [the self-host BYOK setup](docs/bring-your-own-key.md). A hosted judging
+allowance would be a separate, deliberately provisioned and capped demo; none
+is enabled or available for public use here. The current credential-free
+preview remains a clearly labeled local fixture, not live inference.
+
 ## Try Merlin locally — no account or model key needed
 
 Use Node 24.24.0 (Node 22.13+ required). From a new checkout:
