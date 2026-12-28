@@ -107,7 +107,8 @@ export class Coordinator {
       this.#hint = undefined;
       if (hint) this.#engine.notice(hint);
       const next = await this.#engine.step();
-      if (next.kind === 'dispatch' || next.kind === 'verify') this.#dirty = true;
+      if (next.kind === 'dispatch' || next.kind === 'verify' ||
+        (next.kind==='blocked' && next.reason==='policy_denied' && this.#engine.next().kind==='dispatch')) this.#dirty = true;
     }).catch(() => {
       if (!this.#closing) this.#faulted = true;
     }).finally(() => {

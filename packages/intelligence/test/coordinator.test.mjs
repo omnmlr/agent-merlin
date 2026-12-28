@@ -136,3 +136,18 @@ test('owner pressure is bounded even while an authorized read is delayed', async
   await c.settled();
   assert.equal((await c.status()).tasks[0].status,'running');
 });
+
+test('a denied queued decision does not require new events to wake an independent authorized worker',async t=>{
+  const {host,instance}=scenario(t,({command})=>command.jobId!=='ticket-1');
+  const c=instance();
+  await c.start();await c.settled();
+  await Promise.all([
+    c.order(order(1),owner),
+    c.order(order(2,{...plan,workerId:'cut',skill:'media'}),owner),
+  ]);
+  await c.settled();
+  assert.deepEqual(host.calls.map(c=>c.jobId),['ticket-2']);
+  const status=await c.status();
+  assert.equal(status.tasks[0].reason,'policy_denied');
+  assert.equal(status.tasks[1].status,'running');
+});

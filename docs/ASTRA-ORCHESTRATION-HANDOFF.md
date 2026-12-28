@@ -68,3 +68,7 @@ Two synthetic stdio children, real loopback HTTP, SSE, ticketed navigation, meas
 ### Native operator boundary
 
 Browser scenario commit `f0058cabcfac316f935509d0848a0deaf3e9511c`. Added [the dry run, typed native host and Sprite runbook](../packages/intelligence/NATIVE-OPERATOR.md). `npm run agent:preflight --workspace @merlin/server` returned unavailable, disabled, inference NOT RUN. Server typecheck and `node --experimental-strip-types --test apps/server/test/native-host.test.ts` passed 5/5 with disposable files and loopback only. Policy denied before the inert sentinel could execute. No provider binary, actual entitlement, credentials, spending or deployment. Next qualification includes the full repository suites and review of additional recovery boundaries.
+
+### Scheduling pressure
+
+Native host commit `53ecc86224d73dbd9ed0a48a4b752e60e5741902`. Root typecheck and build passed on the first complete implementation. Follow-up review found that oversized or denied orders could delay eligible independent work and that unchanged reads created excessive journal entries. Candidate selection now checks bytes before opening a session and continues across blocked workers. Polling still revalidates state and deadlines. The first focused regression run exposed a changed budget diagnostic under uncertainty. Restored the original turn budget result and passed all 10 scheduler and 5 coordinator cases. Repository-wide tests are in progress.

@@ -144,12 +144,18 @@ export function budgetIssue(s: State, c: Command): string | undefined {
   const g = s.schedule;
   if (!g || c.kind === 'interrupt') return;
   if (c.kind === 'resume') return g.resumes >= g.policy.maxResumes ? 'resume_budget' : undefined;
-  if (s.changedAt >= g.expiresAt) return 'grant_expired';
   if (c.kind === 'action') return 'managed_only';
-  if (c.kind !== 'steer' && g.turns >= g.policy.maxTurns) return 'turn_budget';
+  return instructionIssue(s,c.kind==='steer',c.kind==='open'?'':c.prompt);
+}
+
+export function instructionIssue(s: State, steer:boolean, prompt:string): string | undefined {
+  const g=s.schedule;
+  if (!g) return;
+  if (s.changedAt >= g.expiresAt) return 'grant_expired';
+  if (!steer && g.turns >= g.policy.maxTurns) return 'turn_budget';
   if (g.instructions >= g.policy.maxInstructions ||
     g.reservedUnits + g.policy.unitsPerInstruction > g.policy.maxProviderUnits) return 'instruction_budget';
-  if (c.kind !== 'open' && g.inputBytes + Buffer.byteLength(c.prompt) > g.policy.maxInputBytes) return 'input_budget';
+  if (g.inputBytes + Buffer.byteLength(prompt) > g.policy.maxInputBytes) return 'input_budget';
 }
 
 export function reserve(s: State, c: Command, registry: Registry, j?: Job) {

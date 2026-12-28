@@ -2,7 +2,7 @@ import { parseJsonRecord, validateActionRequest, type JsonRecord } from '@merlin
 import { digest, type Agent, type Registry } from './boundary.ts';
 import type { Command, Job, Next, State, ToolProposal } from './types.ts';
 import { agent, conflicts, contextKey, currentTarget, job, name, surface, valueAt } from './workspace.ts';
-import { budgetIssue, fenceFor, occupied } from './scheduler.ts';
+import { budgetIssue, fenceFor, instructionIssue, occupied } from './scheduler.ts';
 import { followupIssue } from './managed.ts';
 
 const blocked = (reason: string, j?: Job): Next =>
@@ -71,8 +71,22 @@ function available(a: Agent): boolean {
     ['idle', 'completed', 'failed', 'interrupted'].includes(a.phase);
 }
 
+function promptFor(s:State,j:Job) {
+  return j.request.kind==='work' ? handoff(s, j, [j.request.task, ...j.edits.map(e => e.text)].join('\n')) : '';
+}
+
+/** Also used by the task feed so an ineligible order explains its own wait. */
+export function queueIssue(s:State,j:Job) {
+  if (j.phase!=='queued' || !s.schedule || s.pending?.jobId===j.id) return;
+  const prior=followupIssue(s,j);
+  if (prior) return prior;
+  const prompt=promptFor(s,j);
+  if (prompt.length>24000) return 'handoff_too_large';
+  return instructionIssue(s,false,prompt);
+}
+
 function ready(s: State, r: Registry, j: Job): Next {
-  const issue = followupIssue(s, j);
+  const issue = queueIssue(s, j);
   if (issue) return blocked(issue, j);
   if (j.replaces && !['superseded', 'verified', 'regressed'].includes(job(s, j.replaces)?.phase ?? '')) {
     return quiet('awaiting_terminal');
@@ -126,7 +140,7 @@ function ready(s: State, r: Registry, j: Job): Next {
     if (pool.some(worker => worker?.connection !== 'attached')) return blocked('detached', j);
     return quiet('queued_for_specialist');
   }
-  const prompt = handoff(s, j, [req.task, ...j.edits.map(e => e.text)].join('\n'));
+  const prompt = promptFor(s,j);
   if (prompt.length > 24000) return blocked('handoff_too_large', j);
   return { kind: 'dispatch', command: {
     ...ticket(s, j.id, 'submit'), kind: 'submit', sessionId: a.sessionId, threadId: a.threadId, prompt,
@@ -150,12 +164,14 @@ function choose(s: State, r: Registry): Next {
   }
   if (s.uncertain.length && !s.schedule) return blocked('unknown_admission');
   if (s.resumeSession && !s.paused && s.speech?.closed !== false && !s.question && !s.planning) {
-    if (s.uncertain.some(c => c.kind === 'resume' && c.sessionId === s.resumeSession)) return blocked('unknown_admission');
     const worker = agent(s, s.resumeSession);
-    if (!worker) return blocked('unknown_session');
-    if (worker.connection === 'attached') return blocked('already_attached');
-    return { kind: 'dispatch', command: { ...ticket(s, s.resumeSession, 'resume:' + s.lastUserSeq), kind: 'resume',
+    if (s.uncertain.some(c => c.kind === 'resume' && c.sessionId === s.resumeSession)) held ??= blocked('unknown_admission');
+    else if (!worker) held ??= blocked('unknown_session');
+    else if (worker.connection === 'attached') held ??= blocked('already_attached');
+    else if (s.schedule && s.schedule.resumes >= s.schedule.policy.maxResumes) held ??= blocked('resume_budget');
+    else return { kind: 'dispatch', command: { ...ticket(s, s.resumeSession, 'resume:' + s.lastUserSeq), kind: 'resume',
       sessionId: worker.sessionId, threadId: worker.threadId } };
+    if (!s.schedule) return held;
   }
   if (s.paused) return held ?? quiet('paused');
   if (s.speech && !s.speech.closed) return quiet('listening');
@@ -164,8 +180,9 @@ function choose(s: State, r: Registry): Next {
   for (const j of s.jobs) {
     if (j.phase === 'running' && j.edits.some(e => !e.delivered)) {
       const next = control(s, j, 'steer');
-      if (next.kind === 'dispatch') return next;
-      held ??= next;
+      const issue = next.kind==='dispatch' && budgetIssue(s,next.command);
+      if (next.kind === 'dispatch' && !issue) return next;
+      held ??= issue ? blocked(issue,j) : next;
     }
     if (j.phase === 'waiting' && j.intentId && j.reason === 'awaiting_replay' &&
       surface(s, j.target?.surfaceId)?.artifact) {
@@ -177,6 +194,7 @@ function choose(s: State, r: Registry): Next {
     if (next.kind === 'dispatch') return next;
     held ??= next;
   }
+  if (held?.kind==='blocked' && held.reason.endsWith('_budget')) return held;
   if (s.workspace.agents.some(a => a.reviewIds?.length)) return blocked('worker_review_requested');
   if (s.uncertain.length) return blocked('unknown_admission');
   if (held) return held;
