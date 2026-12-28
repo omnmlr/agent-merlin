@@ -114,6 +114,16 @@ export class OwnerDesignClient {
   const data=response.headers.get('content-type')?.includes('json')?await response.json():undefined;signal?.throwIfAborted();
   if(!response.ok){const e=data&&typeof data==='object'?data.error:undefined;throw new OwnerDesignError(response.status,typeof e?.code==='string'?e.code:'design_http_error');}if(data===undefined)return invalid();return data as unknown;
  }
+ async localAvailable(signal?:AbortSignal){const r=obj(await this.call('/local-suggestion',undefined,signal));if(!exact(r,['available'])||typeof r.available!=='boolean')return invalid();return r.available;}
+ async localSuggestion(a:ProposalAttempt,signal?:AbortSignal){
+  const p=a.state.pin;
+  if(!validDesignInstruction(a.instruction))return invalid();
+  const x=obj(await this.call('/local-suggestion',{expectedProjectRevision:p.projectRevision,expectedSurfaceRevision:p.surfaceRevision,artifactSha256:p.artifact.sha256,objectId:OWNER_DESIGN_OBJECT,instruction:a.instruction},signal)),d=obj(x.draft);
+  if(!exact(x,['model','draft','effect'])||x.model!=='Qwen3-0.6B-Q4_K_M'||x.effect!=='not-authorized-or-executed')return invalid();
+  if(d.kind==='clarify'&&exact(d,['kind']))return null;
+  if(!exact(d,['kind','value'])||(d.kind!=='width'&&d.kind!=='height')||!validDesignDimension(d.value))return invalid();
+  return 'Set '+d.kind+' to '+String(d.value)+'px and keep '+(d.kind==='width'?'height':'width');
+ }
  async capability(signal?:AbortSignal){return parseDesignCapability(await this.call('',undefined,signal),this.scope.projectId);}
  async create(requestId:string,expectedProjectRevision:number,document:DesignDocument,signal?:AbortSignal){id(requestId);const d=parseDesignDocument(document),raw=obj(await this.call('',{requestId,expectedProjectRevision,heading:d.heading,buttonText:d.buttonText,width:d.width,height:d.height},signal)),state=parseDesignState(raw.state,this.scope.projectId);if(!exact(raw,['state','replayed'])||raw.replayed!==false||!equal(state.document,d)||state.project.revision!==expectedProjectRevision+1||state.pin.surfaceRevision!==0)return invalid();return state;}
  async propose(a:ProposalAttempt,signal?:AbortSignal){const p=a.state.pin;if(!validDesignInstruction(a.instruction))return invalid();id(a.requestId);const result=await parseDesignProposalResponse(await this.call('/proposals',{requestId:a.requestId,expectedProjectRevision:p.projectRevision,expectedSurfaceRevision:p.surfaceRevision,artifactSha256:p.artifact.sha256,objectId:OWNER_DESIGN_OBJECT,instruction:a.instruction},signal),this.scope,a);if(result.replayed)return invalid();return result;}
