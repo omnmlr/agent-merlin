@@ -37,7 +37,7 @@ async function readCode(req:IncomingMessage){
 }
 /** Separate short-session owner identity. No fixture bearer fallback, no OAuth
  * token, no project creation or member grants; the trusted operator enrolls
- * exactly one private workspace. The owner supplies a one-time high-entropy
+ * a bounded set of private approved workspaces. The owner supplies a one-time high-entropy
  * code through HTTPS; only its hash is configured and only session hashes
  * remain in process memory. Restart needs a newly prepared code. */
 export function createHostedOwnerReviewAuthenticator(config:{origin:string;reviewId:string;codeSha256:string;expiresAt:number;codeExpiresAt:number},now=Date.now):Authenticator&{revoke():void}{

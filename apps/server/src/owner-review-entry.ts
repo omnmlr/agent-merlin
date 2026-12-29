@@ -6,8 +6,8 @@ import { fileURLToPath,pathToFileURL } from 'node:url';
 import { createHostedOwnerReviewAuthenticator,hostedReviewIdentity,REVIEW_MAX_MS } from './owner-review-auth.ts';
 import { CoreStore } from './store.ts';
 import { createCoreServer } from './server.ts';
-import { resolveApprovedProjectPreview } from './project-preview-operator.ts';
-import { asObject,onlyKeys } from './validation.ts';
+import { parseHostedApprovedProjects,enrollHostedApprovedProjects } from './owner-review-projects.ts';
+import { asObject } from './validation.ts';
 const root=realpathSync(fileURLToPath(new URL('../../../',import.meta.url)));
 const privatePath=(s:Stats,directory:boolean)=>{if((directory?!s.isDirectory():!s.isFile()||s.nlink!==1)||s.isSymbolicLink()||(s.mode&0o077)!==0||(process.getuid&&s.uid!==process.getuid()))throw Error('Hosted review requires canonical private owned state');};
 function privateDirectory(value:unknown):string{
@@ -24,10 +24,9 @@ export async function runHostedOwnerReview(stateDirectory:string){
   let core:ReturnType<typeof createCoreServer>|undefined,store:CoreStore|undefined,auth:ReturnType<typeof createHostedOwnerReviewAuthenticator>|undefined;let closing=false;
   const shutdown=async()=>{if(closing)return;closing=true;auth?.revoke();try{await core?.stop();}finally{store?.close();try{unlinkSync(lease);}catch{}}};
   try{
-    const descriptor=asObject(JSON.parse(readPrivate(join(state,'review.json'),16_384)));onlyKeys(descriptor,['version','origin','reviewId','bundleDirectory','manifestSha256','stagingRoot','chromiumPath','enableByok']);
-    if(descriptor.version!==1||typeof descriptor.origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{1,120}\.sprites\.app$/.test(descriptor.origin)||typeof descriptor.reviewId!=='string'||typeof descriptor.manifestSha256!=='string'||! /^[a-f0-9]{64}$/.test(descriptor.manifestSha256)||typeof descriptor.enableByok!=='boolean')throw Error('Invalid exact private Fly review descriptor');
-    const identity=hostedReviewIdentity(descriptor.reviewId), bundle=privateDirectory(descriptor.bundleDirectory), staging=privateDirectory(descriptor.stagingRoot);
-    if(bundle===staging||!relative(bundle,staging).startsWith('..'+sep)||!relative(staging,bundle).startsWith('..'+sep))throw Error('Approved preview source and staging must be separate');
+    const descriptor=asObject(JSON.parse(readPrivate(join(state,'review.json'),16_384)));
+    if(typeof descriptor.origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{1,120}\.sprites\.app$/.test(descriptor.origin)||typeof descriptor.reviewId!=='string'||typeof descriptor.enableByok!=='boolean')throw Error('Invalid exact private Fly review descriptor');
+    const identity=hostedReviewIdentity(descriptor.reviewId), enrolled=parseHostedApprovedProjects(descriptor,privateDirectory);
     if(descriptor.chromiumPath!==undefined&&descriptor.chromiumPath!=='/usr/bin/chromium')throw Error('Only the approved installed Chromium path is permitted on a hosted Sprite');
     const loginPath=join(state,'login-code.sha256'),codeSha256=readPrivate(loginPath,80).trim();if(!/^[a-f0-9]{64}$/.test(codeSha256))throw Error('Invalid one-time review code hash');
     // Consume the operator-provided admission before binding. A crash or a
@@ -35,14 +34,11 @@ export async function runHostedOwnerReview(stateDirectory:string){
     unlinkSync(loginPath);const start=Date.now(), expiresAt=start+REVIEW_MAX_MS;
     auth=createHostedOwnerReviewAuthenticator({origin:descriptor.origin,reviewId:descriptor.reviewId,codeSha256,expiresAt,codeExpiresAt:start+5*60_000});
     const db=join(state,'hosted-review.sqlite');for(const path of [db,db+'-wal',db+'-shm'])try{privatePath(lstatSync(path),false);}catch(error){if((error as NodeJS.ErrnoException)?.code!=='ENOENT')throw error;}
-    store=new CoreStore(db);const owned=store.listProjects(identity.id,identity.authScope);
-    if(owned.length>1||owned.some(p=>p.role!=='owner'||p.title!=='OpenChess'))throw Error('Hosted review is enrolled to one dedicated OpenChess workspace only');
-    const project=owned[0]??store.createProject('OpenChess',identity.id,identity.authScope);
-    const projectPreview=resolveApprovedProjectPreview({MERLIN_APPROVED_PREVIEW_DIR:bundle,MERLIN_APPROVED_PREVIEW_MANIFEST_SHA256:descriptor.manifestSha256,MERLIN_APPROVED_PREVIEW_PROJECT_ID:project.id,MERLIN_APPROVED_PREVIEW_PROJECT_REVISION:String(project.revision),MERLIN_APPROVED_PREVIEW_CANVAS_ORIGIN:descriptor.origin,MERLIN_APPROVED_PREVIEW_STAGING_ROOT:staging,...(descriptor.chromiumPath?{CHROMIUM_PATH:String(descriptor.chromiumPath)}:{})},{store,auth,hostedOwner:identity});
-    if(!projectPreview)throw Error('Exact approved OpenChess source required');
-    core=createCoreServer({store,auth,projectPreview,stagingWebDirectory:fileURLToPath(new URL('../../web/dist-owner-review',import.meta.url)),...(descriptor.enableByok?{ownerModel:{enabled:true as const}}:{})});
+    store=new CoreStore(db);
+    const projectPreviews=enrollHostedApprovedProjects({store,auth,owner:identity,projects:enrolled.projects,staging:enrolled.staging,origin:descriptor.origin,...(descriptor.chromiumPath?{chromiumPath:String(descriptor.chromiumPath)}:{})});
+    core=createCoreServer({store,auth,projectPreviews,stagingWebDirectory:fileURLToPath(new URL('../../web/dist-owner-review',import.meta.url)),...(descriptor.enableByok?{ownerModel:{enabled:true as const}}:{})});
     await new Promise<void>((resolve,reject)=>{core!.server.once('error',reject);core!.server.listen(8080,'0.0.0.0',()=>resolve());});
-    console.log(JSON.stringify({mode:'private-owner-review',windowMinutes:10,ownerCodeRequired:true,privateFlyIngressMustBeVerified:true,byokEnabled:descriptor.enableByok,approvedPreviewConfigured:true,browserReplayConfigured:!!descriptor.chromiumPath,publicService:false,providerCalls:0}));
+    console.log(JSON.stringify({mode:'private-owner-review',windowMinutes:10,ownerCodeRequired:true,privateFlyIngressMustBeVerified:true,byokEnabled:descriptor.enableByok,approvedPreviewConfigured:true,approvedProjectCount:projectPreviews.length,browserReplayConfigured:!!descriptor.chromiumPath,publicService:false,providerCalls:0}));
     process.once('SIGINT',()=>void shutdown());process.once('SIGTERM',()=>void shutdown());
     setTimeout(()=>void shutdown(),Math.max(1,expiresAt-Date.now())).unref();
   }catch(error){await shutdown();throw error;}
