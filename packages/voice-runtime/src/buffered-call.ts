@@ -10,13 +10,15 @@ export type BufferedCallMode='fixture'|'live';
 export interface BufferedCallConfirmation {confirmAudioSend:true;confirmAutomaticReply:true;selfRecorded:true;confirmSelectionContext:true}
 export interface BufferedCallLimits {maxCallMs:number;maxCaptureMs:number;maxTurnMs:number;maxTurns:number;maxReplyChars:number;maxReplyAudioBytes:number}
 export interface BufferedCallGrant {sessionId:string;expiresAt:number;mode:BufferedCallMode;transport:'buffered-http';limits:BufferedCallLimits}
-export interface BufferedCallSnapshot {phase:BufferedCallPhase;mode?:BufferedCallMode;sessionId?:string;turn:number;transcript?:string;reply?:string;error?:string;muted:boolean}
-interface TurnReply {sessionId:string;turn:number;mode:BufferedCallMode;status:'reply'|'no-speech';transcript?:string;reply?:string;mimeType?:string;audioBase64?:string}
+export interface BufferedCallCorrection {draftId:string;turn:number;transcript:string;selection:{projectId:string;surfaceId:string;objectId:string;surfaceRevision:number;properties:Record<string,unknown>}}
+export interface BufferedCallSnapshot {correction?:BufferedCallCorrection;phase:BufferedCallPhase;mode?:BufferedCallMode;sessionId?:string;turn:number;transcript?:string;reply?:string;error?:string;muted:boolean}
+interface TurnReply {sessionId:string;turn:number;mode:BufferedCallMode;status:'reply'|'no-speech';transcript?:string;reply?:string;mimeType?:string;audioBase64?:string;correction?:unknown}
 export interface BufferedCallHost {
   readonly projectId:string;
   capability(signal?:AbortSignal):Promise<{available:boolean;mode:BufferedCallMode|'disabled'}>;
   start(confirmation:BufferedCallConfirmation,signal:AbortSignal):Promise<BufferedCallGrant>;
   turn(sessionId:string,turn:number,bytes:Uint8Array,selection:unknown,signal:AbortSignal):Promise<TurnReply>;
+  preserveCorrection(sessionId:string,draftId:string,confirmation:{confirmSharedRequirement:true},signal:AbortSignal):Promise<{requirementId:string}>;
   interrupt(sessionId:string,turn:number,signal:AbortSignal):Promise<void>;
   stop(sessionId:string,signal:AbortSignal):Promise<void>;
 }
@@ -60,6 +62,14 @@ export class HttpBufferedCallHost implements BufferedCallHost {
     if(!r||r.sessionId!==sessionId||r.turn!==turn||!checkMode(r.mode)||(r.status!=='reply'&&r.status!=='no-speech'))return err('invalid-call-response');
     return r as unknown as TurnReply;
   }
+  async preserveCorrection(sessionId:string,draftId:string,c:{confirmSharedRequirement:true},signal:AbortSignal){
+    if(c?.confirmSharedRequirement!==true||!validStreamId(draftId))return err('call-review-required');
+    const r=object(await this.#call('correction',{sessionId,draftId,confirmSharedRequirement:true},signal));
+    const requirement=object(r?.requirement);
+    if(!requirement||requirement.id!=='voice-'+draftId||requirement.projectId!==this.projectId||
+      !['proposed','approved'].includes(String(requirement.status)))return err('invalid-call-response');
+    return {requirementId:String(requirement.id)};
+  }
   async interrupt(sessionId:string,turn:number,s:AbortSignal){const r=object(await this.#call('interrupt',{sessionId,turn},s));if(r?.sessionId!==sessionId||r.turn!==turn||r.status!=='interrupted')err('invalid-call-response');}
   async stop(sessionId:string,s:AbortSignal){const r=object(await this.#call('stop',{sessionId},s));if(r?.sessionId!==sessionId||r.status!=='closed')err('invalid-call-response');}
 }
@@ -98,6 +108,19 @@ export function pcmToCallWav(packets:readonly Uint8Array[]):Uint8Array {
   tag(0,'RIFF');v.setUint32(4,length+36,true);tag(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,STREAM_RATE,true);v.setUint32(28,STREAM_RATE*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);tag(36,'data');v.setUint32(40,length,true);
   let pos=44;for(const p of packets){out.set(p,pos);pos+=p.length;}return out;
 }
+function stable(v:unknown):string {
+  if(Array.isArray(v))return '['+v.map(stable).join(',')+']';
+  const o=object(v);if(o)return '{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+stable(o[k])).join(',')+'}';
+  return JSON.stringify(v)??'null';
+}
+function correction(raw:unknown,selection:unknown,projectId:string,turn:number,transcript:string):BufferedCallCorrection|undefined{
+  if(raw===undefined)return undefined;
+  const d=object(raw),s=object(d?.selection);
+  if(!d||!validStreamId(d.draftId)||d.turn!==turn||d.transcript!==transcript||!s||s.projectId!==projectId||
+    !validStreamId(s.surfaceId)||!validStreamId(s.objectId)||!number(s.surfaceRevision,0,Number.MAX_SAFE_INTEGER)||!object(s.properties)||
+    stable(d.selection)!==stable(selection))return err('invalid-call-correction');
+  return {draftId:d.draftId,turn,transcript,selection:structuredClone(s) as BufferedCallCorrection['selection']};
+}
 const level=(bytes:Uint8Array)=>{const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let total=0;for(let i=0;i<bytes.length;i+=2){const n=v.getInt16(i,true)/32768;total+=n*n;}return Math.sqrt(total/(bytes.length/2));};
 /** Browser-local energy VAD with a small pre-roll. Only bounded segments with
  * sustained speech are uploaded. The device's echo cancellation is used, but
@@ -108,9 +131,9 @@ export class BufferedCallSession {
   #control=new AbortController();#admission?:BufferedCallGrant;#capture?:StreamingCapture;#turnControl?:AbortController;
   #timer?:ReturnType<typeof setTimeout>;#generation=0;#turnSent=false;#pendingInterrupt?:Promise<void>;
   #pre:Uint8Array[]=[];#speech:Uint8Array[]=[];#loud=0;#quiet=0;#active=false;
-  #listeners=new Set<(s:BufferedCallSnapshot)=>void>();
+  #listeners=new Set<(s:BufferedCallSnapshot)=>void>();#preserving=false;
   constructor(options:BufferedCallOptions){this.#options=options;this.#source=options.source??new BrowserStreamingPcmSource();this.#playback=options.playback??new BrowserBufferedCallPlayback();if(options.onState)this.#listeners.add(options.onState);}
-  snapshot(){return {...this.#state};}
+  snapshot(){return structuredClone(this.#state);}
   subscribe(listener:(s:BufferedCallSnapshot)=>void){this.#listeners.add(listener);listener(this.snapshot());return ()=>this.#listeners.delete(listener);}
   #set(value:Partial<BufferedCallSnapshot>){Object.assign(this.#state,value);for(const l of this.#listeners)try{l(this.snapshot());}catch{}}
   #current(){try{return !this.#control.signal.aborted&&this.#options.canUse()===true;}catch{return false;}}
@@ -142,7 +165,7 @@ export class BufferedCallSession {
       void promise.catch(()=>{if(this.#current())this.#fail('call-interrupt-unconfirmed');});
       this.#turnSent=false;
     }
-    this.#set({phase:'listening',reply:undefined});
+    this.#set({phase:'listening',reply:undefined,correction:undefined});
   }
   interrupt(){if(this.#current())this.#interrupt();}
   #packet(p:Uint8Array){
@@ -169,7 +192,7 @@ export class BufferedCallSession {
     const g=this.#admission;if(!g||!this.#current()){bytes.fill(0);return;}
     if(this.#state.turn>=g.limits.maxTurns){bytes.fill(0);this.stop();return;}
     const n=this.#state.turn+1,generation=++this.#generation;const c=new AbortController();this.#turnControl=c;this.#turnSent=false;
-    this.#set({phase:'thinking',transcript:undefined,reply:undefined});
+    this.#set({phase:'thinking',transcript:undefined,reply:undefined,correction:undefined});
     try{
       if(this.#pendingInterrupt){const old=this.#pendingInterrupt;await old;if(this.#pendingInterrupt===old)this.#pendingInterrupt=undefined;}
       if(!this.#current()||generation!==this.#generation)return;
@@ -183,16 +206,27 @@ export class BufferedCallSession {
       const binary=atob(r.audioBase64);if(btoa(binary)!==r.audioBase64)return err('invalid-call-response');
       const audio=Uint8Array.from(binary,x=>x.charCodeAt(0));
       try{inspectReplyWav(audio,{maxChars:g.limits.maxReplyChars,maxAudioBytes:g.limits.maxReplyAudioBytes,maxAudioMs:30_000});
-        this.#set({phase:'speaking',transcript:r.transcript,reply:r.reply});
+        this.#set({phase:'speaking',transcript:r.transcript,reply:r.reply,correction:correction(r.correction,selection,this.#options.host.projectId,n,r.transcript)});
         await this.#playback.play(audio,()=>{if(this.#current()&&generation===this.#generation){this.#turnSent=false;this.#set({phase:'listening'});}});
       }finally{audio.fill(0);}
     }catch{if(this.#current()&&generation===this.#generation&&!c.signal.aborted)this.#fail('call-turn-unavailable');}
     finally{bytes.fill(0);if(this.#turnControl===c)this.#turnControl=undefined;}
   }
+  async preserveCorrection(c:{confirmSharedRequirement:true}):Promise<{requirementId:string}>{
+    const g=this.#admission,draft=this.#state.correction;
+    if(c?.confirmSharedRequirement!==true||!g||!draft||!this.#current()||this.#preserving)return err('call-review-required');
+    this.#preserving=true;
+    try{
+      const result=await this.#options.host.preserveCorrection(g.sessionId,draft.draftId,c,this.#control.signal);
+      if(result.requirementId!=='voice-'+draft.draftId)return err('invalid-call-response');
+      if(this.#state.correction?.draftId===draft.draftId)this.#set({correction:undefined});
+      return result;
+    }finally{this.#preserving=false;}
+  }
   #fail(code:string){this.stop();this.#set({phase:'error',error:code});}
   stop(){
     if(this.#control.signal.aborted)return;this.#control.abort();this.#generation++;clearTimeout(this.#timer);this.#turnControl?.abort();this.#capture?.stop();this.#playback.close();this.#clear();
     const g=this.#admission;this.#admission=undefined;if(g)void this.#options.host.stop(g.sessionId,AbortSignal.timeout(2500)).catch(()=>{});
-    this.#set({phase:'closed',transcript:undefined,reply:undefined});
+    this.#set({phase:'closed',transcript:undefined,reply:undefined,correction:undefined});
   }
 }

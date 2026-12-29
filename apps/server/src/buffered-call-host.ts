@@ -20,7 +20,8 @@ export interface PreparedCallMedia {
   readonly kind:'capture'|'reply';
 }
 type Binding=Readonly<SponsorBinding>;
-type CallState={id:string;binding:Binding;expiresAt:number;turn:number;generation:number;inputMs:number;history:{role:'user'|'assistant';content:string}[];running:Map<number,AbortController>;timer?:ReturnType<typeof setTimeout>};
+export type VoiceCorrectionDraft=Readonly<{draftId:string;turn:number;transcript:string;selection:Selection}>;
+type CallState={id:string;binding:Binding;expiresAt:number;turn:number;generation:number;inputMs:number;completedTurn?:number;correction?:VoiceCorrectionDraft;history:{role:'user'|'assistant';content:string}[];running:Map<number,AbortController>;timer?:ReturnType<typeof setTimeout>};
 interface Context {
   binding:Binding; mode:'fixture'|'live'; responder:CallResponder; maxAudioBytes:number;maxAudioMs:number;maxChars:number;
   current:()=>Promise<void>;verifySelection:(value:unknown)=>Selection|null;
@@ -52,7 +53,7 @@ export class BufferedCallHost {
   #calls=new Map<string,CallState>();
   #now:()=>number;
   constructor(now=Date.now){this.#now=now;}
-  #drop(s:CallState){clearTimeout(s.timer);this.#calls.delete(s.id);s.generation++;for(const c of s.running.values())c.abort();s.history.length=0;}
+  #drop(s:CallState){clearTimeout(s.timer);this.#calls.delete(s.id);s.generation++;for(const c of s.running.values())c.abort();s.history.length=0;s.correction=undefined;}
   close(){for(const s of this.#calls.values())this.#drop(s);}
   #prune(){for(const s of this.#calls.values())if(s.expiresAt<=this.#now())this.#drop(s);}
   start(ctx:Context,raw:unknown){
@@ -75,11 +76,21 @@ export class BufferedCallHost {
   interrupt(ctx:Context,raw:unknown){
     const b=asObject(raw);onlyKeys(b,['sessionId','turn']);const s=this.#get(ctx,b.sessionId),n=revision(b.turn,'turn');
     if(n>s.turn)fail(409,'call_turn_changed','Call turn changed.');
-    if(n===s.turn){s.generation++;s.running.get(n)?.abort();if(s.history.at(-1)?.role==='assistant')s.history.pop();}
+    if(n===s.turn){s.generation++;s.running.get(n)?.abort();if(s.completedTurn===n&&s.history.at(-1)?.role==='assistant')s.history.pop();if(s.correction?.turn===n)s.correction=undefined;}
     return {sessionId:s.id,turn:n,status:'interrupted'};
   }
   stop(ctx:Context,raw:unknown){
     const b=asObject(raw);onlyKeys(b,['sessionId']);const s=this.#get(ctx,b.sessionId);this.#drop(s);return {sessionId:s.id,status:'closed'};
+  }
+  preserveCorrection<T>(ctx:Context,raw:unknown,save:(draft:VoiceCorrectionDraft)=>T):T{
+    const b=asObject(raw);onlyKeys(b,['sessionId','draftId','confirmSharedRequirement']);
+    if(b.confirmSharedRequirement!==true)fail(403,'call_review_required','Choose to save this exact spoken direction to the shared project.');
+    const s=this.#get(ctx,b.sessionId),draft=s.correction;
+    if(!draft||draft.draftId!==id(b.draftId,'draftId')||draft.turn!==s.turn)fail(409,'call_correction_stale','The spoken direction is no longer current.');
+    ctx.verifySelection(draft.selection);
+    // No provider call, action or approval. The existing Core reviewed
+    // requirement store makes the exact feedback and proposal atomic.
+    return save(draft);
   }
   async turn(ctx:Context,raw:unknown,run:(media:PreparedCallMedia,guard:()=>Promise<void>,value:Buffer|string)=>Promise<string|Buffer>){
     const b=asObject(raw);onlyKeys(b,['sessionId','turn','audioBase64','selection']);
@@ -89,7 +100,7 @@ export class BufferedCallHost {
     const selection=ctx.verifySelection(b.selection),decoded=decodeVoiceCapture(b.audioBase64,ctx.maxAudioBytes,Math.min(CALL_LIMITS.maxTurnMs,ctx.maxAudioMs));
     if(decoded.durationMs>CALL_LIMITS.maxCaptureMs-s.inputMs){decoded.bytes.fill(0);fail(413,'call_input_limit','Call speech limit reached.');}
     // Claim before any await: the same turn can never dispatch twice.
-    s.turn=n;s.inputMs+=decoded.durationMs;const generation=++s.generation,controller=new AbortController();s.running.set(n,controller);
+    s.turn=n;s.correction=undefined;s.inputMs+=decoded.durationMs;const generation=++s.generation,controller=new AbortController();s.running.set(n,controller);
     const guard=async()=>{
       await ctx.current();
       if(this.#calls.get(s.id)!==s||s.generation!==generation||controller.signal.aborted||s.expiresAt<=this.#now())
@@ -118,7 +129,9 @@ export class BufferedCallHost {
       // Only completed turns join private in-memory context. Never auto-execute
       // a model instruction or treat conversation as approval to alter a project.
       s.history=[...history,{role:'assistant' as const,content:reply}].slice(-8);
-      return {sessionId:s.id,turn:n,status:'reply',mode:ctx.mode,transcript,reply,mimeType:'audio/wav',audioBase64:audio.toString('base64')};
+      s.completedTurn=n;
+      if(selection)s.correction=Object.freeze({draftId:randomUUID(),turn:n,transcript,selection:structuredClone(selection)});
+      return {sessionId:s.id,turn:n,status:'reply',mode:ctx.mode,transcript,reply,mimeType:'audio/wav',audioBase64:audio.toString('base64'),...(s.correction?{correction:s.correction}:{})};
     }finally{decoded.bytes.fill(0);audio?.fill(0);s.running.delete(n);}
   }
 }

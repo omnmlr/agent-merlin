@@ -581,6 +581,36 @@ export class CoreStore {
       return {requirement:r,event};
     });
   }
+  /** Trusted call host only, after a separate explicit decision to preserve
+   * this exact transcript and canonical selection in the shared project.
+   * Feedback and the uncompiled proposal commit together. No code/action,
+   * implicit approval or new provider permission is created. */
+  preserveReviewedVoiceCorrection(projectId:string,subjectId:string,draftId:string,direction:string,rawSelection:unknown):{requirement:Requirement;feedback:Event;event:Event|null;replayed:boolean} {
+    const rid='voice-'+id(draftId,'voice draft');
+    id(rid,'requirement ID');str(direction,'spoken direction',2000);
+    return this.write(events=>{
+      this.requireRole(projectId,subjectId,['owner']);
+      const selection=verifyCanonicalSelection(projectId,rawSelection,sid=>this.getSurface(projectId,sid));
+      if(!selection)fail(409,'unverified_selection','A verified current selected object is required');
+      const spec=jsonObject({kind:'uncompiled-feedback',direction,selection});
+      const existing=this.db.prepare('SELECT data FROM requirements WHERE project_id=? AND id=?').get(projectId,rid) as Row|undefined;
+      if(existing){
+        const r=decoded<Requirement>(existing);
+        if(fingerprint(r.spec)!==fingerprint(spec)||r.evidenceIds.length!==1)fail(409,'idempotency_conflict','Voice feedback differs from the saved proposal');
+        this.assertBoundFeedback(projectId,r,true);
+        const feedback=this.getEvent(projectId,r.evidenceIds[0]!);
+        if(!feedback)fail(500,'corrupt_event','Stored feedback is unavailable');
+        return {requirement:r,feedback,event:null,replayed:true};
+      }
+      const feedback=this.append(projectId,'user','user.feedback',eventPayload('user','user.feedback',{text:direction,selection}),events);
+      const r:Requirement={id:rid,projectId,title:direction.replace(/\s+/g,' ').trim().slice(0,137),status:'proposed',evidenceIds:[feedback.id],spec};
+      protocolBoundary(sharedRequirement,r,'requirement');
+      this.assertBoundFeedback(projectId,r,true);
+      this.db.prepare('INSERT INTO requirements(project_id,id,data) VALUES(?,?,?)').run(projectId,rid,JSON.stringify(r));this.bumpProject(projectId);
+      const event=this.append(projectId,'user','requirement.proposed',{requirement:jsonObject(r),subjectId},events);
+      return {requirement:r,feedback,event,replayed:false};
+    });
+  }
   approveRequirement(projectId:string,subjectId:string,rid:string):{requirement:Requirement;event:Event|null;replayed:boolean} {
     return this.write(events=>{
       this.requireRole(projectId,subjectId,['owner']);

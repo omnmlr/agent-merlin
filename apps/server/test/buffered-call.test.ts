@@ -22,6 +22,9 @@ const until=async(condition:()=>boolean)=>{for(let i=0;i<200;i++){if(condition()
 test('actual Core owner route and browser runtime perform two automatic VAD turns without typing; fixture is honest',async t=>{
   const store=new CoreStore(':memory:'),project=store.createProject('Voice lab',owner);store.setMember(project.id,owner,viewer,'viewer');
   const tenantId=sponsorTenant(null,owner),binding={projectId:project.id,tenantId,ownerId:owner};
+  const selection={projectId:project.id,surfaceId:'preview',objectId:'hero.cta',surfaceRevision:0,properties:{label:'Button',radius:8}};
+  const surface={id:'preview',projectId:project.id,kind:'preview',title:'Owned preview',revision:0,state:{selectableObjects:{'hero.cta':selection.properties}},actions:[]};
+  store.putSurface(project.id,surface);
   const env={MERLIN_SPONSOR_MODE:'fixture',MERLIN_SPONSOR_CONFIG_JSON:JSON.stringify({version:1,projects:[{...binding,connectors:{deepgram:{operations:['transcribe-utterance','speak-reply'],limits:{maxOperations:20,maxBytes:1_000_000,maxRecords:0,maxAudioMs:10_000,maxSpeechChars:1200}}},callModel:{provider:'fixture'}}]})};
   const config=await resolveSponsorOperator(env,{store,auth});
   const core=createCoreServer({store,auth,sponsorHost:config.host});core.server.listen(0,'127.0.0.1');await once(core.server,'listening');
@@ -37,7 +40,7 @@ test('actual Core owner route and browser runtime perform two automatic VAD turn
   let handlers:StreamingCaptureHandlers|undefined,stopped=0,played=0,playEnded:(()=>void)|undefined;
   const source:StreamingPcmSource={async prepare(){return {start(h){handlers=h;},stop(){stopped++;}};}};
   const playback:BufferedCallPlayback={async arm(){},async play(bytes,end){assert(bytes.length>44);played++;playEnded=end;},stop(){},close(){}};
-  const session=new BufferedCallSession({host,source,playback,canUse:()=>true});
+  const session=new BufferedCallSession({host,source,playback,canUse:()=>true,selection:()=>selection});
   await session.start(consent);
   assert.equal(session.snapshot().mode,'fixture');assert.equal(session.snapshot().phase,'listening');
   assert.equal((await post('start',consent)).status,409);
@@ -47,9 +50,26 @@ test('actual Core owner route and browser runtime perform two automatic VAD turn
   turn();await until(()=>session.snapshot().phase==='speaking'&&played===1);
   assert.equal(session.snapshot().turn,1);assert.equal(session.snapshot().transcript,'Synthetic fixture');assert.match(session.snapshot().reply??'',/No real model/);
   assert.equal(store.sponsorState.usage(binding,'deepgram').operations,2);
+  const draft=session.snapshot().correction;assert(draft);assert.deepEqual(draft.selection,selection);
+  assert(!JSON.stringify(store.getEvents(project.id,0,100)).includes('Synthetic fixture'));
+  assert.equal((await post('correction',{sessionId:session.snapshot().sessionId,draftId:draft.draftId})).status,403);
+  assert.equal((await post('correction',{sessionId:session.snapshot().sessionId,draftId:'wrong',confirmSharedRequirement:true})).status,409);
+  assert.equal((await post('correction',{sessionId:session.snapshot().sessionId,draftId:draft.draftId,confirmSharedRequirement:true},viewerToken)).status,403);
+  const saved=await session.preserveCorrection({confirmSharedRequirement:true});
+  assert.equal(session.snapshot().correction,undefined);
+  const requirement=store.getRequirement(project.id,saved.requirementId);assert.equal(requirement.status,'proposed');
+  assert.equal(requirement.spec.kind,'uncompiled-feedback');assert.deepEqual(requirement.spec.selection,selection);
+  assert.equal(requirement.spec.direction,'Synthetic fixture');
+  const replay=await post('correction',{sessionId:session.snapshot().sessionId,draftId:draft.draftId,confirmSharedRequirement:true});assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
+  assert.equal(store.getView(project.id,owner).requirements.length,1);assert.equal(store.sponsorState.usage(binding,'deepgram').operations,2);
+  assert.deepEqual(store.getSurface(project.id,'preview').state.selectableObjects,surface.state.selectableObjects);
   playEnded!();assert.equal(session.snapshot().phase,'listening');
   turn();await until(()=>session.snapshot().phase==='speaking'&&played===2);
   assert.equal(session.snapshot().turn,2);
+  const secondDraft=session.snapshot().correction;assert(secondDraft);
+  store.putSurface(project.id,{...surface,state:{selectableObjects:{'hero.cta':{label:'Button',radius:12}}}},0);
+  const staleDraft=await post('correction',{sessionId:session.snapshot().sessionId,draftId:secondDraft.draftId,confirmSharedRequirement:true});
+  assert.equal(staleDraft.status,409);assert.equal(store.getView(project.id,owner).requirements.length,1);
   // One explicit interrupt clears playback and is fenced to this turn. No new
   // provider operation is issued. A subsequent turn stays in the same call.
   session.interrupt();await until(()=>session.snapshot().phase==='listening');
@@ -61,24 +81,31 @@ test('actual Core owner route and browser runtime perform two automatic VAD turn
   await new Promise(resolve=>setTimeout(resolve,80));
   const stale=await post('turn',{sessionId:id,turn:3,audioBase64:Buffer.from(wav()).toString('base64'),selection:null});assert.equal(stale.status,404);
   assert.equal(store.sponsorState.usage(binding,'deepgram').operations,4);
-  assert(!JSON.stringify(store.getEvents(project.id,0,100)).includes('Synthetic fixture'));
+  // The only shared transcript was the explicitly preserved first correction.
+  const events=store.getEvents(project.id,0,100).events;
+  assert.equal(events.filter(e=>e.type==='user.feedback'&&e.payload.text==='Synthetic fixture').length,1);
 });
 
 test('server discards interrupted response, enforces exact owner/session and no duplicate dispatch',async()=>{
   const host=new BufferedCallHost(),binding={projectId:'p',tenantId:'t',ownerId:'o'};let release!:(s:string)=>void,called=0;
-  const model={mode:'fixture' as const,respond:async()=>{called++;return new Promise<string>(resolve=>release=resolve);}};
+  const histories:unknown[]=[];
+  const model={mode:'fixture' as const,respond:async(input:{history:unknown})=>{called++;histories.push(structuredClone(input.history));if(called===1)return 'Prior completed answer';if(called===2)return new Promise<string>(resolve=>release=resolve);return 'New answer';}};
   const ctx={binding,mode:'fixture' as const,responder:model,maxAudioBytes:500_000,maxAudioMs:30_000,maxChars:360,current:async()=>{},verifySelection:()=>null};
   const start=host.start(ctx,consent);
   const input={sessionId:start.sessionId,turn:1,audioBase64:Buffer.from(wav()).toString('base64'),selection:null};
   let synth=0;
   const run=async(media:{kind:string},guard:()=>Promise<void>)=>{await guard();if(media.kind==='capture')return 'Hello';synth++;return Buffer.from(wav());};
-  const pending=host.turn(ctx,input,run);await until(()=>called===1);
-  await assert.rejects(host.turn(ctx,input,run));
-  assert.throws(()=>host.interrupt({...ctx,binding:{...binding,projectId:'different'}},{sessionId:start.sessionId,turn:1}));
-  host.interrupt(ctx,{sessionId:start.sessionId,turn:1});release('Should not be delivered');
-  await assert.rejects(pending);assert.equal(synth,0);
+  const first=await host.turn(ctx,input,run);assert('reply' in first);assert.equal(first.reply,'Prior completed answer');
+  const second={...input,turn:2};
+  const pending=host.turn(ctx,second,run);await until(()=>called===2);
+  await assert.rejects(host.turn(ctx,second,run));
+  assert.throws(()=>host.interrupt({...ctx,binding:{...binding,projectId:'different'}},{sessionId:start.sessionId,turn:2}));
+  host.interrupt(ctx,{sessionId:start.sessionId,turn:2});release('Should not be delivered');
+  await assert.rejects(pending);assert.equal(synth,1);
+  const third=await host.turn(ctx,{...input,turn:3},run);assert('reply' in third);assert.equal(third.reply,'New answer');
+  assert.deepEqual(histories[2],[{role:'user',content:'Hello'},{role:'assistant',content:'Prior completed answer'},{role:'user',content:'Hello'}]);
   host.stop(ctx,{sessionId:start.sessionId});
-  await assert.rejects(host.turn(ctx,{...input,turn:2},run));
+  await assert.rejects(host.turn(ctx,{...input,turn:4},run));
   host.close();
 });
 

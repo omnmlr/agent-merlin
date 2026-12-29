@@ -74,6 +74,16 @@ made in development. See [OpenRouter API](https://openrouter.ai/docs/api/api-ref
   call context go to the explicitly configured response model. The model is
   read-only: speech conversation is not approval to change code, dispatch an
   agent, or perform an external action.
+- A verified selected object plus final transcript yields a private
+  correction draft tied to that exact call turn. The user can explicitly
+  choose **Save as shared requirement**; `preserveCorrection({confirmSharedRequirement:true})`
+  atomically preserves only that visible transcript as the existing
+  `user.feedback` evidence and creates one **proposed**, uncompiled requirement.
+  A stale selection, another workspace, missing confirmation or superseded
+  turn cannot create it. Replaying the exact draft returns its existing
+  requirement, never a second write. Actual approval, compilation,
+  verification or mutation remains separate. No provider work is triggered
+  by saving the draft.
 - `interrupt()` immediately stops local playback, retires the current turn,
   cancels pending model processing and fences stale audio. Already accepted
   finite provider requests may finish remotely; their results are withheld and
@@ -86,7 +96,7 @@ made in development. See [OpenRouter API](https://openrouter.ai/docs/api/api-ref
   smaller. Context is in memory only, cleared on call expiry/hangup; provider
   data policies apply separately. Only the existing private provider operation
   digests and bounded usage evidence persist. No broad transcripts in shared
-  events and no raw audio in the database.
+  events except the owner's explicitly saved feedback, and no raw audio in the database.
 
 ## Qualification
 

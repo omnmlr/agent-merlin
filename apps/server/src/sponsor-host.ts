@@ -209,6 +209,10 @@ export class SponsorHost {
       if(path==='voice/call/start'){if(!available())fail(403,'call_budget_exhausted','Call allowance exhausted.');return {status:201,body:this.#calls.start(call,raw)};}
       if(path==='voice/call/interrupt')return {status:200,body:this.#calls.interrupt(call,raw)};
       if(path==='voice/call/stop')return {status:200,body:this.#calls.stop(call,raw)};
+      if(path==='voice/call/correction'){
+        const result=this.#calls.preserveCorrection(call,raw,draft=>this.core.preserveReviewedVoiceCorrection(projectId,who.id,draft.draftId,draft.transcript,draft.selection));
+        return {status:result.replayed?200:201,body:result};
+      }
       if(path==='voice/call/turn'){
         if(!available())fail(403,'call_budget_exhausted','Call allowance exhausted.');
         const output=await this.#calls.turn(call,raw,async(media,guard,value)=>{
