@@ -87,7 +87,12 @@ export function pointHintBridge(origin:string) {
   },{passive:false,capture:true});
   addEventListener('touchcancel',remove,true);
   addEventListener('contextmenu',e=>{if(stroke?.active)stop(e);},true);
-  addEventListener('click',e=>{if(Date.now()<suppress){stop(e);return;}invalidate();},true);
+  addEventListener('click',e=>{
+    if(Date.now()<suppress){stop(e);return;}invalidate();
+    const link=e.target instanceof Element?e.target.closest('a[href]'):null;
+    // This is a single reviewed entry, not a browser/navigation tool.
+    if(link&&!String(link.getAttribute('href')||'').startsWith('#'))stop(e);
+  },true);
   addEventListener('scroll',()=>{if(stroke)remove();invalidate();},{passive:true,capture:true});
   addEventListener('blur',remove,true);
   addEventListener('resize',()=>{remove();invalidate();},true);

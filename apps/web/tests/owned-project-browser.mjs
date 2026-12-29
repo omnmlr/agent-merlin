@@ -95,8 +95,38 @@ try{
   await focusChip.waitFor({state:'hidden'});
   assert.equal(core.projectPreview.verifyPrivateFocus(project.id,{id:owner,canCreateProject:true},receipt.privateFocus),null);
   await call.getByRole('button',{name:'End call'}).click();
-  await page.getByRole('button',{name:'Close project preview'}).click();
+  const closed=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/project-preview/close'),{timeout:10000});
+  await page.getByRole('button',{name:'Close project preview'}).click();assert.equal((await closed).status(),200);
   await page.getByRole('region',{name:'Approved project preview'}).waitFor({state:'hidden'});
+  // Same product entry point in a fresh desktop context. Real wheel input
+  // scrolls the opaque reviewed page; Shift-drag must select an ordinary
+  // semantic button without triggering its local click handler.
+  const desktop=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
+  await desktop.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin||['data:','blob:','about:'].includes(u.protocol))return r.continue();external.push(u.origin);return r.abort();});
+  const desk=await desktop.newPage();desk.on('pageerror',e=>errors.push(e.message));
+  await desk.goto(origin);
+  await desk.getByRole('button',{name:'Connection settings: Local fixture'}).click();
+  await desk.getByLabel('Local bearer token').fill(token);
+  await desk.getByRole('button',{name:'Connect to Core'}).click();
+  await desk.getByRole('button',{name:'Connection settings: Core connected'}).waitFor();
+  await desk.getByRole('button',{name:'Open project',exact:true}).click();
+  const df=desk.frameLocator('iframe[title="Owned project preview"]'),ordinary=df.getByRole('button',{name:'Show hint'});
+  await ordinary.waitFor();
+  const db=await desk.locator('iframe[title="Owned project preview"]').boundingBox();assert(db);
+  await desk.mouse.move(db.x+db.width-35,db.y+db.height/2);await desk.mouse.wheel(0,500);await desk.waitForTimeout(250);
+  assert.ok(await df.locator('body').evaluate(e=>e.ownerDocument.defaultView.scrollY>0),'desktop wheel scrolls actual page');
+  await ordinary.scrollIntoViewIfNeeded();const ob=await ordinary.boundingBox();assert(ob);
+  const dp=i=>({x:ob.x+ob.width/2+20*Math.cos(i*2*Math.PI/20),y:ob.y+ob.height/2+18*Math.sin(i*2*Math.PI/20)});
+  const dresponse=desk.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/project-preview/focus'),{timeout:20000});
+  await desk.keyboard.down('Shift');await desk.mouse.move(dp(0).x,dp(0).y);await desk.mouse.down();for(let i=1;i<=20;i++)await desk.mouse.move(dp(i).x,dp(i).y);await desk.mouse.up();await desk.keyboard.up('Shift');
+  const dverified=await dresponse;assert.equal(dverified.status(),200);const dreceipt=await dverified.json();
+  await desk.getByRole('status',{name:'Verified project focus (read-only evidence)'}).getByText('Show hint',{exact:true}).waitFor();
+  assert.equal(await df.locator('#msg').innerText(),'Hint hidden','drawing did not click the app button');
+  assert.equal(core.projectPreview.verifyPrivateFocus(project.id,{id:owner,canCreateProject:true},dreceipt.privateFocus)?.properties.text,'Show hint');
+  const dclose=desk.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/project-preview/close'),{timeout:10000});
+  await desk.getByRole('button',{name:'Close project preview'}).click();assert.equal((await dclose).status(),200);
+  assert.equal(core.projectPreview.verifyPrivateFocus(project.id,{id:owner,canCreateProject:true},dreceipt.privateFocus),null);
+  await desktop.close();
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   console.log('PASS actual quiet mobile workspace -> owner-reviewed site -> direct scrolled circle -> independently verified private focus -> spoken contextual fixture turn -> invalidation, no synthetic correction authority');
 }finally{await browser?.close();await web?.httpServer?.close();await core.stop();store.close();await rm(root,{recursive:true,force:true});await rm(staging,{recursive:true,force:true});}

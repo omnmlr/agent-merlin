@@ -50,7 +50,7 @@ try{
    const social=page.getByRole('contentinfo').getByRole('link',{name:'Francis on X, @omnmlr'});
    assert.equal(await social.getAttribute('href'),'https://x.com/omnmlr');
    assert.equal(await social.count(),1);
-   assert.equal(await cta.count(),1);assert.equal(await cta.getAttribute('href'),'/workspace/?fixture=1');
+   assert.equal(await cta.count(),1);assert.equal(await cta.getAttribute('href'),'/workspace/');
    assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),'rgb(0, 0, 0)');
    assert.ok(await page.evaluate(()=>document.fonts.check('600 18px "Geist Mono"')&&document.fonts.check('400 18px "Geist Sans"')));
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,name+' horizontal overflow');
@@ -129,7 +129,7 @@ try{
  const nojs=await browser.newPage({viewport:{width:390,height:844},javaScriptEnabled:false});
  await nojs.goto(origin);assert.equal(await nojs.locator('.presence-fallback').isVisible(),true);
  assert.ok(await nojs.locator('.presence-fallback').evaluate(async i=>{await i.decode();return i.naturalWidth===1216;}));
- assert.equal(await nojs.getByRole('link',{name:'Try Merlin',exact:true}).getAttribute('href'),'/workspace/?fixture=1');await nojs.close();
+ assert.equal(await nojs.getByRole('link',{name:'Try Merlin',exact:true}).getAttribute('href'),'/workspace/');await nojs.close();
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(failed,[]);assert.deepEqual(service,[]);assert.deepEqual(sockets,[]);
  console.log(JSON.stringify({status:'PASS',approvedExactAsset:true,oneRealCTA:true,manualPosePreserved:true,reducedStatic:true,localGeist:true,pointerAndScrollDepth:true,viewportOverflow:false,metrics,externalRequests:0,serviceRequests:0,failedRequests:0,output},null,2));
 }finally{await browser?.close();await new Promise((yes,no)=>server.httpServer.close(e=>e?no(e):yes()));}

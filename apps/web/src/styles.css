@@ -2433,3 +2433,7 @@ button[hidden],div[hidden],aside[hidden] {
 .owned-focus-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .owned-focus-chip .icon-button{height:36px;width:36px;flex:none}
 @media(max-width:640px){.owned-project-preview{margin-top:23px}.owned-preview-frame{height:clamp(380px,calc(100dvh - 214px),760px)}.close-owned-preview{width:38px;height:38px;top:-38px}.owned-focus-chip{bottom:8px}}
+
+/* The public workspace rests as a truly blank field; its illustrative page is
+   a small, explicit opt-in, not a surface that appears by default. */
+.app-shell[data-quiet-experience=true][data-canvas=idle] .empty-canvas .example-link{position:absolute;bottom:24px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;color:#a4b0bf}

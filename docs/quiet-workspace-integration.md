@@ -4,7 +4,7 @@ This candidate combines the reviewed quiet-workspace, bounded voice and approved
 
 ## Interaction
 
-- Merlin stays at the top of the black grid. Its mic control is directly reachable without opening the text composer. The public standalone example is clearly labelled as a demo, and ordinary taps and scrolling work normally.
+- Merlin stays at the top of the black grid. Its mic control is directly reachable without opening the text composer. The public standalone canvas is blank at rest, labelled Demo; a small explicit example action or query opts into the example. Ordinary taps and scrolling work normally.
 - Hold briefly and draw a closed circle on a touch screen; on desktop, Shift-drag. The temporary glow is visible over the page. A successful gesture leaves a small selection indicator, not a forced inspector. Accessible explicit object selection is still available in the local example's workspace menu.
 - In a configured private owner-local Core, an approved immutable project can be opened from the empty canvas or workspace options. The actual HTML/CSS and explicitly reviewed local scripts render in an opaque iframe. A fixed trusted derivative bridge binds a direct gesture to the host-issued nonce and pinned revision. The browser's hint is not evidence: Core independently replays the approved bundle at that CSS viewport and scroll position, matches the target, and only then returns a short-lived read-only private focus handle. Scroll, resize, ordinary clicks, application DOM changes, project/scope change or close remove the focus. A mismatch is refused.
 - On a call-capable owner workspace, one explicit consent starts a bounded microphone/WebAudio conversation. The user can mute, interrupt and hang up. Call state remains compact; transcript is optional. The public demo has no provider call path and does not pretend to.
@@ -28,3 +28,11 @@ Use the existing repository quality workflow with a sandbox-qualified Chromium. 
 - Voice, canonical correction, and private-focus context: `fe3c75902cbdd5b686aa72f21278ac10bf51f3d3` (PR 36)
 
 Both host owners reviewed the sole shared server-file resolution: construct the approved project host first, pass its exact owner-checked private-focus verifier to SponsorHost, keep the loopback/coexistence/scope checks and all existing routes, keep the voice capability-query guard, and close sponsors before the private preview on shutdown. The new UI exposes only reviewed local project capability, opaque-frame focus evidence, and bounded voice call controls. The existing CI gates are retained; new browser checks add end-to-end flows.
+
+## Follow-up qualification
+
+The initial combined natural run 52444956493 was red: the new real browser voice test reached contextual response, explicit Save, one proposed requirement and untouched surface revision, then called `.filter` on the documented event-page object instead of its `.events` array. The assertion is retained with the correct accessor. That red run remains evidence; the owned-page browser test had not yet executed.
+
+Independent approved project run 52444190157 was also red: the opaque sandbox loaded the authorized entry but path-scoped Strict cookies were not sent for relative assets. Source-pinned project fix `6377b50d35d5b491f2666cd192b0ae94b99294f2` uses a self-contained reviewed derivative with intersecting CSP hashes, preserving the sandbox, HttpOnly ticket and originally reviewed bytes. Unsupported resource/import/navigation patterns fail closed. This is not broader browser authority.
+
+The follow-up adds desktop native wheel and Shift-drag evidence on an ordinary semantic button, keeps the mobile direct-flow test, and arms only the initial known iframe load. An unexpected navigation/reload revokes the ticket and requires explicit reopen. No external site is automatically framed. The public landing CTA opens the empty field first; the old Forme example is now an explicit opt-in.

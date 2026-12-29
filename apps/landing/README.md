@@ -27,7 +27,7 @@ owned temporary output, copies only that output into `apps/landing/dist/workspac
 and checks that the ordinary `apps/web/dist` remains byte-identical (or absent).
 The authenticated workspace build and its browser tests are never replaced by
 the public fixture build. The single Try Merlin CTA goes to
-`/workspace/?fixture=1`. Landing-only dev/build is for visual work; it is
+`/workspace/` (blank local canvas). The explicit example remains available via the small Open interactive example action or `/workspace/?fixture=1`. Landing-only dev/build is for visual work; it is
 not the complete public fixture bundle. Do not publish the landing-only
 directory as a complete site.
 

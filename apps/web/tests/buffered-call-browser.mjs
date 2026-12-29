@@ -81,7 +81,7 @@ try{
   await save.click();await page.getByRole('complementary',{name:'Requirements'}).waitFor({timeout:12000});
   const requirements=store.getView(project.id,owner).requirements;assert.equal(requirements.length,1);assert.equal(requirements[0].status,'proposed');assert.equal(requirements[0].spec.direction,'Synthetic fixture');
   assert.equal(store.getSurface(project.id,surfaceId).revision,revision,'saving direction does not mutate the preview');
-  assert.equal(store.getEvents(project.id,0,100).filter(e=>e.type==='user.feedback'&&e.payload.text==='Synthetic fixture').length,1);
+  assert.equal(store.getEvents(project.id,0,100).events.filter(e=>e.type==='user.feedback'&&e.payload.text==='Synthetic fixture').length,1);
   const end=dock.getByRole('button',{name:'End call'});const stopRequest=page.waitForRequest(r=>r.method()==='POST'&&r.url().endsWith('/sponsors/voice/call/stop'));await end.click();await stopRequest;
   await dock.waitFor({state:'hidden'});
   await page.waitForFunction(()=>window.__callTrackStates().length>0&&window.__callTrackStates().every(s=>s==='ended'));

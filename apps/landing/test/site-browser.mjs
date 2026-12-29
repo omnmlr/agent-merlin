@@ -34,14 +34,16 @@ try{
     await page.locator('#merlin-presence[data-mounted=true] canvas[data-merlin-presence=hero][data-artwork=ready]').waitFor();
     await page.screenshot({path:join(output,'site-'+name+'-landing.png')});
     await page.getByRole('link',{name:'Try Merlin'}).first().click();
-    await page.waitForURL(origin+'/workspace/?fixture=1');
+    await page.waitForURL(origin+'/workspace/');
     await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:/Connection settings/}).count(),0);
     assert.equal(await page.getByLabel('Local bearer token').count(),0);
     await page.evaluate(()=>document.fonts.ready);
     assert.ok(await page.evaluate(()=>document.fonts.check('14px "Instrument Sans"')));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    await page.locator('.app-shell[data-canvas=idle]').waitFor();assert.equal(await page.locator('iframe').count(),0,'Try Merlin opens a blank field');
     await page.screenshot({path:join(output,'site-'+name+'-workspace.png')});
+    await page.getByRole('button',{name:'Open interactive example'}).click();
     // Actual click inside the isolated browser-local fixture, not a simulated
     // successful model response or live agent/provider claim.
     {

@@ -70,9 +70,11 @@ The workspace rests on a true-black sparse Field grid. Pointer motion and
 touch strokes temporarily paint an iridescent glow through the dots, then fade
 back to black. The original animated wizard from `@merlin/presence-visual`
 is mounted once, with a WebGL2 renderer and a local Canvas fallback, and
-changes appearance for real interface states. The composer and microphone
-are hidden at rest; tap the presence or use its accessible keyboard control
-to summon the liquid-glass composer. Closing it preserves an unsent draft.
+changes appearance for real interface states. The composer stays hidden at
+rest; tap the presence or use its accessible keyboard control to open it.
+A compact adjacent voice control is directly accessible without typing.
+Opening that control never activates capture; an explicit start is required.
+Closing the composer preserves an unsent draft.
 The renderer pauses when hidden and has a static reduced-motion mode; the
 keyboard focus indicator remains visible when appropriate.
 
@@ -94,8 +96,9 @@ CHROMIUM_PATH=/path/to/chromium npm run test:browser:subpath -w @merlin/web
 
 For a public static demo deployed with the landing page, build a separate
 browser-only fixture with `VITE_MERLIN_PUBLIC_FIXTURE=1` and Vite
-`--base=/workspace/`. Both direct `/workspace/` and the landing CTA
-`/workspace/?fixture=1` force this explicitly labeled local fixture.
+`--base=/workspace/`. Direct `/workspace/` and the landing CTA open the
+blank local canvas. The example is opt-in via the small example action or
+`/workspace/?fixture=1`. Both routes are explicitly labeled Demo.
 The public build does not expose connection credentials or invoke Core,
 provider APIs, or live inference. The private authenticated build remains
 separate. Font assets are local and their original SIL OFL text is preserved
@@ -311,8 +314,9 @@ explicitly with `VITE_MERLIN_PUBLIC_FIXTURE=1 npm run build -w @merlin/web --
 --base=/workspace/` (keep the two hyphens on the same shell command). This build
 forces standalone local mode even without a query string, does not probe
 Core, and exposes no connection or local bearer input. Its `Local fixture`
-status is noninteractive. The landing call-to-action may point to
-`/workspace/?fixture=1`; Vite serves all fonts, SVG symbols and code under
+status is noninteractive (shown as Demo). The landing call-to-action points
+to `/workspace/` (blank), with the example explicitly selectable. Vite serves
+all fonts, SVG symbols and code under
 the build prefix. This is not a live account or inference path. The normal
 unflagged development/Core build remains separately authenticated. Run
 `npm run test:browser:subpath -w @merlin/web` with local Chromium to verify an

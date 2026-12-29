@@ -24,6 +24,7 @@ try{
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>{const u=new URL(r.request().url());if(u.protocol==='data:'||u.protocol==='blob:'||u.protocol==='about:')return r.continue();if(u.origin!==origin){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')||u.pathname.startsWith('/preview/')){api.push(u.pathname);return r.abort();}resources.push(u.pathname);return r.continue();});
  await page.goto(origin+base);await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
+ await page.locator('.app-shell[data-canvas=idle]').waitFor();assert.equal(await page.locator('iframe').count(),0,'default workspace has no sample page');await page.getByRole('button',{name:'Open interactive example'}).waitFor();
  assert.equal(await page.getByRole('button',{name:/Connection settings/}).count(),0);assert.equal(await page.getByLabel('Local bearer token').count(),0);
  await page.goto(origin+base+'?fixture=1');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
  await page.getByRole('button',{name:'Workspace options',exact:true}).click();assert.equal(await page.getByRole('button',{name:'Create structured design',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Review structured design',exact:true}).count(),0);await page.getByRole('button',{name:'Workspace options',exact:true}).click();

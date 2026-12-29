@@ -10,6 +10,7 @@ import type { CoreStore } from './store.ts';
 import type { Authenticator, Principal } from './types.ts';
 import { asObject, onlyKeys } from './validation.ts';
 import { pointHintBridge } from './project-preview-point.ts';
+import { inlineReviewedSite } from './project-preview-inline.ts';
 
 export interface ProjectPreviewHostConfig {
   /** Dedicated host-owned private directory, not a checkout or HTTP input. */
@@ -78,7 +79,7 @@ export class ProjectPreviewHost {
         const bridgePath=approved.entry.slice(0,approved.entry.lastIndexOf('/')+1)+'merlin-point-bridge.js';
         if(assets.some(a=>a.path===bridgePath))throw Error('Bridge asset path already exists');
         this.#pointSourceHash=hash(entry.bytes.toString('utf8'));
-        const htmlBytes=Buffer.from(html.replace(/<\/body\s*>/i,'<script src="merlin-point-bridge.js"></script></body>'),'utf8');
+        const htmlBytes=inlineReviewedSite(approved.entry,assets,pointHintBridge(config.canvasOrigin));
         servedAssets=assets.map(f=>f.path===approved.entry?{path:f.path,bytes:htmlBytes}:f).concat({path:bridgePath,bytes:Buffer.from(pointHintBridge(config.canvasOrigin),'utf8')});
       }
       for(const file of servedAssets){

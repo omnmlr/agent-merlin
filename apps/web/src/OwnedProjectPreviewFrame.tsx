@@ -9,7 +9,8 @@ type Result={key:string;access?:OwnedPreviewAccess;error?:string};
  * a pasted external URL, cross-origin DOM or arbitrary provider access. */
 export function OwnedProjectPreviewFrame(props:Props){
   const latest=useRef(props);latest.current=props;
-  const [result,setResult]=useState<Result|null>(null),[retry,setRetry]=useState(0);
+  const [result,setResult]=useState<Result|null>(null),[retry,setRetry]=useState(0),[closingChanged,setClosingChanged]=useState(false);
+  const loadedNonce=useRef<string|null>(null),loadSeen=useRef(false);
   const [focused,setFocused]=useState<VerifiedProjectFocus|null>(null),[checking,setChecking]=useState(false),[focusError,setFocusError]=useState(false);
   const frame=useRef<HTMLIFrameElement>(null),focusRequest=useRef<AbortController|null>(null),seen=useRef(new Set<string>());
   const focusExpiry=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),invalidatePending=useRef<Promise<void>>(Promise.resolve());
@@ -17,13 +18,13 @@ export function OwnedProjectPreviewFrame(props:Props){
   const key=props.projectId+':'+props.projectRevision;
   useEffect(()=>{
     let active=true;let timer:ReturnType<typeof setTimeout>|undefined;const controller=new AbortController();
-    setResult(null);cancelFocus();seen.current.clear();
+    setResult(null);setClosingChanged(false);cancelFocus();seen.current.clear();loadSeen.current=false;loadedNonce.current=null;
     props.client.open(props.projectId,controller.signal).then(access=>{
       if(!active||!latest.current.valid())return;
       setResult({key,access});
       timer=setTimeout(()=>{if(active&&latest.current.valid()){cancelFocus();setResult({key,error:'Project preview expired'});}},Math.max(0,access.expiresAt-Date.now()));
     }).catch(()=>{if(active&&latest.current.valid())setResult({key,error:'Project preview unavailable'});});
-    return()=>{active=false;controller.abort();focusRequest.current?.abort();focusRequest.current=null;latest.current.onPrivateFocus(null);if(focusExpiry.current)clearTimeout(focusExpiry.current);if(timer)clearTimeout(timer);};
+    return()=>{active=false;controller.abort();focusRequest.current?.abort();focusRequest.current=null;loadedNonce.current=null;latest.current.onPrivateFocus(null);if(focusExpiry.current)clearTimeout(focusExpiry.current);if(timer)clearTimeout(timer);};
   },[props.client,key,retry]);
   const current=result?.key===key?result:null;
   const access=current?.access;
@@ -33,12 +34,21 @@ export function OwnedProjectPreviewFrame(props:Props){
   useEffect(()=>{latest.current.onBridgeAvailable(!!access?.pointBridge);return()=>latest.current.onBridgeAvailable(false);},[access]);
   const arm=()=>{
     if(!access?.pointBridge||!props.valid()||Date.now()>=access.expiresAt)return;
+    loadedNonce.current=access.pointBridge.nonce;
     frame.current?.contentWindow?.postMessage({type:'merlin.preview.point/v1/arm',nonce:access.pointBridge.nonce,manifestSha:access.pin.sha256,revision:access.pin.revision},'*');
+  };
+  const loaded=()=>{
+    if(!access||!props.valid())return;
+    if(!loadSeen.current){loadSeen.current=true;cancelFocus();arm();return;}
+    // A later frame navigation is not the reviewed initial entry. Remove it,
+    // revoke the current ticket, and require explicit reopen before arming.
+    loadedNonce.current=null;cancelFocus();setClosingChanged(true);setResult({key,error:'Project preview changed'});
+    void props.client.close(props.projectId).catch(()=>{/* short expiry remains enforced by host */}).finally(()=>setClosingChanged(false));
   };
   useEffect(()=>{
     if(!access?.pointBridge)return;
     const listen=(event:MessageEvent)=>{
-      if(event.source!==frame.current?.contentWindow||event.origin!=='null'||!latest.current.valid()||Date.now()>=access.expiresAt)return;
+      if(event.source!==frame.current?.contentWindow||event.origin!=='null'||loadedNonce.current!==access.pointBridge?.nonce||!latest.current.valid()||Date.now()>=access.expiresAt)return;
       const raw=event.data;
       if(raw?.type==='merlin.preview.point/v1/invalidate'&&raw.nonce===access.pointBridge?.nonce&&raw.manifestSha===access.pin.sha256&&raw.revision===access.pin.revision){invalidate();return;}
       if(raw?.type!=='merlin.preview.point/v1/hint'||raw.nonce!==access.pointBridge?.nonce||raw.manifestSha!==access.pin.sha256||raw.revision!==access.pin.revision)return;
@@ -59,9 +69,9 @@ export function OwnedProjectPreviewFrame(props:Props){
   },[access,props.client]);
   if(!props.valid())return null;
   return <section className="owned-project-preview" aria-label="Approved project preview">
-    {current?.access?<iframe ref={frame} onLoad={()=>{cancelFocus();arm();}} key={current.access.pin.sha256+':'+retry} title="Owned project preview" src={current.access.uri} sandbox={current.access.scriptMode==='trusted-fixture'?'allow-scripts':''} referrerPolicy="no-referrer" className="owned-preview-frame"/>:
+    {current?.access?<iframe ref={frame} onLoad={loaded} key={current.access.pin.sha256+':'+retry} title="Owned project preview" src={current.access.uri} sandbox={current.access.scriptMode==='trusted-fixture'?'allow-scripts':''} referrerPolicy="no-referrer" className="owned-preview-frame"/>:
       <div className="owned-preview-state" role="status">
-        <span>{current?.error??'Opening project…'}</span>{current?.error&&<button type="button" className="text-button" onClick={()=>setRetry(n=>n+1)}>Reopen</button>}
+        <span>{current?.error??'Opening project…'}</span>{current?.error&&<button type="button" className="text-button" disabled={closingChanged} onClick={()=>setRetry(n=>n+1)}>{closingChanged?'Closing…':'Reopen'}</button>}
       </div>}
     {(checking||focusError||focused)&&<div className="owned-focus-chip" role="status" aria-label={focused?'Verified project focus (read-only evidence)':'Project focus'}>
       <span>{checking?'Checking focus…':focusError?'Couldn’t confirm that target':focused?.label}</span><button type="button" className="icon-button" aria-label="Clear project focus" onClick={invalidate}><Icon name="close" size={13}/></button>

@@ -228,7 +228,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const boot=async()=>{
       const wantsFixture=!STAGING&&(PUBLIC_FIXTURE||new URLSearchParams(window.location.search).get('fixture')==='1');
       if(!wantsFixture)try{await install(new HttpWorkspace());if(!cancelled)setInitialLoading(false);return;}catch(e){if(cancelled)return;if(STAGING){setError('The verified staging workspace is unavailable. Sign in again or reload.');setInitialLoading(false);return;}setReceipt(e instanceof ApiError&&e.status===401?'Core requires authentication. Showing a clearly local fixture.':'Core is not connected. Showing a clearly local fixture.');}
-      if(!cancelled&&fixture){try{await install(fixture);}catch(e){setError(formatError(e));}setInitialLoading(false);}
+      if(!cancelled&&fixture){try{await install(fixture,PUBLIC_FIXTURE&&new URLSearchParams(window.location.search).get('fixture')!=='1'?'local-empty':undefined);}catch(e){setError(formatError(e));}setInitialLoading(false);}
     };
     void boot();return()=>{cancelled=true;epoch.current++;};
   },[]);
