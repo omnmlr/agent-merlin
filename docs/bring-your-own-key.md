@@ -53,6 +53,7 @@ Check the operator installation without running inference:
 ```sh
 npm run agent:preflight --workspace @merlin/server
 npm run agent:preflight --workspace @merlin/server -- /absolute/private/worker-plan.json
+npm run agent:preflight --workspace @merlin/server -- --explain /absolute/private/worker-plan.json
 ```
 
 Without a descriptor, preflight reports disabled. A valid descriptor can
@@ -63,6 +64,22 @@ Do not rewrite the journal or resume it with changed credentials or
 provider configuration. The trusted in-process operator still has to
 independently authorize and bound a real model operation. Use the operator
 runbook's separate smoke-test procedure only after all prerequisites are met.
+
+The optional `--explain` flag adds one fixed diagnostic code to the same JSON response; normal output and exit status are unchanged. Never paste descriptor contents or provider credentials into a support request. The code alone points to the next local check:
+
+| Diagnostic | Next check |
+| --- | --- |
+| `disabled` | No enabled plan; do not infer that any provider is available. |
+| `invalid_arguments` | Use `--explain` first, followed by at most one absolute descriptor path. |
+| `descriptor_path_invalid` | Verify a canonical, absolute path, without aliases or symlinks. |
+| `descriptor_file_invalid` | Check that the descriptor is a bounded, regular, private, singly-linked file owned by the current operator. |
+| `descriptor_json_invalid` | Validate the private descriptor's JSON syntax locally. |
+| `owner_api_key_required` | Verify the owner's API-key-backed connector policy; do not insert credentials into the descriptor. |
+| `invalid_plan` | Compare the closed plan schema with the operator runbook. Remove unsupported fields. |
+| `local_installation_invalid` | Review the documented local storage, connector binding and quota, ownership and durable journal requirements. The detail is deliberately not identified individually. |
+| `operator_authorization_required` | The local checks passed. Actual model inference and entitlement verification still require an authenticated operator. |
+
+This diagnostic mode is not an entitlement check, does not probe a provider, and does not emit descriptor contents, paths, identities, account details, binding IDs or exception messages. It cannot enable model inference or change a rejected result.
 
 ## Judges' demo
 

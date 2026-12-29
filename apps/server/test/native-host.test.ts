@@ -114,6 +114,57 @@ test('preflight CLI reads only a bounded, private JSON descriptor and emits no p
   assert(!existsSync(plan.database));
 });
 
+
+test('opt-in preflight explanation is fixed, redacted, read-only and preserves default denial',t=>{
+  const {plan,dir}=setup(t);
+  const original=readFileSync(plan.corePath);
+  const file=dir('private-diagnostic-plan.json');
+  const cli=fileURLToPath(new URL('../src/native-preflight.ts',import.meta.url));
+  const secret='private-value-never-print-diagnostic';
+  const markers=[secret,plan.ownerId,plan.authScope,plan.projectId,plan.corePath,plan.database,
+    plan.connector.credentialBindingId,file];
+  const denied={status:'unavailable',reason:'configuration',inference:'NOT RUN'};
+  const disabled={status:'unavailable',reason:'disabled',inference:'NOT RUN'};
+  const run=(args:string[],status:number,expected:unknown)=>{
+    const result=spawnSync(process.execPath,['--experimental-strip-types',cli,...args],{encoding:'utf8',timeout:12000});
+    assert.equal(result.status,status);
+    assert.deepEqual(JSON.parse(result.stdout),expected);
+    for(const marker of markers){
+      assert(!result.stdout.includes(marker),'stdout leaked a private value');
+      assert(!result.stderr.includes(marker),'stderr leaked a private value');
+    }
+  };
+  const explain=(diagnostic:string,...args:string[])=>run(['--explain',...args],1,{...denied,diagnostic});
+  run(['--explain'],0,{...disabled,diagnostic:'disabled'});
+  explain('invalid_arguments',secret,secret);
+  explain('descriptor_path_invalid',secret);
+  explain('descriptor_path_invalid',dir(secret));
+  writeFileSync(file,JSON.stringify(plan),{mode:0o600});
+  run([file],0,preflightNativeHost(plan));
+  run(['--explain',file],0,{...preflightNativeHost(plan),diagnostic:'operator_authorization_required'});
+  chmodSync(file,0o644);
+  explain('descriptor_file_invalid',file);
+  run([file],1,denied);
+  chmodSync(file,0o600);
+  writeFileSync(file,'{"invalid":"'+secret);
+  explain('descriptor_json_invalid',file);
+  symlinkSync(file,dir('plan-alias'));
+  explain('descriptor_path_invalid',dir('plan-alias'));
+  writeFileSync(file,JSON.stringify({...plan,connector:{...plan.connector,credentialSource:secret}}));
+  explain('owner_api_key_required',file);
+  run([file],1,denied);
+  writeFileSync(file,JSON.stringify({...plan,connector:{...plan.connector,apiKey:secret}}));
+  explain('invalid_plan',file);
+  writeFileSync(file,JSON.stringify({...plan,ownerId:secret}));
+  explain('local_installation_invalid',file);
+  writeFileSync(file,JSON.stringify({...plan,connector:{...plan.connector,hardLimitEnforced:false}}));
+  explain('local_installation_invalid',file);
+  writeFileSync(file,JSON.stringify({enabled:false}));
+  run(['--explain',file],0,{...disabled,diagnostic:'disabled'});
+  assert.deepEqual(readFileSync(plan.corePath),original);
+  assert(!existsSync(plan.database));
+});
+
 test('authorization and entitlement are refreshed before opening the project',async t=>{
   const {plan,operator}=setup(t);
   for(const service of [
