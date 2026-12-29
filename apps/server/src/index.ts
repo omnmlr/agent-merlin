@@ -112,6 +112,9 @@ async function start(): Promise<void> {
   }:undefined;
   if(designMode!=='disabled'&&(!ownerDesign||!stagingWeb||fixture||!ownerDesign.chromiumPath))
     throw Error('Owner structured design requires explicit WorkOS staging web and fixed operator Chromium path');
+  const modelMode=process.env.MERLIN_BYOK_MODE??'disabled';
+  if(modelMode!=='disabled'&&modelMode!=='owner-ephemeral')throw Error('MERLIN_BYOK_MODE must be disabled or owner-ephemeral');
+  const ownerModel=modelMode==='owner-ephemeral'?{enabled:true as const}:undefined;
   let core:ReturnType<typeof createCoreServer>;
   try{
     const sponsor=await resolveSponsorOperator(process.env,{store,auth,stagingScopes});
@@ -122,7 +125,7 @@ async function start(): Promise<void> {
       console.log('Merlin sponsor configuration validated '+JSON.stringify(sponsor.summary));
       store.close();return;
     }
-    core=createCoreServer({store,auth,allowedOrigins,managedAgents,sponsorHost:sponsor.host,intelligenceFixture,stagingWebDirectory,ownerDesign});
+    core=createCoreServer({store,auth,allowedOrigins,ownerModel,managedAgents,sponsorHost:sponsor.host,intelligenceFixture,stagingWebDirectory,ownerDesign});
     if(sponsor.host)console.log('Merlin sponsor operator configured '+JSON.stringify(sponsor.summary));
   }catch(error){store.close();throw error;}
   core.server.listen(port,host,()=>{const address=core.server.address();console.log('Merlin Core '+authMode+' listening on '+host+':'+(typeof address==='object'&&address?address.port:port));});

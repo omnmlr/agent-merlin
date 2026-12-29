@@ -4,6 +4,7 @@ import { HttpVoiceHost,HttpReplyHost,HttpBufferedCallHost } from '@merlin/voice-
 import { WorkspacePreviewClient } from './preview-client.ts';
 import {OwnedProjectPreviewClient} from './owned-project-client.ts';
 import {parseReplyCapability} from './reply-capability.ts';
+import { ModelClient } from './model-client';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
@@ -84,6 +85,7 @@ export class HttpWorkspace implements WorkspaceClient {
     if (value === undefined) throw new ApiError('Core did not return JSON.', 502);
     return value;
   }
+  modelClient(projectId:string):ModelClient {return new ModelClient(projectId,this.token,this.request);}
   bufferedCallHost(projectId:string):HttpBufferedCallHost {
     return new HttpBufferedCallHost({projectId,authToken:this.token,request:(input,init)=>this.request(input,{...init,redirect:'error'})});
   }
