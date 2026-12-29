@@ -2,7 +2,7 @@ import { useEffect,useRef,useState } from 'react';
 import type { FormEvent } from 'react';
 import { App } from './App';
 import { asData } from './types';
-type Identity={id:string;scope:string;role:'owner'};
+type Identity={id:string;scope:string;role:'owner';canCreateProject:false};
 /** Dedicated Fly-admin private review build. Display gate only: every API
  * and approved preview is authenticated again by the separate Core owner
  * cookie. No local fixture or bearer-token fallback. */
@@ -15,7 +15,7 @@ export function HostedOwnerReviewSession(){
       if(!r.ok){setIdentity(null);setChecked(true);return;}
       const row=asData(await r.json()),p=asData(row.principal);
       if(row.authMode!=='external'||row.authProvider!=='private-owner-review'||typeof p.authScope!=='string'||!/^mreview:[a-f0-9]{32}$/.test(p.authScope)||p.id!==p.authScope+':owner'||p.roleCeiling!=='owner'||p.canCreateProject!==false)throw Error();
-      setIdentity({id:String(p.id),scope:p.authScope,role:'owner'});setChecked(true);
+      setIdentity({id:String(p.id),scope:p.authScope,role:'owner',canCreateProject:false});setChecked(true);
     }catch{if(!signingOut.current){setIdentity(null);setChecked(true);}}
   }
   useEffect(()=>{let active=true;const update=()=>{if(active&&!document.hidden&&!signingOut.current)void check();};update();const timer=setInterval(update,5000);window.addEventListener('focus',update);document.addEventListener('visibilitychange',update);return()=>{active=false;clearInterval(timer);window.removeEventListener('focus',update);document.removeEventListener('visibilitychange',update);};},[]);

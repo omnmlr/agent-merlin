@@ -43,7 +43,7 @@ export class StagingWeb {
   #csp:string;
   constructor(auth:Authenticator,directory:string){
     if(auth.mode!=='external'||!['workos-authkit-staging','private-owner-review'].includes(auth.provider??'')||!auth.browserOrigin||
-      typeof auth.assertRequest!=='function'||typeof auth.handleAuth!=='function')throw Error('Staging web requires an explicit supported external authenticator');
+      typeof auth.assertRequest!=='function'||typeof auth.handleAuth!=='function')throw Error('Staging web requires explicit WorkOS staging or private owner review authentication');
     const buildMode=auth.provider==='private-owner-review'?'owner-review':'workos-staging';
     const origin=new URL(auth.browserOrigin);
     if(origin.protocol!=='https:'||origin.origin!==auth.browserOrigin)throw Error('Staging web requires exact HTTPS origin');
