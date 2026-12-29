@@ -51,3 +51,35 @@ test('explicit owner local site serves exact HTML/CSS bytes with scoped ticket; 
     assert.equal((await fetch(origin+result.uri,{headers})).status,403);
   }finally{await core.stop();store.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('reviewed point bridge is an explicitly derived immutable entry, bound to its current ticket',async()=>{
+  const store=new CoreStore(':memory:'),owner='bridge-owner',token='local-'+randomUUID();
+  const auth=createFixtureAuthenticator([{id:owner,token,canCreateProject:true}]),project=store.createProject('Approved site',owner);
+  const root=mkdtempSync(join(tmpdir(),'merlin-owned-bridge-')),port=await reservePort(),origin='http://127.0.0.1:'+port;
+  const bytes=Buffer.from('<!doctype html><html><body><button>Review</button></body></html>');
+  const core=createCoreServer({store,auth,projectPreview:{ownerId:owner,canvasOrigin:origin,stagingRoot:root,allowReviewedScripts:true,allowPointBridge:true,
+    approved:{projectId:project.id,surfaceId:'site-preview',title:'Owned site',sourceCommit:'b'.repeat(40),entry:'/index.html',revision:1,projectRevision:project.revision,files:[{path:'/index.html',sha256:sha256(bytes)}]},assets:[{path:'/index.html',bytes}]}});
+  core.server.listen(port,'127.0.0.1');await once(core.server,'listening');
+  const api=origin+'/api/projects/'+project.id+'/project-preview';
+  const post=(path:string,body:unknown)=>fetch(api+path,{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});
+  try{
+    const opened=await post('/open',{});assert.equal(opened.status,200);
+    const result=await opened.json() as {uri:string;pin:{sha256:string;revision:number};pointBridge:{protocol:string;nonce:string;sourceEntrySha256:string;derivedEntrySha256:string}};
+    assert.equal(result.pointBridge.sourceEntrySha256,sha256(bytes));
+    assert.notEqual(result.pointBridge.sourceEntrySha256,result.pointBridge.derivedEntrySha256);
+    assert.equal(result.pointBridge.protocol,'merlin.preview.point/v1');
+    const cookie=opened.headers.get('set-cookie');assert(cookie);
+    const headers={cookie:cookie.split(';')[0]!};
+    const asset=await fetch(origin+result.uri,{headers});assert.equal(asset.status,200);
+    const derived=Buffer.from(await asset.arrayBuffer());assert.equal(sha256(derived),result.pointBridge.derivedEntrySha256);
+    assert.match(derived.toString(),/merlin-point-bridge\.js/);
+    const script=await fetch(origin+result.uri.replace('index.html','merlin-point-bridge.js'),{headers});
+    assert.equal(script.status,200);assert.match(await script.text(),/merlin\.preview\.point\/v1/);
+    const stale={nonce:result.pointBridge.nonce,requestId:'focus-1',manifestSha:result.pin.sha256,revision:result.pin.revision,x:5,y:5,
+      viewport:{width:390,height:720},scroll:{x:0,y:0},target:{tag:'button',role:'button',stableId:null,text:'Review',rect:{x:0,y:0,width:100,height:30}}};
+    await post('/open',{}); // new ticket revokes old nonce; no browser launch.
+    assert.equal((await post('/focus',stale)).status,409);
+    assert.equal((await fetch(origin+result.uri,{headers})).status,403);
+    assert.equal((await post('/focus',{...stale,manifestSha:'f'.repeat(64)})).status,400);
+  }finally{await core.stop();store.close();rmSync(root,{recursive:true,force:true});}
+});

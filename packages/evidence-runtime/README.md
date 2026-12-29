@@ -114,3 +114,40 @@ an already-scrolled or mutated opaque iframe. Don't use a point drawn over a
 different page state as verified evidence. The existing reviewed correction
 path must independently authorize and verify any resulting candidate;
 no model, source edit or deployment is granted by this host.
+
+For an owner-reviewed site with scripts explicitly enabled, the operator can
+also set `allowPointBridge: true`. The publisher keeps the original approved
+source immutable and derives a separate private HTML entry by inserting one
+fixed local read-only gesture script. The `/open` response records original
+and derived entry digests and the exact derivative pin plus a per-open nonce.
+The parent can arm the known sandboxed iframe; the visitor's ordinary scroll
+and tap behavior is retained, while Shift-drag (desktop) or a stationary
+touch hold followed by a closed stroke emits a bounded CSS point and current
+scroll/viewport/target **hint**.
+
+The parent validates frame window, opaque iframe origin, nonce, exact pin and
+request ID, and sends the hint to `POST /focus`. Core independently replays
+the original reviewed source at the exact initial scroll and viewport, checks
+the actual hit's identity/text and measured rectangle against the hint, and
+returns a private observation only if they match. A changed ticket, stale
+project, duplicate request, out-of-range viewport/scroll or mismatched target
+fails. The bridge emits invalidation when its outstanding hint's app DOM,
+scroll or viewport changes; parent must clear or abort focus accordingly.
+Dynamic state that the approved replay cannot reproduce is not qualified.
+A valid focus does **not** itself register a mutable surface, approve a
+source change, or authorize voice/provider work. A future integration must
+resolve those stages through explicit owner-scoped admission.
+
+The private focus response additionally exposes a short-lived opaque
+`privateFocus` handle. Only a separately authenticated, trusted local host
+integration can call `verifyPrivateFocus(projectId, principal, handle)`;
+it verifies current owner, current source/project revision, active exact
+ticket, token and expiry (maximum 30 seconds), then returns a sanitized
+read-only Selection without form value, href, checked/focus state or
+private transport details. It is not a stored canonical surface, public
+event, or correction plan. The trusted UI calls `POST /invalidate` with
+the same nonce/pin on an actual iframe invalidation event. This revokes the
+private handle and any outstanding focus request; new open, render, focus,
+close and expiry do likewise. A later private voice integration must
+revalidate this handle through the trusted callback at all provider stages
+and must never use it to approve a shared change.

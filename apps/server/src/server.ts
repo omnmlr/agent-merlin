@@ -456,6 +456,8 @@ export function createCoreServer(options:CoreServerOptions) {
         }
         if(parts[5]==='render'){responseJSON(res,200,await projectPreview.render(projectId,who,raw,reauthorize));return;}
         if(parts[5]==='select'){responseJSON(res,200,await projectPreview.select(projectId,who,raw,reauthorize));return;}
+        if(parts[5]==='focus'){responseJSON(res,200,await projectPreview.focus(projectId,who,raw,reauthorize));return;}
+        if(parts[5]==='invalidate'){responseJSON(res,200,await projectPreview.invalidateRequest(projectId,who,raw,reauthorize));return;}
         if(parts[5]==='close'){responseJSON(res,200,await projectPreview.closeRequest(projectId,who,raw,reauthorize));return;}
         fail(404,'not_found','Not found');
       }
@@ -684,7 +686,7 @@ export function createCoreServer(options:CoreServerOptions) {
   });
 
   return {
-    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,projectPreview,
     async stop():Promise<void>{
       await projectPreview?.close();
       await orchestration?.close();
