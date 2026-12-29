@@ -3,7 +3,7 @@
  * No credentials, source edits, arbitrary selectors, network, or generic
  * host command execution. The parent must validate source window, opaque
  * origin, nonce, request and exact pin; the server independently replays. */
-export function pointHintBridge(origin:string) {
+export function pointHintBridge(origin:string,replayClickIds:readonly string[]=[]) {
   return `(()=>{'use strict';const PARENT=${JSON.stringify(origin)},PROTO='merlin.preview.point/v1';const safe=(v)=>typeof v==='string'&&v.length<=512?v.replace(/\\s+/g,' ').trim():null;
   const stable=e=>{const v=e.getAttribute('data-merlin-id');return v&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v)&&!['constructor','prototype','__proto__'].includes(v)?v:null;};
   const role=e=>safe(e.getAttribute('role'))||({BUTTON:'button',A:e.hasAttribute('href')?'link':'',INPUT:({checkbox:'checkbox',radio:'radio',button:'button',submit:'button',range:'slider'}[e.getAttribute('type')||'text']||'textbox'),TEXTAREA:'textbox',SELECT:'combobox',MAIN:'main',NAV:'navigation',ASIDE:'complementary',ARTICLE:'article',SECTION:'region',HEADER:'banner',FOOTER:'contentinfo',FORM:'form',H1:'heading',H2:'heading',H3:'heading',H4:'heading',H5:'heading',H6:'heading',IMG:'img'})[e.tagName]||'';
@@ -17,13 +17,13 @@ export function pointHintBridge(origin:string) {
     const text=safe(target.textContent);if(text===null||/[<>]|(?:javascript|vbscript|data):/i.test(text))return null;
     return {stableId:stable(target),tag:target.tagName.toLowerCase(),role:role(target),text,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}};
   };
-  let armed=null,stroke=null,hold=null,svg=null,line=null,suppress=0,hasHint=false;
+  let armed=null,stroke=null,hold=null,svg=null,line=null,suppress=0,hasHint=false;const replayIds=new Set(${JSON.stringify(replayClickIds)});const replayClicks=[];let replayUnavailable=false;
   const validPin=q=>q&&typeof q.nonce==='string'&&/^[a-f0-9]{32}$/.test(q.nonce)&&typeof q.manifestSha==='string'&&/^[a-f0-9]{64}$/.test(q.manifestSha)&&Number.isSafeInteger(q.revision)&&q.revision>=0;
   const emit=(q,x,y)=>{
     if(!validPin(q)||typeof q.requestId!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(q.requestId)||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=innerWidth||y>=innerHeight)return;
     const target=hint(x,y);hasHint=!!target;
     parent.postMessage({type:PROTO+'/hint',nonce:q.nonce,requestId:q.requestId,manifestSha:q.manifestSha,revision:q.revision,x,y,
-      viewport:{width:innerWidth,height:innerHeight},scroll:{x:Math.round(scrollX),y:Math.round(scrollY)},target},PARENT);
+      viewport:{width:innerWidth,height:innerHeight},scroll:{x:Math.round(scrollX),y:Math.round(scrollY)},target:replayUnavailable?null:target,...(replayIds.size?{replayClicks:[...replayClicks]}:{})},PARENT);
   };
   addEventListener('message',e=>{
     if(e.source!==parent||e.origin!==PARENT)return;const q=e.data;
@@ -89,6 +89,9 @@ export function pointHintBridge(origin:string) {
   addEventListener('contextmenu',e=>{if(stroke?.active)stop(e);},true);
   addEventListener('click',e=>{
     if(Date.now()<suppress){stop(e);return;}invalidate();
+    if(replayIds.size&&e.isTrusted){const b=e.target instanceof Element?e.target.closest('button'):null;
+      if(b&&!b.disabled){const id=stable(b);if(replayIds.has(id)&&replayClicks.length<16)replayClicks.push(id);else replayUnavailable=true;}
+    }
     const link=e.target instanceof Element?e.target.closest('a[href]'):null;
     // This is a single reviewed entry, not a browser/navigation tool.
     if(link&&!String(link.getAttribute('href')||'').startsWith('#'))stop(e);

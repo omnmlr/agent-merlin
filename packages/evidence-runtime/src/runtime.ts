@@ -16,6 +16,8 @@ export interface RuntimeSetup {
   anchors?:readonly ObjectAnchor[]; actions?:readonly BrowserAction[];
   /** Host-approved initial scroll in CSS px; part of replay setup identity. */
   scroll?:{x:number;y:number};
+  /** Host-reviewed, bounded ordinary local click history. Never executes arbitrary selectors or remote actions. */
+  replayClicks?:readonly string[];
   chromiumPath?:string;
 }
 type TraceStep=ObservationPayload['steps'][number];
@@ -65,7 +67,8 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
     PinnedBundle.assertNative(setup.bundle);
     setup.bundle.assertPin(setup.pin.artifact);
     if(setup.scroll)invariant([setup.scroll.x,setup.scroll.y].every(v=>Number.isSafeInteger(v)&&v>=0&&v<=100000),'Invalid initial scroll');
-    this.#config={...setup,viewport:structuredClone(setup.viewport),pin:structuredClone(setup.pin),...(setup.scroll?{scroll:structuredClone(setup.scroll)}:{})};
+    if(setup.replayClicks)invariant(setup.replayClicks.length<=16&&setup.replayClicks.every(v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(v)),'Invalid reviewed click history');
+    this.#config={...setup,viewport:structuredClone(setup.viewport),pin:structuredClone(setup.pin),...(setup.scroll?{scroll:structuredClone(setup.scroll)}:{}),...(setup.replayClicks?{replayClicks:[...setup.replayClicks]}:{})};
     for(const a of setup.anchors??[])this.#addAnchor(a);
     this.#actions=structuredClone([...(setup.actions??[])]);
     invariant(this.#actions.length<=32&&new Set(this.#actions.map(a=>a.id)).size===this.#actions.length,'Invalid action registry');
@@ -74,7 +77,7 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       if(a.kind==='fill')invariant(Number.isSafeInteger(a.maxLength)&&a.maxLength>=1&&a.maxLength<=512,'Invalid fill limit');
     }
     parseSurface({id:setup.surfaceId,projectId:setup.projectId,kind:'preview',title:setup.title,revision:setup.pin.initialRevision,state:{objects:{}},actions:this.#actions.map(descriptor),artifact:setup.pin.artifact});
-    this.setupId='browser-setup:'+sha256(JSON.stringify(canonical({id:setup.setupId,projectId:setup.projectId,surfaceId:setup.surfaceId,viewport:setup.viewport,actions:this.#actions,...(setup.scroll?{scroll:setup.scroll}:{})})));
+    this.setupId='browser-setup:'+sha256(JSON.stringify(canonical({id:setup.setupId,projectId:setup.projectId,surfaceId:setup.surfaceId,viewport:setup.viewport,actions:this.#actions,...(setup.scroll?{scroll:setup.scroll}:{}),...(setup.replayClicks?.length?{replayClicks:setup.replayClicks}:{})})));
   }
   #addAnchor(anchor:ObjectAnchor):void {
     validateAnchor(anchor);
@@ -118,6 +121,13 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       const tree=await this.#cdp.send('Page.getFrameTree');
       const world=await this.#cdp.send('Page.createIsolatedWorld',{frameId:tree.frameTree.frame.id,worldName:'merlin-measure'});
       this.#world=world.executionContextId;
+      for(const reviewedId of this.#config.replayClicks??[]){
+        alive(signal);this.#healthy();
+        const button=this.#page.locator('button[data-merlin-id="'+reviewedId+'"]');
+        invariant(await button.count()===1&&await button.isVisible()&&await button.isEnabled(),'Reviewed replay button unavailable or ambiguous');
+        await button.click({timeout:1500});
+        this.#healthy();
+      }
       if(this.#config.scroll){
         const {x,y}=this.#config.scroll;
         // Fixed host-owned routine, numeric validated inputs; no caller JS.

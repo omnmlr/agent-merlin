@@ -32,7 +32,7 @@ function wav(ms=500):Buffer {
   b.writeUInt16LE(1,22);b.writeUInt32LE(16000,24);b.writeUInt32LE(32000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);
   b.write('data',36);b.writeUInt32LE(dataBytes,40);return b;
 }
-async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Record<'box'|'pinecone'|'deepgram',Partial<SponsorLimit>>>;now?:()=>number;recordingMs?:number;caps?:SponsorHostProject['caps']}={}){
+async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Record<'box'|'pinecone'|'deepgram',Partial<SponsorLimit>>>;now?:()=>number;recordingMs?:number;caps?:SponsorHostProject['caps'];checkpoint?:boolean}={}){
   const tmp=await mkdtemp(join(tmpdir(),'merlin-sponsor-core-')),db=join(tmp,'db.sqlite');
   const first=new CoreStore(db),project=first.createProject('Synthetic studio',owner),foreign=first.createProject('Other synthetic tenant',other);
   first.setMember(project.id,owner,viewer,'viewer');first.setMember(project.id,owner,collab,'collaborator');
@@ -66,7 +66,8 @@ async function setup(t:TestContext,opts:{auth?:Authenticator;budget?:Partial<Rec
         const suffix=Buffer.from('\r\n--'+boundary+'--\r\n');
         assert(body.subarray(-suffix.length).equals(suffix));assert(separator+4<=body.length-suffix.length);
         const received=Buffer.from(body.subarray(separator+4,body.length-suffix.length));
-        assert.deepEqual(received,artifact);
+        if(opts.checkpoint)assert.equal(JSON.parse(received.toString('utf8')).schema,'merlin.project-checkpoint/v1');
+        else assert.deepEqual(received,artifact);
         boxFile={id:'123456',name:meta.name,folder:'42',bytes:received};return json({entries:[{id:boxFile.id}]},201);
       }
       assert(boxFile);
@@ -560,4 +561,66 @@ test('readback observes an uncertain synthetic write independently and obeys exh
   assert.equal((await x.req(p+'/memory/readback',{...read,requestId:uuid()})).status,403);
   assert.equal((await x.req(p+'/memory/index',{...r,requestId:uuid()})).status,409);
   assert.deepEqual(h.wire.map(w=>w.path.split('/').at(-1)),['upsert','fetch']);
+});
+
+test('owner-reviewed checkpoint archives exact project summary, persists across Core restart and proves full-byte recovery',async(t)=>{
+  const h=await setup(t,{checkpoint:true}),p=h.sponsor+'/artifacts/checkpoints';let x=h.current();
+  // Include a genuine owner-approved project requirement but no event body.
+  await h.requirement({kind:'correction',direction:'Keep the button target visible'});
+  const c=(await x.req(p+'/prepare',{})).data.candidate;
+  assert.equal(c.projectId,h.project.id);assert.equal(sha(c.content),c.sha256);assert.equal(Buffer.byteLength(c.content),c.size);
+  assert.match(c.content,/Keep the button target visible/);assert.doesNotMatch(c.content,/Synthetic approved requirement evidence/);
+  assert.equal(h.wire.length,0);
+  assert.equal((await x.req(p+'/approve',{expectedProjectRevision:c.revision,sha256:c.sha256,confirm:false})).status,403);
+  assert.equal((await x.req(p+'/approve',{expectedProjectRevision:c.revision,sha256:'0'.repeat(64),confirm:true})).status,409);
+  assert.equal((await x.req(p+'/prepare',{},viewer)).status,403);
+  assert.equal((await x.req(p,undefined,collab)).status,403);
+  assert.equal((await x.req(p+'/prepare',{folderId:'1'})).status,400);
+  const approval=await x.req(p+'/approve',{expectedProjectRevision:c.revision,sha256:c.sha256,confirm:true});
+  assert.equal(approval.status,201);assert.equal(approval.data.checkpoint.status,'approved');assert.equal(h.wire.length,0);
+  assert.equal((await x.req(p+'/approve',{expectedProjectRevision:c.revision,sha256:c.sha256,confirm:true})).data.checkpoint.artifactId,c.artifactId);
+  const args={requestId:uuid(),artifactId:c.artifactId,expectedRevision:c.revision};
+  assert.equal((await x.req(p+'/archive',{...args,bytesBase64:Buffer.from('alternate').toString('base64')})).status,400);
+  assert.equal((await x.req(p+'/archive',args,viewer)).status,403);
+  const archived=await x.req(p+'/archive',args);
+  assert.equal(archived.status,200,JSON.stringify(archived.data));
+  assert.equal(archived.data.checkpoint.status,'archived');
+  assert.equal(archived.data.evidence.result,'synthetic-fixture');
+  assert.equal(archived.data.evidence.metrics.metadataVerified,true);
+  assert.equal(h.wire.filter(w=>w.method==='POST'&&w.provider==='box').length,1);
+  assert.equal((await x.req(p+'/archive',{...args,requestId:uuid()})).status,409);
+  assert.equal((await x.req(p+'/retrieve',{...args,requestId:uuid()},collab)).status,403);
+  x=await h.restart();
+  const listing=await x.req(p);
+  assert.equal(listing.cache,'no-store');assert.equal(listing.data.checkpoints[0].status,'archived');
+  assert.doesNotMatch(JSON.stringify(listing.data),/123456|privateBox|boxFileId|folderId|gateway|approvalId/);
+  const read=await x.req(p+'/retrieve',{...args,requestId:uuid()});
+  assert.equal(read.status,200,JSON.stringify(read.data));assert.equal(read.cache,'no-store');
+  assert.equal(read.data.evidence.metrics.digestVerified,true);assert.equal(read.data.evidence.result,'synthetic-fixture');
+  const bytes=Buffer.from(read.data.bytesBase64,'base64');assert.equal(sha(bytes),c.sha256);assert.equal(bytes.toString('utf8'),c.content);
+  assert.equal(h.wire.filter(w=>w.method==='POST'&&w.provider==='box').length,1);
+  h.controls.tamperDownload=true;
+  assert.equal((await x.req(p+'/retrieve',{...args,requestId:uuid()})).status,409);
+  assert.equal((await x.req(p+'/archive',{...args,requestId:uuid()})).status,409);
+});
+
+test('checkpoint approval is current and uncertain write cannot replay through a fresh request or generic artifact route',async(t)=>{
+  const h=await setup(t,{checkpoint:true}),p=h.sponsor+'/artifacts/checkpoints';let x=h.current();
+  const old=(await x.req(p+'/prepare',{})).data.candidate;
+  await h.requirement();
+  assert.equal((await x.req(p+'/approve',{expectedProjectRevision:old.revision,sha256:old.sha256,confirm:true})).status,409);
+  const c=(await x.req(p+'/prepare',{})).data.candidate;
+  const approved=await x.req(p+'/approve',{expectedProjectRevision:c.revision,sha256:c.sha256,confirm:true});
+  assert.equal(approved.status,201);
+  const args={requestId:uuid(),artifactId:c.artifactId,expectedRevision:c.revision};
+  assert.equal((await x.req(h.sponsor+'/artifacts/archive',{...args,bytesBase64:Buffer.from(c.content).toString('base64')})).status,503);
+  h.controls.failUpload=true;
+  const failed=await x.req(p+'/archive',args);
+  assert.equal(failed.status,502,JSON.stringify(failed.data));
+  assert.equal((await x.req(p)).data.checkpoints[0].status,'uncertain');
+  x=await h.restart();
+  assert.equal((await x.req(p)).data.checkpoints[0].status,'uncertain');
+  assert.equal((await x.req(p+'/archive',{...args,requestId:uuid()})).status,409);
+  assert.equal((await x.req(p+'/retrieve',{...args,requestId:uuid()})).status,409);
+  assert.equal(h.wire.filter(w=>w.provider==='box'&&w.method==='POST').length,1);
 });

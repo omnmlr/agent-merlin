@@ -30,12 +30,16 @@ import { StagingWeb } from './staging-web.ts';
 import { OwnerDesignHost } from './owner-design-host.ts';
 import type { OwnerDesignHostConfig } from './owner-design-host.ts';
 import type { FixtureIntelligenceConfig } from './intelligence-fixture-host.ts';
+import { OwnerModelHost } from './owner-model.ts';
+import { verifyCanonicalSelection } from './managed-lineage.ts';
 
 export interface CoreServerOptions {
   store:CoreStore;
   auth:Authenticator;
   actions?:ReadonlyMap<string,RegisteredAction>;
   allowedOrigins?:readonly string[];
+  /** Explicit owner-only BYOK. No shared provider key. */
+  ownerModel?: {enabled:true;fetch?:typeof fetch};
   /** Explicit trusted operator configuration. Default OFF. */
   managedAgents?:ManagedAgentsConfig;
   /** Dedicated, opt-in owner scheduler. No generic prompt endpoints in this mode. */
@@ -139,6 +143,7 @@ export function createCoreServer(options:CoreServerOptions) {
     throw new Error('Owner structured design cannot coexist with executable/fixture/custom action authority');
   const design=options.ownerDesign?new OwnerDesignHost(store,auth,options.ownerDesign):null;
   const fixtureMode=auth.mode==='local-fixture';
+  const ownerModel=options.ownerModel?.enabled===true?new OwnerModelHost({fetch:options.ownerModel.fetch}):null;
   const agents=options.managedAgents;
   const bindings:ManagedAgentsConfig|undefined=!agents||!options.orchestration?agents:
     agents.mode==='fixture'?structuredClone(agents):{...agents,workers:structuredClone(agents.workers)};
@@ -376,6 +381,50 @@ export function createCoreServer(options:CoreServerOptions) {
         requireProjectRole(projectId,who,['owner']);
         const body=await bodyOnce();onlyKeys(body,[]);
         responseJSON(res,200,store.approveRequirement(projectId,who.id,id(decodePath(parts[5]),'requirementId')));return;
+      }
+      if(parts[4]==='model'){
+        requireProjectRole(projectId,who,['owner']);
+        if(url.search||parts.length!==6)fail(400,'model_invalid_path','Model requests do not accept query arguments.');
+        if(req.method==='GET'&&parts[5]==='status'){
+          responseJSON(res,200,ownerModel?ownerModel.status(projectId,who):{enabled:false,mode:'disabled',state:'disconnected',verified:false});return;
+        }
+        if(!ownerModel)fail(503,'model_disabled','Model connections are not enabled on this host.');
+        if(req.method!=='POST')fail(404,'not_found','Not found');
+        const raw=await bodyOnce(16_384);
+        if(Buffer.byteLength(JSON.stringify(raw),'utf8')>16_384)fail(413,'payload_too_large','Model requests are limited to 16 KiB.');
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);
+        };
+        await reauthorize();
+        if(parts[5]==='configure'){
+          // Keys may only cross the authenticated same-origin HTTPS staging
+          // boundary, or a local fixture's loopback connection.
+          const isLoopback=[req.socket.remoteAddress,req.socket.localAddress].every(a=>a==='127.0.0.1'||a==='::1'||a==='::ffff:127.0.0.1');
+          const secureOrigin=auth.browserOrigin?.startsWith('https://')===true;
+          if(!secureOrigin&&!(fixtureMode&&isLoopback))fail(403,'model_secure_transport_required','Model key entry requires HTTPS or a local loopback Core.');
+          responseJSON(res,200,ownerModel.configure(projectId,who,raw));return;
+        }
+        if(parts[5]==='disconnect'){responseJSON(res,200,ownerModel.disconnect(projectId,who,raw));return;}
+        if(parts[5]==='cancel'){responseJSON(res,200,ownerModel.cancel(projectId,who,raw));return;}
+        const verify=(value:unknown)=>{
+          if(value!==null&&typeof value==='object'&&'kind' in value&&value.kind==='private-project-focus')return projectPreview?.verifyPrivateFocus(projectId,who,value)??null;
+          return verifyCanonicalSelection(projectId,value,surfaceId=>store.getSurface(projectId,surfaceId));
+        };
+        if(parts[5]==='confirm-action'){
+          responseJSON(res,200,await ownerModel.confirmAction(projectId,who,raw,verify,reauthorize));return;
+        }
+        if(parts[5]==='reply'){
+          const controller=new AbortController(),onClose=()=>{if(!res.writableEnded)controller.abort();};
+          res.once('close',onClose);
+          try{
+            const result=await ownerModel.reply(projectId,who,raw,verify,reauthorize,controller.signal);
+            responseJSON(res,200,result);
+          }finally{res.off('close',onClose);}
+          return;
+        }
+        fail(404,'not_found','Not found');
       }
       if(parts[4]==='design'){
         requireProjectRole(projectId,who,['owner']);
@@ -688,6 +737,7 @@ export function createCoreServer(options:CoreServerOptions) {
   return {
     server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,projectPreview,
     async stop():Promise<void>{
+      ownerModel?.close();
       sponsors?.close();
       await projectPreview?.close();
       await orchestration?.close();

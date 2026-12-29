@@ -8,6 +8,9 @@ test('private preview accepts only exact owner project and local pin, including 
  const verified=parseOwnedPreviewAccess(access,projectId);assert.equal(verified.uri,access.uri);assert.equal(verified.pointBridge?.nonce,nonce);
  for(const value of [{...access,uri:'https://third-party.invalid/'},{...access,uri:access.uri+'?token=fake'},{...access,uri:access.uri.replace('index.html','%2e%2e/outside.html')},{...access,pin:{...access.pin,projectId:'another'}},{...access,expiresAt:new Date(Date.now()-100).toISOString()},{...access,scriptMode:'disabled'}])assert.throws(()=>parseOwnedPreviewAccess(value,projectId));
  assert(parsePointHint(hint,verified),'ordinary owned button may have no declared stable id');
+ assert.deepEqual(parsePointHint({...hint,replayClicks:['choice-d2','control-hint']},verified)?.replayClicks,['choice-d2','control-hint']);
+ assert.equal(parsePointHint({...hint,replayClicks:['x\"']},verified),null);
+ assert.equal(parsePointHint({...hint,replayClicks:Array(17).fill('choice-d2')},verified),null);
  for(const raw of [{...hint,nonce:'0'.repeat(32)},{...hint,revision:2},{...hint,x:400},{...hint,viewport:{width:2000,height:640}},{...hint,target:null}])assert.equal(parsePointHint(raw,verified),null);
 });
 test('private focus receipt must match request, current exact asset and independent evidence',async()=>{

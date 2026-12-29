@@ -66,6 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run test:sprites
+          node infra/sprites/qualify-private-review.mjs --owner-byok
           node infra/sprites/operator.mjs --offline-demo
           node infra/sprites/operator.mjs --dry-run --spec infra/sprites/spec.example.json > /dev/null
           state=$(mktemp -d "$RUNNER_TEMP/merlin-fixture-XXXXXXXX")
@@ -236,6 +237,37 @@ jobs:
           test -x "$CHROMIUM_PATH"
           node --experimental-strip-types apps/web/tests/owned-project-browser.mjs
 
+      - name: Browser quiet workspace layout at four viewport sizes
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node apps/web/tests/quiet-layout-browser.mjs
+          node --experimental-strip-types apps/web/tests/quiet-owned-layout-browser.mjs
+
+      - name: Browser QA for owner BYOK speech and text conversation
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node --experimental-strip-types apps/web/tests/byok-voice-browser.mjs
+
+      - name: Record externally approved OpenChess cycle qualification boundary
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if [[ -z "${MERLIN_REAL_OPENCHESS_APPROVED_DIR:-}" && -z "${MERLIN_REAL_OPENCHESS_MANIFEST_SHA256:-}" ]]; then
+            echo "::notice::Actual OpenChess bundle is operator-held and not available to this CI runner. Combined source-specific cycle is NOT QUALIFIED by CI; run the pinned private review command in docs/merlin-live-acceptance.md."
+          else
+            test -n "${MERLIN_REAL_OPENCHESS_APPROVED_DIR:-}"
+            test -n "${MERLIN_REAL_OPENCHESS_MANIFEST_SHA256:-}"
+            export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+            test -x "$CHROMIUM_PATH"
+            node --experimental-strip-types apps/web/tests/openchess-merlin-cycle-browser.mjs
+          fi
+
       - name: Browser QA for exact protected preview client
         timeout-minutes: 5
         run: |
@@ -326,6 +358,15 @@ jobs:
           export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:reply-ui
+
+      - name: Owner-reviewed Box checkpoint UI against local synthetic Core
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          npm run build --workspace @merlin/web
+          node --experimental-strip-types apps/web/tests/box-checkpoint-browser.mjs
 
       - name: Private WorkOS staging web and synthetic HTTPS auth lifecycle
         timeout-minutes: 6
