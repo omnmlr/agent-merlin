@@ -148,9 +148,10 @@ async function run(){
   // No inheritance of FLY_*, OPENAI_*, sponsor credentials, loader flags,
   // user profile, or the operator's personal Codex state.
   const base={PATH:process.env.PATH??"/usr/bin:/bin",HOME:opts.stateDir,LANG:"C.UTF-8",NODE_ENV:"production"};
+  const previewConfiguration=approvedPreviewEnv(opts);
   const auth={...base,MERLIN_AUTH_MODE:"local-fixture",MERLIN_MANAGED_AGENT_MODE:"disabled",MERLIN_OWNER_TOKEN:token,
     MERLIN_HOST:loopback,MERLIN_PORT:String(opts.corePort),MERLIN_DB_PATH:db,MERLIN_ALLOWED_ORIGINS:"http://127.0.0.1:"+opts.webPort,
-    MERLIN_BYOK_MODE:opts.byok?"owner-ephemeral":"disabled",...approvedPreviewEnv(opts)};
+    MERLIN_BYOK_MODE:opts.byok?"owner-ephemeral":"disabled",...previewConfiguration};
   const core=child(root,["--experimental-strip-types","apps/server/src/index.ts"],auth);
   await waitFor(async()=>{
     const r=await request(opts.corePort,"/health");
@@ -185,8 +186,17 @@ async function run(){
       ownerBYOKRouteVerified=true;
     }
   }
+  let approvedPreviewRouteVerified=false;
+  if(opts.approvedPreview){
+    const projectId=previewConfiguration.MERLIN_APPROVED_PREVIEW_PROJECT_ID;
+    const response=await request(opts.webPort,"/api/projects/"+encodeURIComponent(projectId)+"/project-preview",{headers:{Authorization:"Bearer "+token}});
+    if(!response.ok)throw Error("Approved preview route is unavailable.");
+    const data=await response.json();
+    if(data.enabled!==true||data.mode!=="approved-local-site")throw Error("Approved preview is not active for this project revision.");
+    approvedPreviewRouteVerified=true;
+  }
   console.log(JSON.stringify({mode:"private-owner-review",authMode:"local-fixture-bearer",core:"http://127.0.0.1:"+opts.corePort,web:"http://127.0.0.1:"+opts.webPort,
-    authenticatedProjectReadback:true,unauthenticatedRejected:true,actualWebProxyVerified:true,ownerBYOKRequested:opts.byok,ownerBYOKRouteVerified,approvedPreviewRequested:opts.approvedPreview,
+    authenticatedProjectReadback:true,unauthenticatedRejected:true,actualWebProxyVerified:true,ownerBYOKRequested:opts.byok,ownerBYOKRouteVerified,approvedPreviewRequested:opts.approvedPreview,approvedPreviewRouteVerified,
     modelCallsQualified:0,nativeConnectorQualified:false,generatedAgentExecution:false,noPublicListener:true,verified:true}));
   if(opts.checkOnly)return;
   // Bounded foreground review; do not register an always-waking HTTP service or automation.
