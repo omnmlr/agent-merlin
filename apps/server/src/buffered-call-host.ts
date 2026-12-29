@@ -134,8 +134,13 @@ export class BufferedCallHost {
       if(audio.length>CALL_LIMITS.maxReplyAudioBytes)fail(502,'call_audio_invalid','Speech reply exceeds the call limit.');
       // Only completed turns join private in-memory context. Never auto-execute
       // a model instruction or treat conversation as approval to alter a project.
-      s.history=[...history,{role:'assistant' as const,content:reply}].slice(-8);
-      s.completedTurn=n;
+      // A private-focus reply may quote measured private observations. Never
+      // reintroduce it through a later generic history once its handle expires.
+      // Only canonical shared or unselected turns enter reusable call history.
+      if(!selection||canPreserve){
+        s.history=[...history,{role:'assistant' as const,content:reply}].slice(-8);
+        s.completedTurn=n;
+      }
       if(selection&&canPreserve)s.correction=Object.freeze({draftId:randomUUID(),turn:n,transcript,selection:structuredClone(selection)});
       return {sessionId:s.id,turn:n,status:'reply',mode:ctx.mode,transcript,reply,mimeType:'audio/wav',audioBase64:audio.toString('base64'),...(s.correction?{correction:s.correction}:{})};
     }finally{decoded.bytes.fill(0);audio?.fill(0);s.running.delete(n);}

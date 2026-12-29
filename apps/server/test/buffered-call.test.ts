@@ -175,3 +175,19 @@ test('private focus invalidated during response withholds audio and never invoke
   await until(()=>called);current=false;release('An old answer');await assert.rejects(pending);assert.equal(synth,0);
   host.close();
 });
+
+test('private focus text never enters later reusable call history after expiry',async()=>{
+  const host=new BufferedCallHost(),binding={projectId:'p',tenantId:'t',ownerId:'o'},handle={kind:'private-project-focus',token:'PRIVATE_TOKEN'};
+  let active=true,index=0,lastHistory:unknown;
+  const selected={projectId:'p',surfaceId:'private-preview',objectId:'button',surfaceRevision:1,properties:{label:'PRIVATE_VISIBLE_LABEL'}};
+  const ctx={binding,mode:'fixture' as const,maxAudioBytes:500_000,maxAudioMs:30_000,maxChars:360,current:async()=>{},
+    verifySelection:(raw:unknown)=>raw===null?null:active&&JSON.stringify(raw)===JSON.stringify(handle)?selected:null,canPreserveSelection:()=>false,
+    responder:{mode:'fixture' as const,respond:async(input:{history:unknown;selection:unknown})=>{lastHistory=structuredClone(input.history);return index===2?'That PRIVATE_VISIBLE_LABEL is a button.':'Ordinary reply';}}};
+  const start=host.start(ctx,consent);
+  const turn=(selection:unknown)=>{index++;return host.turn(ctx,{sessionId:start.sessionId,turn:index,audioBase64:Buffer.from(wav()).toString('base64'),selection},async(media,guard)=>{
+    await guard();return media.kind==='capture'?(index===2?'Private focus question':'Ordinary question '+index):Buffer.from(wav());
+  });};
+  await turn(null);await turn(handle);active=false;await turn(null);
+  assert.deepEqual(lastHistory,[{role:'user',content:'Ordinary question 1'},{role:'assistant',content:'Ordinary reply'},{role:'user',content:'Ordinary question 3'}]);
+  host.close();
+});

@@ -79,7 +79,9 @@ made in development. See [OpenRouter API](https://openrouter.ai/docs/api/api-ref
   current artifact/selection and validity before and after each provider stage.
   Only sanitized measured selection observations go to the model; the private
   receipt/token never does. This private-only focus does not generate a shared
-  correction draft or write anything to project history.
+  correction draft or write anything to project history. Its transient turn
+  text also does not enter later reusable model history, so an expired focus
+  cannot be implicitly reused in ordinary conversation.
 - A verified canonical shared selected object plus final transcript yields a private
   correction draft tied to that exact call turn. The user can explicitly
   choose **Save as shared requirement**; `preserveCorrection({confirmSharedRequirement:true})`
