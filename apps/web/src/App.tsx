@@ -41,7 +41,7 @@ import type {DesignCapability} from './owner-design-client';
 import {OwnerDesignPanel,StructuredDesignSurface} from './OwnerDesignPanel';
 type Panel = 'activity'|'requirements'|'agents'|'design'|'checkpoints'|null;
 // Public static builds never probe Core or surface a local credential field.
-const STAGING=import.meta.env.MODE==='staging';
+const STAGING=import.meta.env.MODE==='staging'||import.meta.env.MODE==='owner-review';
 const PUBLIC_FIXTURE=!STAGING&&import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
 function toHex(color:unknown):string{

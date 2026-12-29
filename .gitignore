@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-staging/
+dist-owner-review/
 build/
 coverage/
 .playwright/

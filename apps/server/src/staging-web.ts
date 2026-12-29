@@ -42,8 +42,9 @@ export class StagingWeb {
   #host:string;
   #csp:string;
   constructor(auth:Authenticator,directory:string){
-    if(auth.mode!=='external'||auth.provider!=='workos-authkit-staging'||!auth.browserOrigin||
-      typeof auth.assertRequest!=='function'||typeof auth.handleAuth!=='function')throw Error('Staging web requires the existing WorkOS staging authenticator');
+    if(auth.mode!=='external'||!['workos-authkit-staging','private-owner-review'].includes(auth.provider??'')||!auth.browserOrigin||
+      typeof auth.assertRequest!=='function'||typeof auth.handleAuth!=='function')throw Error('Staging web requires an explicit supported external authenticator');
+    const buildMode=auth.provider==='private-owner-review'?'owner-review':'workos-staging';
     const origin=new URL(auth.browserOrigin);
     if(origin.protocol!=='https:'||origin.origin!==auth.browserOrigin)throw Error('Staging web requires exact HTTPS origin');
     this.#host=origin.host;
@@ -51,7 +52,7 @@ export class StagingWeb {
     const root=resolve(directory);
     if(!isAbsolute(directory)||root!==directory||realpathSync(root)!==root||!lstatSync(root).isDirectory())throw Error('Staging web requires a canonical dedicated build directory');
     let manifest:unknown;try{manifest=JSON.parse(readRegular(join(root,MANIFEST),64*1024).toString('utf8'));}catch{throw Error('Invalid dedicated staging build manifest');}
-    if(!object(manifest)||!keys(manifest,['version','mode','files'])||manifest.version!==1||manifest.mode!=='workos-staging'||!Array.isArray(manifest.files)||manifest.files.length<3||manifest.files.length>MAX_FILES)
+    if(!object(manifest)||!keys(manifest,['version','mode','files'])||manifest.version!==1||manifest.mode!==buildMode||!Array.isArray(manifest.files)||manifest.files.length<3||manifest.files.length>MAX_FILES)
       throw Error('Missing dedicated WorkOS staging build manifest');
     const declarations=new Map<string,Entry>();
     for(const raw of manifest.files){
@@ -74,7 +75,7 @@ export class StagingWeb {
     };
     walk(root);
     const index=this.#assets.get('/index.html');
-    if(this.#assets.size!==declarations.size||!index||!index.bytes.toString('utf8').includes('name="merlin-build" content="workos-staging"')||
+    if(this.#assets.size!==declarations.size||!index||!index.bytes.toString('utf8').includes('name="merlin-build" content="'+buildMode+'"')||
       ![...this.#assets.keys()].some(x=>x.startsWith('/assets/')&&x.endsWith('.js'))||![...this.#assets.keys()].some(x=>x.startsWith('/assets/')&&x.endsWith('.css')))
       throw Error('Incomplete or incorrect WorkOS staging build');
   }

@@ -26,7 +26,7 @@ export interface Principal {
 }
 export interface Authenticator {
   mode: 'local-fixture' | 'external';
-  provider?: 'workos-authkit-staging';
+  provider?: 'workos-authkit-staging' | 'private-owner-review';
   /** Cookie-authenticated deployments require a fixed, exact same-origin ingress. */
   browserOrigin?: string;
   reauthorizeStreams?: boolean;
