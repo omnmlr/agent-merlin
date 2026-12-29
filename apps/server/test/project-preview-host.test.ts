@@ -83,3 +83,25 @@ test('reviewed point bridge is an explicitly derived immutable entry, bound to i
     assert.equal((await post('/focus',{...stale,manifestSha:'f'.repeat(64)})).status,400);
   }finally{await core.stop();store.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('reviewed derivative folds only known classic CSS/JS/image assets under exact script hashes',async()=>{
+  const {inlineReviewedSite}=await import('../src/project-preview-inline.ts');
+  const {createHash}=await import('node:crypto');
+  const assets=[
+    {path:'/index.html',bytes:Buffer.from('<!doctype html><html><head><link rel="stylesheet" href="site.css"></head><body><img src="picture.png"><button>Open</button><script src="site.js" defer></script></body></html>')},
+    {path:'/site.css',bytes:Buffer.from('button{width:180px;background-image:url("picture.png")}')},
+    {path:'/site.js',bytes:Buffer.from('document.querySelector("button").textContent="Ready";')},
+    {path:'/picture.png',bytes:Buffer.from([1,2,3,4])}
+  ];
+  const bridge='void 0;',derived=inlineReviewedSite('/index.html',assets,bridge).toString('utf8');
+  assert.match(derived,/<style>button\{width:180px/);
+  assert.match(derived,/data:image\/png;base64,AQIDBA==/);
+  assert.doesNotMatch(derived,/<script[^>]+src=|<link[^>]+rel="stylesheet"/);
+  const scriptHash=createHash('sha256').update(assets[2]!.bytes).digest('base64');
+  assert.ok(derived.includes("'sha256-"+scriptHash+"'"));
+  assert.match(derived,/connect-src 'none'/);
+  assert.match(derived,/media-src 'none'/);
+  assert.throws(()=>inlineReviewedSite('/index.html',assets.filter(f=>f.path!=='/site.css'),bridge),/Missing exact/);
+  assert.throws(()=>inlineReviewedSite('/index.html',assets.map(f=>f.path==='/site.css'?{...f,bytes:Buffer.from('@import "https://example.com/x.css";')}:f),bridge),/Unsupported reviewed stylesheet/);
+  assert.throws(()=>inlineReviewedSite('/index.html',assets.map(f=>f.path==='/index.html'?{...f,bytes:Buffer.from(f.bytes.toString().replace('src="site.js" defer','src="site.js" type="module"'))}:f),bridge),/non-classic/);
+});

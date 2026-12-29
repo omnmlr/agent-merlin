@@ -151,3 +151,15 @@ private handle and any outstanding focus request; new open, render, focus,
 close and expiry do likewise. A later private voice integration must
 revalidate this handle through the trusted callback at all provider stages
 and must never use it to approve a shared change.
+
+An opaque sandbox cannot rely on owner cookies for JS/CSS/image subrequests.
+The gesture-enabled derivative therefore folds only exact approved local
+classic body-end scripts, linked stylesheets and reviewed local image/poster
+resources into one self-contained HTML entry, with a restrictive intersecting
+meta CSP that permits only hashes of its exact inline script bodies. The
+original approved bundle remains unchanged for independent Chromium replay.
+External or missing script/style resources, module/async/head scripts,
+stylesheet imports, unreviewed URL resources and responsive srcset require
+an explicitly reviewed self-contained build instead of relaxing isolation.
+Fonts or audio/video playback are not admitted by this derivative, and
+non-fragment link navigation is suppressed in the single-entry frame.
