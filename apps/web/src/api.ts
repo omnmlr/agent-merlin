@@ -4,7 +4,7 @@ import { HttpVoiceHost,HttpReplyHost,HttpBufferedCallHost } from '@merlin/voice-
 import { WorkspacePreviewClient } from './preview-client.ts';
 import {OwnedProjectPreviewClient} from './owned-project-client.ts';
 import {parseReplyCapability} from './reply-capability.ts';
-import { ModelClient } from './model-client';
+import { ModelClient } from './model-client.ts';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';

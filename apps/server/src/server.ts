@@ -408,14 +408,17 @@ export function createCoreServer(options:CoreServerOptions) {
         }
         if(parts[5]==='disconnect'){responseJSON(res,200,ownerModel.disconnect(projectId,who,raw));return;}
         if(parts[5]==='cancel'){responseJSON(res,200,ownerModel.cancel(projectId,who,raw));return;}
+        const verify=(value:unknown)=>{
+          if(value!==null&&typeof value==='object'&&'kind' in value&&value.kind==='private-project-focus')return projectPreview?.verifyPrivateFocus(projectId,who,value)??null;
+          return verifyCanonicalSelection(projectId,value,surfaceId=>store.getSurface(projectId,surfaceId));
+        };
+        if(parts[5]==='confirm-action'){
+          responseJSON(res,200,await ownerModel.confirmAction(projectId,who,raw,verify,reauthorize));return;
+        }
         if(parts[5]==='reply'){
           const controller=new AbortController(),onClose=()=>{if(!res.writableEnded)controller.abort();};
           res.once('close',onClose);
           try{
-            const verify=(value:unknown)=>{
-              if(value!==null&&typeof value==='object'&&'kind' in value&&value.kind==='private-project-focus')return projectPreview?.verifyPrivateFocus(projectId,who,value)??null;
-              return verifyCanonicalSelection(projectId,value,surfaceId=>store.getSurface(projectId,surfaceId));
-            };
             const result=await ownerModel.reply(projectId,who,raw,verify,reauthorize,controller.signal);
             responseJSON(res,200,result);
           }finally{res.off('close',onClose);}

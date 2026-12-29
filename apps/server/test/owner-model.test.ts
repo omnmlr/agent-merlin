@@ -119,3 +119,42 @@ test('malformed large or tool-call provider output is never accepted; assistant 
     assert.equal((await host.reply('p',owner,turn(),noFocus,reauthorize)).reply,'Credential [redacted]');
   }finally{host.close();}
 });
+
+test('model selects only inert current-focus highlight, exact owner confirmation is one-use and revalidates scope',async()=>{
+  const focus={kind:'private-project-focus',token:'a'.repeat(32),nonce:'b'.repeat(32),requestId:'focus-a',manifestSha:'c'.repeat(64),revision:3};
+  const observed:Selection={projectId:'p',surfaceId:'site',objectId:'button',surfaceRevision:3,properties:{label:'OpenChess practice',x:12,y:30,width:180,height:44,visible:true,inViewport:true}};
+  let current:Selection|null=observed,now=Date.now(),requests=0,proposeValue:unknown={reply:'I did it',action:'highlight-selection'};
+  const verify=(raw:unknown)=>JSON.stringify(raw)===JSON.stringify(focus)?current:null;
+  const host=new OwnerModelHost({now:()=>now,fetch:async(_url,init)=>{
+    requests++;const body=JSON.parse(String(init?.body));const instruction=body.messages[0].content as string;
+    assert(!JSON.stringify(body).includes(focus.token));
+    assert(!('tools' in body));if(requests===1)assert(instruction.includes('highlight-selection'));
+    return fakeResult(JSON.stringify(proposeValue));
+  }});
+  try{
+    host.configure('p',owner,config);
+    const first=await host.reply('p',owner,turn('Highlight this button',focus),verify,reauthorize);
+    assert(first.proposal);assert.equal(first.proposal.kind,'highlight-selection');assert.equal(first.proposal.label,'OpenChess practice');assert(!first.reply.includes('I did it'));
+    assert.equal(requests,1);
+    await assert.rejects(host.confirmAction('p',owner,{proposalId:first.proposal.id,confirm:false},verify,reauthorize),assertCode('model_action_confirmation_required'));
+    await assert.rejects(host.confirmAction('p',outsider,{proposalId:first.proposal.id,confirm:true},verify,reauthorize),assertCode('model_action_stale'));
+    await assert.rejects(host.confirmAction('p',owner,{proposalId:first.proposal.id,confirm:true,action:'arbitrary'},verify,reauthorize),assertCode('unknown_field'));
+    const receipt=await host.confirmAction('p',owner,{proposalId:first.proposal.id,confirm:true},verify,reauthorize);
+    assert.equal(receipt.id,first.proposal.id);assert.equal(receipt.kind,'highlight-selection');assert.equal(receipt.focusRequestId,focus.requestId);assert.equal(receipt.label,'OpenChess practice');assert(!JSON.stringify(receipt).includes(focus.token));assert.equal(requests,1);
+    await assert.rejects(host.confirmAction('p',owner,{proposalId:first.proposal.id,confirm:true},verify,reauthorize),assertCode('model_action_stale'));
+    const second=await host.reply('p',owner,turn('Highlight again',focus),verify,reauthorize);assert(second.proposal);
+    current={...observed,properties:{...observed.properties,x:200}};
+    await assert.rejects(host.confirmAction('p',owner,{proposalId:second.proposal.id,confirm:true},verify,reauthorize),assertCode('model_focus_stale'));
+    current=observed;
+    const third=await host.reply('p',owner,turn('One more',focus),verify,reauthorize);assert(third.proposal);now=third.proposal.expiresAt+1;
+    await assert.rejects(host.confirmAction('p',owner,{proposalId:third.proposal.id,confirm:true},verify,reauthorize),assertCode('model_action_stale'));
+    // No arbitrary action arguments or selected-context-free proposals.
+    proposeValue={reply:'Unsupported',action:'highlight-selection',selector:'#anything'};
+    assert(!('proposal' in await host.reply('p',owner,turn('Highlight',focus),verify,reauthorize)));
+    proposeValue={reply:'Unsupported',action:'navigate'};
+    assert(!('proposal' in await host.reply('p',owner,turn('Navigate',focus),verify,reauthorize)));
+    proposeValue={reply:'Retain text only',action:'highlight-selection'};
+    assert(!('proposal' in await host.reply('p',owner,turn('Highlight'),verify,reauthorize)));
+    assert.equal(requests,6);
+  }finally{host.close();}
+});

@@ -15,7 +15,7 @@
     "pretest": "npm run build --workspace @merlin/evidence-runtime",
     "pretypecheck": "npm run build --workspace @merlin/evidence-runtime",
     "prebuild": "npm run build --workspace @merlin/evidence-runtime",
-    "test:browser:intent-evidence": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/intent-evidence-host.browser.ts test/project-preview-host.browser.ts",
+    "test:browser:intent-evidence": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/intent-evidence-host.browser.ts test/project-preview-host.browser.ts test/model-preview-action.browser.ts",
     "test:browser:orchestration": "npm run build --workspace @merlin/evidence-runtime && node --experimental-strip-types --test test/orchestration.browser.ts"
   },
   "dependencies": {
