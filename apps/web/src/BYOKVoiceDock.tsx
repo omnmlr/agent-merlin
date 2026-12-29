@@ -6,6 +6,7 @@ import {Icon} from './icons';
 
 type Props={
   mode:'provider'|'fixture';
+  action?:React.ReactNode;
   valid:()=>boolean;
   respond:(text:string,signal:AbortSignal)=>Promise<{reply:string}>;
   cancel:(signal:AbortSignal)=>Promise<unknown>;
@@ -61,6 +62,7 @@ export function BYOKVoiceDock(props:Props){
         {state.phase==='paused'&&state.reply&&<button className="text-button" type="button" onClick={()=>session.current?.replay()}>Replay reply</button>}
         <button className="button call-end" type="button" onClick={end}><Icon name="stop" size={14}/> End call</button>
       </div>
+      {props.action}
       {state.error&&<span className="call-save-error" role="status">{state.error}</span>}
       {(state.transcript||state.reply)&&<details className="buffered-transcript"><summary>Conversation</summary>{state.transcript&&<p><strong>You</strong> {state.transcript}</p>}{state.reply&&<p><strong>Merlin</strong> {state.reply}</p>}</details>}
     </>}

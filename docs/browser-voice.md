@@ -23,7 +23,7 @@ no automatic replay or retry is made when inference fails. Mute closes
 recognition. Hangup, page hiding, expired workspace scope or changed project
 close local capture and playback. Voice is bounded to at most ten minutes, 30
 local attempts and the server's lower configured allowance. The selected
-object is validated by Core. Voice conversation itself does not approve edits.
+object is validated by Core. Voice conversation itself does not approve edits. The model may suggest highlighting the exact current, independently verified owned-preview selection, but the highlight only appears after explicit user confirmation and a matching live Core receipt.
 
 If speech permission or playback fails, the visible pause controls allow
 explicit retry, replay or switching to typed conversation. Browser support and
