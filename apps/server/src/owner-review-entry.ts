@@ -22,7 +22,7 @@ export async function runHostedOwnerReview(stateDirectory:string){
   if(process.env.MERLIN_HOSTED_REVIEW_CONFIRMED!=='1')throw Error('Explicit operator-confirmed private Fly review required');
   process.umask(0o077);const state=privateDirectory(stateDirectory), lease=join(state,'.hosted-owner-review.lock');writeFileSync(lease,'active',{flag:'wx',mode:0o600});
   let core:ReturnType<typeof createCoreServer>|undefined,store:CoreStore|undefined,auth:ReturnType<typeof createHostedOwnerReviewAuthenticator>|undefined;let closing=false;
-  const shutdown=async()=>{if(closing)return;closing=true;auth?.revoke();try{await core?.stop();}finally{store?.close();try{unlinkSync(lease);}catch{}}};
+  const shutdown=async()=>{if(closing)return;closing=true;auth?.revoke();const hardStop=setTimeout(()=>process.exit(1),5_000);hardStop.unref();try{core?.server.closeAllConnections();await core?.stop();}finally{clearTimeout(hardStop);store?.close();try{unlinkSync(lease);}catch{}}};
   try{
     const descriptor=asObject(JSON.parse(readPrivate(join(state,'review.json'),16_384)));onlyKeys(descriptor,['version','origin','reviewId','bundleDirectory','manifestSha256','stagingRoot','chromiumPath','enableByok']);
     if(descriptor.version!==1||typeof descriptor.origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{1,120}\.sprites\.app$/.test(descriptor.origin)||typeof descriptor.reviewId!=='string'||typeof descriptor.manifestSha256!=='string'||! /^[a-f0-9]{64}$/.test(descriptor.manifestSha256)||typeof descriptor.enableByok!=='boolean')throw Error('Invalid exact private Fly review descriptor');

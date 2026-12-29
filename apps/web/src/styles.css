@@ -2542,3 +2542,10 @@ button[hidden],div[hidden],aside[hidden] {
   .app-shell:has(.save-call-direction):has(.buffered-transcript[open]),
   .app-shell:has(.buffered-call-dock.call-active [aria-label="Suggested preview action"]):has(.buffered-transcript[open]){--dock-space:350px}
 }
+
+/* Only the one-workspace hosted owner review has fixed Sign out in its mobile header.
+   Preserve the live status text for assistive technology without obscuring Merlin. */
+@media(max-width:640px){
+  .app-shell[data-hosted-owner-review=true] .header-actions .connection-chip {position:relative;min-width:18px;max-width:18px;gap:0;justify-content:center;padding-inline:0}
+  .app-shell[data-hosted-owner-review=true] .header-actions .connection-chip span:nth-child(2){display:block;position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+}

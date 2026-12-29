@@ -15,7 +15,10 @@ sufficient to open the workspace.
   stop. Review the official Sprites documentation for current ingress behavior.
 - Only when the owner is available and has explicitly approved the short live
   session, use that **existing** authenticated route. The exact HTTPS origin
-  must be the one that the owner's browser opens, without trailing slash.
+  must be the one that the owner's browser opens, without trailing slash. The
+  official Fly bearer can be forwarded to the app; this app does not treat
+  bearer tokens as owner login. Use the independently authenticated Fly
+  browser session and the one-time app code.
   Neither the source nor the owner code belongs in Git or in a URL.
 - Build the precise reviewed release with the locked dependencies and run
   `npm run build --workspace @merlin/evidence-runtime` and
@@ -50,8 +53,9 @@ sufficient to open the workspace.
   private local file preparation, not a web API.
 - The process consumes the hash file before binding, accepts at most five
   attempts during the first five minutes, consumes the code on first successful
-  login, stores only session hash in memory, and ends within ten minutes
-  (or earlier on operator SIGINT/SIGTERM). A restart requires independent
+  login, stores only session hash in memory, and revokes sessions within ten minutes
+  (or earlier on operator SIGINT/SIGTERM), closing active HTTP connections and allowing only five seconds
+  for graceful cleanup. A restart requires independent
   approval and a fresh code. Do not automatically relaunch it.
 - `enableByok` defaults to disabled operationally: explicit `false` avoids all
   model configuration. Only set true when owner-authorized BYOK testing is
