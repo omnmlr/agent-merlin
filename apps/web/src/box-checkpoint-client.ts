@@ -30,7 +30,12 @@ function evidence(value:unknown,c:Checkpoint,requestId:string,operation:'archive
     m.bytes!==c.size||m[operation==='archive-artifact'?'metadataVerified':'digestVerified']!==true)throw Error('Checkpoint receipt did not verify');
 }
 export class BoxCheckpointClient{
-  constructor(readonly projectId:string,private readonly token:string,private readonly request:typeof fetch){}
+  readonly projectId:string;
+  private readonly token:string;
+  private readonly request:typeof fetch;
+  constructor(projectId:string,token:string,request:typeof fetch){
+    this.projectId=projectId;this.token=token;this.request=request;
+  }
   private async call(path:string,body?:unknown,signal?:AbortSignal){
     const headers=new Headers({Accept:'application/json',...(body===undefined?{}:{'Content-Type':'application/json'})});
     if(this.token)headers.set('Authorization','Bearer '+this.token);
