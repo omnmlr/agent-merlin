@@ -33,7 +33,7 @@ function requireThat(value:unknown,msg:string):asserts value { if(!value) throw 
  * is recorded provenance, not proof of Git authenticity: host must verify
  * commit/build identity before constructing this object. */
 export function admitProjectOutput(approved:ApprovedProjectOutput,assets:readonly Asset[]) {
-  requireThat(typeof approved.sourceCommit==='string'&&/^[a-f0-9]{40,64}$/.test(approved.sourceCommit),'Invalid source revision');
+  requireThat(typeof approved.sourceCommit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(approved.sourceCommit),'Invalid source revision');
   parseId(approved.projectId);parseId(approved.surfaceId);parseRevision(approved.projectRevision);parseRevision(approved.revision);
   requireThat(typeof approved.title==='string'&&approved.title.length>0&&approved.title.length<=140,'Invalid preview title');
   requireThat(approved.files.length>0&&approved.files.length<=128&&approved.files.length===assets.length,'Unexpected output file count');

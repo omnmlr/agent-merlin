@@ -89,3 +89,28 @@ mobile-sized control, exact image digest, actual selection geometry, stale
 frame refusal, and live owner revocation. A real app can replace that review
 output only once the operator has provided and authorized its exact local
 build bytes; running against a different website is not equivalent evidence.
+
+### Real site in a local Core
+
+An opt-in `createCoreServer({ ..., projectPreview: config })` mode registers
+one reviewed, owner-scoped local build from host-provided bytes. Its dedicated
+private staging directory must be separate from the Core checkout. The
+`GET /api/projects/:id/project-preview` capability is disabled by default.
+An authenticated owner can `POST /open` (empty object) to obtain a path-scoped
+cookie and immutable HTML artifact URI. The actual approved HTML, CSS and
+assets are served through the existing publisher/CSP; reviewed classic
+local scripts are opt-in, never same-origin privileged, and outbound fetch,
+forms and nested frames stay disabled. This is intended for trusted local
+reviewed app code only, not arbitrary external or hostile sites. The mode is
+deliberately loopback-only and separate from managed/executable worker and
+staging hosts. The owner may `POST /close` (empty object) to revoke the
+ticket and evidence session.
+
+The actual app supports its native viewport scrolling/interactions. To
+inspect a specific point, `POST /render` with bounded viewport dimensions
+and display the returned private PNG, then `POST /select` with its exact
+digest and CSS coordinates. This fresh evidence frame is **not** a capture of
+an already-scrolled or mutated opaque iframe. Don't use a point drawn over a
+different page state as verified evidence. The existing reviewed correction
+path must independently authorize and verify any resulting candidate;
+no model, source edit or deployment is granted by this host.

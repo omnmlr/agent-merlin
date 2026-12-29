@@ -25,6 +25,7 @@ export { makeCounterFixture,counterFixtureActions } from './fixtures.ts';
 export { makeMessageFixture,messageFixtureActions } from './message-fixture.ts';
 export type * from './types.ts';
 export type { SponsorHostConfig, SponsorHostProject } from './sponsor-host.ts';
+export type { ProjectPreviewHostConfig } from './project-preview-host.ts';
 export type { WorkspacePreviewHostConfig } from './preview-host.ts';
 export type { IntentEvidenceHostConfig,IntentEvidenceProjectConfig,RegisteredSemanticTarget } from './intent-evidence-host.ts';
 export type { IntentEvidenceSource,IntentCapture,IntentCorrectionReceipt,IntentVerification } from './intent-evidence-contract.ts';
