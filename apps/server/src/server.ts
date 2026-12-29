@@ -14,6 +14,7 @@ export type { WorkerCapability, WorkerRegistration, OwnerRequest } from './worke
 export type { WorkspaceStatus } from './orchestration-host.ts';
 import { SponsorHost } from './sponsor-host.ts';
 import { WorkspacePreviewHost } from './preview-host.ts';
+import { ApprovedProjectRegistry } from './approved-project-registry.ts';
 import { ProjectPreviewHost, type ProjectPreviewHostConfig } from './project-preview-host.ts';
 import type { WorkspacePreviewHostConfig } from './preview-host.ts';
 import { IntentEvidenceHost } from './intent-evidence-host.ts';
@@ -50,6 +51,8 @@ export interface CoreServerOptions {
   previewHost?:WorkspacePreviewHostConfig;
   /** Dedicated local approved project preview; no arbitrary website or worker access. */
   projectPreview?:ProjectPreviewHostConfig;
+  /** Explicit operator-enrolled collection of owned immutable builds. */
+  projectPreviews?:readonly ProjectPreviewHostConfig[];
   /** Explicit controlled local browser evidence. Default disabled. */
   intentEvidence?:IntentEvidenceHostConfig;
   /** Explicit fixed local synthetic fixture only. Default disabled. */
@@ -160,10 +163,12 @@ export function createCoreServer(options:CoreServerOptions) {
   if(auth.browserOrigin&&(origins.size!==1||!origins.has(auth.browserOrigin)))throw new Error('Cookie authentication requires the exact configured same origin only');
   for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
   const hostedReview=auth.mode==='external'&&auth.provider==='private-owner-review';
-  if(hostedReview&&(!options.stagingWebDirectory||!options.projectPreview||options.sponsorHost||options.ownerDesign||options.actions?.size))throw Error('Hosted owner review requires dedicated reviewed web and project, no sponsor or design authority');
-  if(options.projectPreview&&(options.previewHost||(options.stagingWebDirectory&&!hostedReview)||options.intentEvidence||options.intelligenceFixture||options.managedAgents||options.orchestration||options.actions?.size))
+  if(options.projectPreview&&options.projectPreviews)throw Error('Choose one approved preview configuration form');
+  const approvedConfigs=options.projectPreviews??(options.projectPreview?[options.projectPreview]:[]);
+  if(hostedReview&&(!options.stagingWebDirectory||!approvedConfigs.length||options.sponsorHost||options.ownerDesign||options.actions?.size))throw Error('Hosted owner review requires dedicated reviewed web and project, no sponsor or design authority');
+  if(approvedConfigs.length&&(options.previewHost||(options.stagingWebDirectory&&!hostedReview)||options.intentEvidence||options.intelligenceFixture||options.managedAgents||options.orchestration||options.actions?.size))
     throw Error('Approved project preview needs a separate local Core with no executable worker, design or fixture authority');
-  const projectPreview=options.projectPreview?new ProjectPreviewHost(store,auth,options.projectPreview):null;
+  const projectPreview=approvedConfigs.length===1?new ProjectPreviewHost(store,auth,approvedConfigs[0]!):approvedConfigs.length?new ApprovedProjectRegistry(store,auth,approvedConfigs):null;
   const sponsors=(()=>{try{return options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost,projectPreview?(projectId,who,raw)=>projectPreview.verifyPrivateFocus(projectId,who,raw):undefined):null;}catch(error){void projectPreview?.close();throw error;}})();
   const previews=options.previewHost?new WorkspacePreviewHost(store,auth,managed,options.previewHost):null;
   // Evidence uses only durable managed preview pins; no generic URL or file renderer.
