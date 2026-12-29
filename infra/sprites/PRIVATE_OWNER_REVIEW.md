@@ -61,7 +61,7 @@ processes, verifies read-only admission and stops immediately. Optional exact
 test ports are accepted only on loopback (`--core-port 4878 --web-port 4812`).
 
 Connect a private review client to the loopback web port; for instance on a
-trusted operator terminal, `fly sprites proxy -o ORG -s SPRITE ...` according
+trusted operator terminal, `fly sprites proxy -o ORG -s SPRITE 4711` according
 to the official private proxy command. Do not register the fixture-auth web
 server as an external service. Open the normal web origin, choose **Connect**
 and supply the owner bearer locally through the private UI. The underlying
@@ -78,6 +78,12 @@ owner-ephemeral BYOK model route. The owner supplies their own supported key
 in the connected owner UI, not in the launcher or a shared browser fixture.
 No default key, paid fallback, public inference, or live-provider proof is
 implied. A restart clears the in-memory key; explicit reconnection is required.
+On a sealed Sprite, actual BYOK requests also require separately authorized
+host-egress for only the selected supported provider (`api.openai.com`,
+`openrouter.ai`, or `generativelanguage.googleapis.com`). Do not change the
+existing deny-all policy for a disconnected demo or enable wildcard Internet
+access. The operator must recheck the existing policy and budget because a
+policy change may restart the Sprite.
 Read-only model status can verify disconnected BYOK admission when an owned
 project already exists; a real successful response requires separate explicit
 owner key connection and actual provider execution.
