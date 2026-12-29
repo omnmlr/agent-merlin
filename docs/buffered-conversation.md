@@ -74,7 +74,13 @@ made in development. See [OpenRouter API](https://openrouter.ai/docs/api/api-ref
   call context go to the explicitly configured response model. The model is
   read-only: speech conversation is not approval to change code, dispatch an
   agent, or perform an external action.
-- A verified selected object plus final transcript yields a private
+- An optional trusted approved-project preview host may verify a private focus
+  receipt. The call revalidates the exact original opaque receipt, owner,
+  current artifact/selection and validity before and after each provider stage.
+  Only sanitized measured selection observations go to the model; the private
+  receipt/token never does. This private-only focus does not generate a shared
+  correction draft or write anything to project history.
+- A verified canonical shared selected object plus final transcript yields a private
   correction draft tied to that exact call turn. The user can explicitly
   choose **Save as shared requirement**; `preserveCorrection({confirmSharedRequirement:true})`
   atomically preserves only that visible transcript as the existing

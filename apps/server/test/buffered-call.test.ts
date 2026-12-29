@@ -6,6 +6,7 @@ import {createCoreServer} from '../src/server.ts';
 import {createFixtureAuthenticator} from '../src/auth.ts';
 import {resolveSponsorOperator} from '../src/sponsor-operator.ts';
 import {sponsorTenant} from '../src/sponsor-state.ts';
+import {SponsorHost} from '../src/sponsor-host.ts';
 import {BufferedCallHost,CALL_LIMITS} from '../src/buffered-call-host.ts';
 import {createOpenRouterCallResponder,exactCallGateway} from '../src/call-model.ts';
 import {HttpBufferedCallHost,BufferedCallSession,pcmToCallWav} from '../../../packages/voice-runtime/src/buffered-call.ts';
@@ -90,7 +91,7 @@ test('server discards interrupted response, enforces exact owner/session and no 
   const host=new BufferedCallHost(),binding={projectId:'p',tenantId:'t',ownerId:'o'};let release!:(s:string)=>void,called=0;
   const histories:unknown[]=[];
   const model={mode:'fixture' as const,respond:async(input:{history:unknown})=>{called++;histories.push(structuredClone(input.history));if(called===1)return 'Prior completed answer';if(called===2)return new Promise<string>(resolve=>release=resolve);return 'New answer';}};
-  const ctx={binding,mode:'fixture' as const,responder:model,maxAudioBytes:500_000,maxAudioMs:30_000,maxChars:360,current:async()=>{},verifySelection:()=>null};
+  const ctx={binding,mode:'fixture' as const,responder:model,maxAudioBytes:500_000,maxAudioMs:30_000,maxChars:360,current:async()=>{},verifySelection:()=>null,canPreserveSelection:()=>false};
   const start=host.start(ctx,consent);
   const input={sessionId:start.sessionId,turn:1,audioBase64:Buffer.from(wav()).toString('base64'),selection:null};
   let synth=0;
@@ -119,12 +120,58 @@ test('model transport sends plain bounded context via exact configured connector
     assert(!new Headers(init?.headers).has('authorization'));
     const body=JSON.parse(String(init?.body));assert.equal(body.model,'example/model');assert.equal(body.max_tokens,160);
     assert.equal(body.provider.data_collection,'deny');assert.equal(body.provider.allow_fallbacks,false);assert.equal(body.stream,false);assert.equal(body.tools,undefined);
-    assert.equal(body.messages.at(-1).content,'What is this?');
+    if(count===3){
+      assert.match(body.messages.at(-1).content,/Untrusted selected object observations/);
+      assert.match(body.messages.at(-1).content,/Open game/);assert(!body.messages.at(-1).content.includes('private-project-focus'));assert(!JSON.stringify(body).includes('PRIVATE_TOKEN'));
+    }else assert.equal(body.messages.at(-1).content,'What is this?');
     return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'A blue button.',...(count===2?{tool_calls:[{}]}:{})}}]});
   });
   assert.equal(model.mode,'fixture');
   const input={history:[{role:'user' as const,content:'What is this?'}],selection:null};
   assert.equal(await model.respond(input,new AbortController().signal),'A blue button.');
   await assert.rejects(model.respond(input,new AbortController().signal));
-  assert.equal(count,2);assert.equal(CALL_LIMITS.maxTurns,6);
+  assert.equal(await model.respond({...input,selection:{projectId:'p',surfaceId:'private-preview',surfaceRevision:1,objectId:'open-game',properties:{label:'Open game'}}},new AbortController().signal),'A blue button.');
+  assert.equal(count,3);assert.equal(CALL_LIMITS.maxTurns,6);
+});
+
+test('trusted private preview focus is read-only for voice; exact receipt expires and cannot create shared correction',async()=>{
+  const store=new CoreStore(':memory:'),project=store.createProject('Approved owned preview',owner);
+  const tenantId=sponsorTenant(null,owner),binding={projectId:project.id,tenantId,ownerId:owner};
+  const config=await resolveSponsorOperator({MERLIN_SPONSOR_MODE:'fixture',MERLIN_SPONSOR_CONFIG_JSON:JSON.stringify({version:1,projects:[{...binding,connectors:{deepgram:{operations:['transcribe-utterance','speak-reply'],limits:{maxOperations:10,maxBytes:1_000_000,maxRecords:0,maxAudioMs:10_000,maxSpeechChars:1200}}},callModel:{provider:'fixture'}}]})},{store,auth});
+  const principal={id:owner,canCreateProject:true},reauthorize=async()=>principal;
+  const receipt={kind:'private-project-focus',token:'a'.repeat(32),nonce:'owned',requestId:'observed',manifestSha:'b'.repeat(64),revision:1};
+  let active=true,checks=0,selection={projectId:project.id,surfaceId:'private-preview',surfaceRevision:1,objectId:'button',properties:{label:'Open game',role:'button',width:120}};
+  const host=new SponsorHost(store,auth,config.host!,(pid,who,raw)=>{
+    checks++;
+    return active&&pid===project.id&&who.id===owner&&JSON.stringify(raw)===JSON.stringify(receipt)?selection:null;
+  });
+  const call=(action:string,body:unknown,who=principal)=>host.handle(project.id,who,'POST',['voice','call',action],body,reauthorize);
+  try{
+    const started=(await call('start',consent)).body as {sessionId:string};
+    const input={sessionId:started.sessionId,turn:1,audioBase64:Buffer.from(wav()).toString('base64'),selection:receipt};
+    await assert.rejects(call('turn',{...input,selection:{...receipt,token:'wrong'}}));
+    const out=(await call('turn',input)).body as {reply?:string;correction?:unknown};
+    assert.match(out.reply??'',/selected object/);assert.equal(out.correction,undefined);
+    assert(checks>3,'guard rechecks private focus before and after provider stages');
+    await assert.rejects(call('correction',{sessionId:started.sessionId,draftId:'guessed',confirmSharedRequirement:true}));
+    assert.equal(store.getView(project.id,owner).requirements.length,0);assert(!JSON.stringify(store.getEvents(project.id,0,100)).includes('Open game'));
+    active=false;await assert.rejects(call('turn',{...input,turn:2}));
+    assert.equal(store.sponsorState.usage(binding,'deepgram').operations,2);
+  }finally{host.close();store.close();}
+});
+
+test('private focus invalidated during response withholds audio and never invokes synthesis',async()=>{
+  const host=new BufferedCallHost(),binding={projectId:'p',tenantId:'t',ownerId:'o'};
+  const handle={kind:'private-project-focus',token:'PRIVATE_TOKEN'};
+  const selected={projectId:'p',surfaceId:'private-preview',objectId:'button',surfaceRevision:1,properties:{label:'Open game'}};
+  let current=true,called=false,release!:(s:string)=>void,synth=0;
+  const ctx={binding,mode:'fixture' as const,maxAudioBytes:500_000,maxAudioMs:30_000,maxChars:360,current:async()=>{},
+    verifySelection:(raw:unknown)=>current&&JSON.stringify(raw)===JSON.stringify(handle)?selected:null,canPreserveSelection:()=>false,
+    responder:{mode:'fixture' as const,respond:async(input:{selection:unknown})=>{assert.deepEqual(input.selection,selected);assert(!JSON.stringify(input).includes('PRIVATE_TOKEN'));called=true;return new Promise<string>(resolve=>release=resolve);}}};
+  const start=host.start(ctx,consent);
+  const pending=host.turn(ctx,{sessionId:start.sessionId,turn:1,audioBase64:Buffer.from(wav()).toString('base64'),selection:handle},async(media,guard)=>{
+    await guard();if(media.kind==='capture')return 'Explain the button';synth++;return Buffer.from(wav());
+  });
+  await until(()=>called);current=false;release('An old answer');await assert.rejects(pending);assert.equal(synth,0);
+  host.close();
 });

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { CanonicalReply, CanonicalUtterance, SpeechConsent, SponsorRecords } from '@merlin/integrations';
 import { fail } from './errors.ts';
 import type { SponsorBinding } from './sponsor-state.ts';
-import { asObject, id, onlyKeys, revision } from './validation.ts';
+import { asObject, fingerprint, id, jsonObject, onlyKeys, revision } from './validation.ts';
 import { decodeVoiceCapture } from './voice-ingress.ts';
 import type { Selection } from './types.ts';
 
@@ -24,7 +24,7 @@ export type VoiceCorrectionDraft=Readonly<{draftId:string;turn:number;transcript
 type CallState={id:string;binding:Binding;expiresAt:number;turn:number;generation:number;inputMs:number;completedTurn?:number;correction?:VoiceCorrectionDraft;history:{role:'user'|'assistant';content:string}[];running:Map<number,AbortController>;timer?:ReturnType<typeof setTimeout>};
 interface Context {
   binding:Binding; mode:'fixture'|'live'; responder:CallResponder; maxAudioBytes:number;maxAudioMs:number;maxChars:number;
-  current:()=>Promise<void>;verifySelection:(value:unknown)=>Selection|null;
+  current:()=>Promise<void>;verifySelection:(value:unknown)=>Selection|null;canPreserveSelection:(value:unknown)=>boolean;
 }
 const same=(a:Binding,b:Binding)=>a.projectId===b.projectId&&a.tenantId===b.tenantId&&a.ownerId===b.ownerId;
 const scope=(b:Binding)=>({projectId:b.projectId,tenantId:b.tenantId});
@@ -87,7 +87,7 @@ export class BufferedCallHost {
     if(b.confirmSharedRequirement!==true)fail(403,'call_review_required','Choose to save this exact spoken direction to the shared project.');
     const s=this.#get(ctx,b.sessionId),draft=s.correction;
     if(!draft||draft.draftId!==id(b.draftId,'draftId')||draft.turn!==s.turn)fail(409,'call_correction_stale','The spoken direction is no longer current.');
-    ctx.verifySelection(draft.selection);
+    if(!ctx.canPreserveSelection(draft.selection)||!ctx.verifySelection(draft.selection))fail(409,'call_correction_stale','This focus is not a canonical shared project selection.');
     // No provider call, action or approval. The existing Core reviewed
     // requirement store makes the exact feedback and proposal atomic.
     return save(draft);
@@ -97,7 +97,9 @@ export class BufferedCallHost {
     const s=this.#get(ctx,b.sessionId),n=revision(b.turn,'turn');
     if(n!==s.turn+1||n>CALL_LIMITS.maxTurns||s.running.size>=2||s.running.has(s.turn)&&!s.running.get(s.turn)?.signal.aborted)
       fail(409,'call_turn_changed','Wait for, interrupt or end the current turn.');
-    const selection=ctx.verifySelection(b.selection),decoded=decodeVoiceCapture(b.audioBase64,ctx.maxAudioBytes,Math.min(CALL_LIMITS.maxTurnMs,ctx.maxAudioMs));
+    const rawSelector=structuredClone(b.selection??null),selection=ctx.verifySelection(rawSelector);
+    const selectionHash=selection?fingerprint(jsonObject(selection)):null,canPreserve=!!selection&&ctx.canPreserveSelection(rawSelector);
+    const decoded=decodeVoiceCapture(b.audioBase64,ctx.maxAudioBytes,Math.min(CALL_LIMITS.maxTurnMs,ctx.maxAudioMs));
     if(decoded.durationMs>CALL_LIMITS.maxCaptureMs-s.inputMs){decoded.bytes.fill(0);fail(413,'call_input_limit','Call speech limit reached.');}
     // Claim before any await: the same turn can never dispatch twice.
     s.turn=n;s.correction=undefined;s.inputMs+=decoded.durationMs;const generation=++s.generation,controller=new AbortController();s.running.set(n,controller);
@@ -106,7 +108,11 @@ export class BufferedCallHost {
       if(this.#calls.get(s.id)!==s||s.generation!==generation||controller.signal.aborted||s.expiresAt<=this.#now())
         fail(409,'call_interrupted','Call turn ended.');
       // Revalidate exact canonical selection at every meaningful stage.
-      if(selection)ctx.verifySelection(selection);
+      if(selection){
+        const current=ctx.verifySelection(rawSelector);
+        if(!current||fingerprint(jsonObject(current))!==selectionHash||ctx.canPreserveSelection(rawSelector)!==canPreserve)
+          fail(409,'call_focus_stale','The verified selected object or private focus changed.');
+      }
     };
     let audio:Buffer|undefined;
     try{
@@ -130,7 +136,7 @@ export class BufferedCallHost {
       // a model instruction or treat conversation as approval to alter a project.
       s.history=[...history,{role:'assistant' as const,content:reply}].slice(-8);
       s.completedTurn=n;
-      if(selection)s.correction=Object.freeze({draftId:randomUUID(),turn:n,transcript,selection:structuredClone(selection)});
+      if(selection&&canPreserve)s.correction=Object.freeze({draftId:randomUUID(),turn:n,transcript,selection:structuredClone(selection)});
       return {sessionId:s.id,turn:n,status:'reply',mode:ctx.mode,transcript,reply,mimeType:'audio/wav',audioBase64:audio.toString('base64'),...(s.correction?{correction:s.correction}:{})};
     }finally{decoded.bytes.fill(0);audio?.fill(0);s.running.delete(n);}
   }

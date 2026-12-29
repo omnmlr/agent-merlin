@@ -1,3 +1,4 @@
+import { parseSelection } from '@merlin/protocol';
 import { createHash } from 'node:crypto';
 import { IntegrationError,SponsorBudget,SponsorWorkflows } from '@merlin/integrations';
 import type { SponsorAuthorization,SponsorEvidence,SponsorLimit,SponsorPolicy,SponsorUsage,SponsorWorkflowsConfig,SponsorRecords,WorkflowAdmission } from '@merlin/integrations';
@@ -5,8 +6,8 @@ import { CoreError,fail } from './errors.ts';
 import type { CoreStore } from './store.ts';
 import { sponsorTenant } from './sponsor-state.ts';
 import type { SponsorBinding,SponsorState } from './sponsor-state.ts';
-import type { Authenticator,Principal } from './types.ts';
-import { asObject,id,onlyKeys,revision,str } from './validation.ts';
+import type { Authenticator,Principal,Selection } from './types.ts';
+import { asObject,id,isObject,onlyKeys,protocolBoundary,revision,str } from './validation.ts';
 import { hasOperatorFixtureReplyCapability,hasOperatorLiveReplyCapability,hasOperatorBufferedCallCapability } from './sponsor-operator.ts';
 import { FIXTURE_REPLY_AUDIO_BYTES,FIXTURE_REPLY_AUDIO_MS } from './sponsor-operator-fixture.ts';
 import { decodeVoiceCapture,voiceCaptureJsonLimit,VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts';
@@ -20,6 +21,9 @@ const sha=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('
 type Providers='box'|'pinecone'|'deepgram';
 const providers=['box','pinecone','deepgram'] as const;
 type Reauthorize=()=>Promise<Principal>;
+/** Optional trusted owner-only approved-project preview boundary. Its receipt
+ * is never interpreted as a canonical shared surface or a write approval. */
+export type TrustedPrivateFocusVerifier=(projectId:string,who:Principal,rawSelector:unknown)=>Selection|null;
 export interface SponsorHostProject {
   projectId:string;ownerId:string;
   connectors:SponsorWorkflowsConfig['connectors'];
@@ -88,12 +92,13 @@ export class SponsorHost {
   #now:()=>number;
   #state:SponsorState;
   #calls:BufferedCallHost;
-  constructor(core:CoreStore,auth:Authenticator,config:SponsorHostConfig){
+  readonly #privateFocus?:TrustedPrivateFocusVerifier;
+  constructor(core:CoreStore,auth:Authenticator,config:SponsorHostConfig,privateFocus?:TrustedPrivateFocusVerifier){
     this.core=core;const mode=config.mode;
     if(mode!=='fixture'&&mode!=='live')throw new Error('Explicit sponsor host mode required');
     if(mode==='fixture'&&auth.mode!=='local-fixture'||mode==='live'&&auth.mode!=='external')throw new Error('Sponsor host mode does not match authentication mode');
     if(typeof config.authorize!=='function')throw new Error('Sponsor host needs explicit operation authorization policy');
-    this.#mode=mode;this.#policy=config.authorize;this.#now=config.now??Date.now;this.#state=core.sponsorState;this.#calls=new BufferedCallHost(this.#now);
+    this.#mode=mode;this.#policy=config.authorize;this.#now=config.now??Date.now;this.#state=core.sponsorState;this.#calls=new BufferedCallHost(this.#now);this.#privateFocus=privateFocus;
     for(const item of config.projects){
       const projectId=id(item.projectId,'project'),ownerId=id(item.ownerId,'owner'),projectScope=core.projectScope(projectId);
       if(this.mode==='live'&&!projectScope)throw new Error('Live sponsors need a verified tenant-scoped project');
@@ -204,8 +209,19 @@ export class SponsorHost {
     if(path.startsWith('voice/call/')&&method==='POST'){
       if(!p.callResponder)fail(503,'call_unavailable','No authorized conversation host is connected.');
       const available=()=>{const u=this.#state.usage(b,'deepgram'),l=p.limits.deepgram;return p.caps.audioMs!>=80&&p.caps.audioBytes!>=2604&&l.maxOperations-u.operations>=2&&l.maxAudioMs-u.audioMs>=80&&l.maxSpeechChars-u.speechChars>0;};
+      const privateSelector=(raw:unknown)=>isObject(raw)&&raw.kind==='private-project-focus';
+      const canonical=(raw:unknown)=>verifyCanonicalSelection(projectId,raw,s=>this.core.getSurface(projectId,s));
       const call={binding:b,mode:this.mode,responder:p.callResponder,maxAudioBytes:p.caps.audioBytes!,maxAudioMs:p.caps.audioMs!,maxChars:p.caps.speechChars??600,
-        current:()=>this.#fresh(p,who,reauthorize),verifySelection:(raw:unknown)=>verifyCanonicalSelection(projectId,raw,s=>this.core.getSurface(projectId,s))};
+        current:()=>this.#fresh(p,who,reauthorize),
+        verifySelection:(raw:unknown)=>{
+          if(!privateSelector(raw))return canonical(raw);
+          const focus=this.#privateFocus?.(projectId,who,raw);
+          if(!focus)fail(409,'call_focus_stale','The private preview focus is no longer current.');
+          const selected=protocolBoundary(parseSelection,focus,'private project focus');
+          if(selected.projectId!==projectId)fail(403,'call_focus_scope','The private preview focus belongs to another project.');
+          return selected;
+        },
+        canPreserveSelection:(raw:unknown)=>!privateSelector(raw)&&canonical(raw)!==null};
       if(path==='voice/call/start'){if(!available())fail(403,'call_budget_exhausted','Call allowance exhausted.');return {status:201,body:this.#calls.start(call,raw)};}
       if(path==='voice/call/interrupt')return {status:200,body:this.#calls.interrupt(call,raw)};
       if(path==='voice/call/stop')return {status:200,body:this.#calls.stop(call,raw)};
