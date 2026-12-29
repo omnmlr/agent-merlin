@@ -159,7 +159,9 @@ export function createCoreServer(options:CoreServerOptions) {
   const origins=new Set(options.allowedOrigins??(auth.browserOrigin?[auth.browserOrigin]:fixtureMode?['http://localhost:5173','http://127.0.0.1:5173']:[]));
   if(auth.browserOrigin&&(origins.size!==1||!origins.has(auth.browserOrigin)))throw new Error('Cookie authentication requires the exact configured same origin only');
   for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
-  if(options.projectPreview&&(options.previewHost||options.stagingWebDirectory||options.intentEvidence||options.intelligenceFixture||options.managedAgents||options.orchestration||options.actions?.size))
+  const hostedReview=auth.mode==='external'&&auth.provider==='private-owner-review';
+  if(hostedReview&&(!options.stagingWebDirectory||!options.projectPreview||options.sponsorHost||options.ownerDesign||options.actions?.size))throw Error('Hosted owner review requires dedicated reviewed web and project, no sponsor or design authority');
+  if(options.projectPreview&&(options.previewHost||(options.stagingWebDirectory&&!hostedReview)||options.intentEvidence||options.intelligenceFixture||options.managedAgents||options.orchestration||options.actions?.size))
     throw Error('Approved project preview needs a separate local Core with no executable worker, design or fixture authority');
   const projectPreview=options.projectPreview?new ProjectPreviewHost(store,auth,options.projectPreview):null;
   const sponsors=(()=>{try{return options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost,projectPreview?(projectId,who,raw)=>projectPreview.verifyPrivateFocus(projectId,who,raw):undefined):null;}catch(error){void projectPreview?.close();throw error;}})();
@@ -198,7 +200,7 @@ export function createCoreServer(options:CoreServerOptions) {
     id(result.id,'authenticated subject');
     if(result.authScope!==undefined)id(result.authScope,'authenticated tenant scope');
     if(result.roleCeiling!==undefined&&!ALL_ROLES.includes(result.roleCeiling))fail(401,'unauthenticated','Provider role is invalid');
-    if(auth.provider==='workos-authkit-staging'&&(!result.authScope||!result.roleCeiling))fail(401,'unauthenticated','Provider scope is invalid');
+    if(auth.provider&&(!result.authScope||!result.roleCeiling))fail(401,'unauthenticated','Provider scope is invalid');
     return result;
   }
   function requireProjectRole(projectId:string,who:Principal,roles:readonly Role[]):Role{
@@ -292,7 +294,7 @@ export function createCoreServer(options:CoreServerOptions) {
       if(previews&&await previews.serve(req,res))return;
       if(projectPreview){
         const addr=req.socket.remoteAddress,local=req.socket.localAddress;
-        if(![addr,local].every(value=>value==='127.0.0.1'||value==='::1'||value==='::ffff:127.0.0.1'))
+        if(!hostedReview&&![addr,local].every(value=>value==='127.0.0.1'||value==='::1'||value==='::ffff:127.0.0.1'))
           fail(403,'project_preview_loopback_only','Approved local preview requires a loopback connection');
         if(await projectPreview.serve(req,res))return;
       }

@@ -22,15 +22,16 @@ function read(root:string,path:string,max:number):Buffer{
     return bytes;
   }finally{closeSync(fd);}
 }
-export function resolveApprovedProjectPreview(env:Readonly<Record<string,string|undefined>>,context:{store:CoreStore;auth:Authenticator}):ProjectPreviewHostConfig|undefined{
+export function resolveApprovedProjectPreview(env:Readonly<Record<string,string|undefined>>,context:{store:CoreStore;auth:Authenticator;hostedOwner?:{id:string;authScope:string}}):ProjectPreviewHostConfig|undefined{
   if(!keys.some(k=>env[k]!==undefined))return undefined;
-  if(context.auth.mode!=='local-fixture'||keys.some(k=>!env[k]))throw Error('Complete approved preview configuration requires explicit local owner mode');
+  const hosted=context.auth.mode==='external'&&context.auth.provider==='private-owner-review'&&context.hostedOwner!==undefined;
+  if((context.auth.mode!=='local-fixture'&&!hosted)||keys.some(k=>!env[k]))throw Error('Complete approved preview configuration requires an explicit supported owner mode');
   const value=(key:typeof keys[number])=>env[key]!;
   const root=value(keys[0]),manifestHash=value(keys[1]),projectId=id(value(keys[2]),'approved project'),rawRevision=value(keys[3]);
   if(!isAbsolute(root)||realpathSync(root)!==root||!lstatSync(root).isDirectory()||!digest(manifestHash)||!/^\d+$/.test(rawRevision))throw Error('Invalid approved preview directory, manifest digest or revision');
-  const projectRevision=Number(rawRevision),project=context.store.getProject(projectId),ownerId='fixture-owner';
+  const projectRevision=Number(rawRevision),project=context.store.getProject(projectId),ownerId=hosted?context.hostedOwner!.id:'fixture-owner',ownerScope=hosted?context.hostedOwner!.authScope:null;
   context.store.requireRole(projectId,ownerId,['owner']);
-  if(context.store.projectScope(projectId)!==null||!Number.isSafeInteger(projectRevision)||project.revision!==projectRevision)throw Error('Approved preview requires exact current project revision and owner');
+  if(context.store.projectScope(projectId)!==ownerScope||!Number.isSafeInteger(projectRevision)||project.revision!==projectRevision)throw Error('Approved preview requires exact current project revision and owner');
   const manifestBytes=read(root,'/review-manifest.json',64*1024);
   if(sha(manifestBytes)!==manifestHash)throw Error('Approved preview manifest digest mismatch');
   const manifest=asObject(JSON.parse(manifestBytes.toString('utf8')));
@@ -43,6 +44,7 @@ export function resolveApprovedProjectPreview(env:Readonly<Record<string,string|
   if(!Array.isArray(replay)||replay.length>64||new Set(replay).size!==replay.length||replay.some(v=>typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(v)))throw Error('Invalid reviewed click vocabulary');
   const approved={projectId,surfaceId:'approved-site-preview',title:project.title,sourceCommit:manifest.sourceCommit,entry:manifest.entry,revision:Number(manifest.revision),projectRevision,files};
   admitProjectOutput(approved,assets);
-  return {ownerId,approved,assets,stagingRoot:value(keys[5]),canvasOrigin:value(keys[4]),allowReviewedScripts:true,allowPointBridge:true,replayClickIds:replay as string[],...(env.CHROMIUM_PATH?{chromiumPath:env.CHROMIUM_PATH}:{})};
+  const pointBridge=!hosted||!!env.CHROMIUM_PATH;
+  return {ownerId,...(ownerScope?{ownerScope}:{}),approved,assets,stagingRoot:value(keys[5]),canvasOrigin:value(keys[4]),allowReviewedScripts:true,allowPointBridge:pointBridge,replayClickIds:pointBridge?replay as string[]:[],...(env.CHROMIUM_PATH?{chromiumPath:env.CHROMIUM_PATH}:{})};
 }
 
