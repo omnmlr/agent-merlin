@@ -28,12 +28,9 @@ try{
   const boot=await fetch(coreOrigin+'/api/projects/'+project.id+'/fixture/bootstrap-message',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});
   assert.equal(boot.status,201);
   web=await preview({root:fileURLToPath(new URL('../',import.meta.url)),configFile:false,preview:{host:'127.0.0.1',port,strictPort:true,proxy:{'/api':{target:coreOrigin,ws:true,changeOrigin:false}}}});
-  // The local trusted-only fixture may use the preinstalled lambda browser.
-  // CI continues to use the protected sandboxed Chromium executable.
-  const trustedFixture=process.env.MERLIN_LOCAL_CHROME_FIXTURE==='1';
   const errors=[],external=[];
   for(const [name,viewport] of [['desktop',{width:1440,height:900}],['mobile',{width:390,height:844}]]){
-    browser=await chromium.launch({headless:true,chromiumSandbox:!trustedFixture,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),...(trustedFixture?{args:['--no-sandbox','--single-process','--disable-dev-shm-usage']}: {})});
+    browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
     const ctx=await browser.newContext({viewport,isMobile:name==='mobile',hasTouch:name==='mobile'});
     await ctx.addInitScript(()=>{
       const captures=[],spoken=[];

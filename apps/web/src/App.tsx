@@ -10,7 +10,8 @@ import { VoicePanel } from './VoicePanel';
 import { BufferedCallDock } from './BufferedCallDock';
 import {BYOKVoiceDock} from './BYOKVoiceDock';
 import {browserVoicePlatform} from './browser-voice-session';
-import type {ModelClient,ModelStatus} from './model-client';
+import type {ModelClient,ModelStatus,ModelActionProposal,ModelActionReceipt} from './model-client';
+import {ModelActionConfirmation} from './ModelActionConfirmation';
 import {ModelSettings} from './ModelSettings';
 import type {HttpBufferedCallHost} from '@merlin/voice-runtime';
 import { callReducer, idleCall, callRehearsalAllowed } from './call-rehearsal';
@@ -125,6 +126,9 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [modelOpen,setModelOpen]=useState(false);
   const [modelStatus,setModelStatus]=useState<ModelStatus|null>(null);
   const [modelTextReply,setModelTextReply]=useState<{text:string;mode:'provider'|'fixture'}|null>(null);
+  const [actionProposal,setActionProposal]=useState<{client:ModelClient;proposal:ModelActionProposal;focus:PrivateProjectFocus;epoch:number}|null>(null);
+  const [highlightFocus,setHighlightFocus]=useState<PrivateProjectFocus|null>(null);
+  const actionProposalRef=useRef(actionProposal);actionProposalRef.current=actionProposal;
   const [modelSending,setModelSending]=useState(false);
   const modelPending=useRef<{controller:AbortController;client:ModelClient}|null>(null);
   const cancelModelText=()=>{const pending=modelPending.current;modelPending.current=null;
@@ -180,7 +184,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const callActive=!!bufferedCall||!!byokVoice||scopedCallActive||simulatedCallActive;
   const modelClient=useMemo(()=>client instanceof HttpWorkspace&&snapshot?.role==='owner'&&status==='live'?client.modelClient(snapshot.project.id):null,[client,snapshot?.project.id,snapshot?.role,status]);
   useEffect(()=>{
-    setModelOpen(false);setModelStatus(null);setModelTextReply(null);cancelModelText();
+    setModelOpen(false);setModelStatus(null);setModelTextReply(null);setActionProposal(null);setHighlightFocus(null);cancelModelText();
     if(!modelClient)return;
     const controller=new AbortController();
     void modelClient.status(controller.signal).then(result=>{if(!controller.signal.aborted)setModelStatus(result);}).catch(()=>{});
@@ -197,10 +201,20 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [ownedOpen,setOwnedOpen]=useState<{client:OwnedProjectPreviewClient;projectId:string;revision:number}|null>(null);
   const [ownedBridge,setOwnedBridge]=useState(false),privateFocus=useRef<PrivateProjectFocus|null>(null);
   const ownedProjectCurrent=()=>!!ownedOpen&&ownedOpen.client===ownedPreviewClient&&latestClient.current===client&&snapRef.current?.project.id===ownedOpen.projectId&&snapRef.current?.project.revision===ownedOpen.revision&&snapRef.current?.role==='owner'&&voiceLink.current==='live';
+  const samePrivateFocus=(a:PrivateProjectFocus|null,b:PrivateProjectFocus|null)=>!!a&&!!b&&a.token===b.token&&a.nonce===b.nonce&&a.requestId===b.requestId&&a.manifestSha===b.manifestSha&&a.revision===b.revision;
+  const currentActionValid=()=>!!actionProposal&&actionProposalRef.current===actionProposal&&actionProposal.client===modelClient&&actionProposal.epoch===epoch.current&&ownedProjectCurrent()&&samePrivateFocus(privateFocus.current,actionProposal.focus)&&Date.now()<actionProposal.proposal.expiresAt;
+  const presentAction=(proposal:ModelActionProposal|undefined,focus:PrivateProjectFocus|null,sourceClient:ModelClient,run:number)=>{
+    if(proposal&&focus&&run===epoch.current&&ownedProjectCurrent()&&samePrivateFocus(focus,privateFocus.current))setActionProposal({client:sourceClient,proposal,focus,epoch:run});
+  };
+  const confirmHighlight=(receipt:ModelActionReceipt)=>{
+    const f=privateFocus.current;
+    if(!currentActionValid()||!f||receipt.kind!=='highlight-selection'||receipt.id!==actionProposal?.proposal.id||receipt.focusRequestId!==f.requestId||receipt.manifestSha!==f.manifestSha||receipt.revision!==f.revision||receipt.nonce!==f.nonce)return;
+    setHighlightFocus(f);setActionProposal(null);
+  };
   const ownedAvailable=!!snapshot&&!!ownedPreviewClient&&ownedDiscovery?.client===ownedPreviewClient&&ownedDiscovery.projectId===snapshot.project.id&&ownedDiscovery.revision===snapshot.project.revision&&ownedDiscovery.enabled&&status==='live'&&snapshot.role==='owner';
   const ownedActive=!!ownedOpen&&ownedAvailable&&ownedProjectCurrent();
   useEffect(()=>{
-    setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setOwnedDiscovery(null);
+    setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);setOwnedDiscovery(null);
     if(!ownedPreviewClient||status!=='live'||snapshot?.role!=='owner')return;
     const controller=new AbortController(),projectId=snapshot.project.id,revision=snapshot.project.revision;
     void ownedPreviewClient.enabled(projectId,controller.signal).then(enabled=>{if(!controller.signal.aborted)setOwnedDiscovery({client:ownedPreviewClient,projectId,revision,enabled});});
@@ -237,14 +251,14 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   useEffect(()=>{if(!designCap)setPanel(old=>old==='design'?null:old);},[designCap]);
 
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
-  const closeVoice=()=>{voiceScope.current=null;bufferedStop.current?.();bufferedStop.current=null;setBufferedCall(null);setByokVoice(null);setBufferedPresence(null);setVoiceChecking(false);setVoiceOpen(false);setVoicePresence(null);};
+  const closeVoice=()=>{voiceScope.current=null;bufferedStop.current?.();bufferedStop.current=null;setBufferedCall(null);setByokVoice(null);setActionProposal(null);setBufferedPresence(null);setVoiceChecking(false);setVoiceOpen(false);setVoicePresence(null);};
   const currentVoiceScope=()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId&&snapRef.current?.role===scope.role;};
   const currentBufferedScope=()=>currentVoiceScope()&&voiceScope.current?.role==='owner'&&voiceLink.current==='live';
   useEffect(()=>{
     const scope=voiceScope.current;
     if((voiceOpen||bufferedCall||byokVoice||voiceChecking)&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role||(!!bufferedCall||!!byokVoice)&&status!=='live'))closeVoice();
   },[voiceOpen,bufferedCall,byokVoice,voiceChecking,client,snapshot?.project.id,snapshot?.role,status]);
-  const clearContext=()=>{setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();setModelOpen(false);cancelModelText();setModelTextReply(null);clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+  const clearContext=()=>{setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();setModelOpen(false);cancelModelText();setModelTextReply(null);clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -383,10 +397,12 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const active=client,projectId=snapshot.project.id,run=epoch.current,role=snapshot.role,draft=direction;
     const valid=()=>latestClient.current===active&&epoch.current===run&&snapRef.current?.project.id===projectId&&snapRef.current?.role===role&&role==='owner'&&voiceLink.current==='live';
     const controller=new AbortController(),pending={controller,client:modelClient};
-    modelPending.current=pending;setModelSending(true);setError('');setModelTextReply(null);
+    modelPending.current=pending;setModelSending(true);setError('');setModelTextReply(null);setActionProposal(null);
     try{
-      const answer=await modelClient.reply(draft.trim(),ownedProjectCurrent()?privateFocus.current:selectedCurrent,controller.signal);
+      const focus=ownedProjectCurrent()?privateFocus.current:null;
+      const answer=await modelClient.reply(draft.trim(),focus??selectedCurrent,controller.signal);
       if(modelPending.current!==pending||!valid()||controller.signal.aborted||answer.source!==modelMode)return;
+      presentAction(answer.proposal,focus,modelClient,run);
       setModelTextReply({text:answer.reply+(answer.partial?' (Response incomplete.)':''),mode:answer.source});setDirection(current=>current===draft?'':current);
       void modelClient.status().then(value=>{if(valid())setModelStatus(value);}).catch(()=>{});
     }catch{if(modelPending.current===pending&&valid()&&!controller.signal.aborted){setError('Merlin could not reply. Check the AI model connection.');void modelClient.status().then(value=>{if(valid())setModelStatus(value);}).catch(()=>{});}}
@@ -502,8 +518,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     return()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);};
   },[toolsOpen]);
   const closeInspector=()=>{selectionEpoch.current++;setInspectorOpen(false);};
-  const openOwnedPreview=()=>{if(!ownedAvailable||!ownedPreviewClient||!snapshot)return;clearSelection();setPanel(null);setFocused(null);setOwnedBridge(false);privateFocus.current=null;setOwnedOpen({client:ownedPreviewClient,projectId:snapshot.project.id,revision:snapshot.project.revision});setToolsOpen(false);};
-  const closeOwnedPreview=()=>{if(ownedOpen&&ownedProjectCurrent())void ownedOpen.client.close(ownedOpen.projectId).catch(()=>{/* ticket expires and scope is still checked */});setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setToolsOpen(false);};
+  const openOwnedPreview=()=>{if(!ownedAvailable||!ownedPreviewClient||!snapshot)return;clearSelection();setPanel(null);setFocused(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);setOwnedOpen({client:ownedPreviewClient,projectId:snapshot.project.id,revision:snapshot.project.revision});setToolsOpen(false);};
+  const closeOwnedPreview=()=>{if(ownedOpen&&ownedProjectCurrent())void ownedOpen.client.close(ownedOpen.projectId).catch(()=>{/* ticket expires and scope is still checked */});setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);setToolsOpen(false);};
   const openPanel=(value:Panel)=>{setPanel(old=>old===value?null:value);closeInspector();setToolsOpen(false);};
   const scopeGuard=()=>{
     const currentClient=client, currentProject=snapshot?.project.id, currentSelection=selectedCurrent, generation=epoch.current, selectedGeneration=selectionEpoch.current;
@@ -540,6 +556,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const workPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy||modelSending,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
   const presence:PresenceState=bufferedCall||byokVoice?(bufferedPresence??{phase:'idle',label:'Call ready',detail:bufferedCall?.mode==='live'||byokVoice?.mode==='provider'?'Voice conversation':'Local rehearsal'}):voiceChecking?{phase:'waiting' as const,label:'Checking voice',detail:'Microphone off'}:scopedCallActive?(scopedCallPresence??scopedWorkspaceCallPresence(null)):simulatedCallActive?callRehearsalPresence(call):workPresence;
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
+  const actionAffordance=actionProposal&&currentActionValid()?<ModelActionConfirmation key={actionProposal.proposal.id} client={actionProposal.client} proposal={actionProposal.proposal} valid={currentActionValid} onConfirmed={confirmHighlight} onDismiss={()=>setActionProposal(null)}/>:null;
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
   return <div className="app-shell" data-canvas={visible.length===0&&!ownedActive?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall||byokVoice?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
@@ -575,7 +592,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       {festive&&<ChristmasDecor/>}
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0&&!ownedActive?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
-        :ownedActive&&ownedOpen?<OwnedProjectPreviewFrame client={ownedOpen.client} projectId={ownedOpen.projectId} projectRevision={ownedOpen.revision} valid={ownedProjectCurrent} onClose={closeOwnedPreview} onBridgeAvailable={setOwnedBridge} onPrivateFocus={value=>{privateFocus.current=value;}}/>
+        :ownedActive&&ownedOpen?<OwnedProjectPreviewFrame client={ownedOpen.client} projectId={ownedOpen.projectId} projectRevision={ownedOpen.revision} valid={ownedProjectCurrent} onClose={closeOwnedPreview} onBridgeAvailable={setOwnedBridge} highlightFocus={highlightFocus} onPrivateFocus={value=>{privateFocus.current=value;setHighlightFocus(null);setActionProposal(null);}}/>
         :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{ownedAvailable&&<button type="button" className="example-link" onClick={openOwnedPreview}>Open project <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}{STAGING&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
         : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onClearSelection={clearSelection} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={STAGING&&surface.id===OWNER_DESIGN_SURFACE?<StructuredDesignSurface surface={surface} selectable={designAvailable&&designCap?.design?.pin.surfaceRevision===surface.revision&&designCap?.design?.pin.artifact.sha256===surface.artifact?.sha256} selected={designSelected&&panel==='design'} onSelect={selectDesign}/>:surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
       </section>
@@ -601,14 +618,18 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           <button type="submit" className="send-button" aria-label={modelUsable?'Ask Merlin':'Submit direction'} disabled={busy||modelSending||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
           <div className="composer-foot">{modelUsable?modelSending?'Merlin is thinking…':modelMode==='fixture'?'Local rehearsal':'Model conversation':isFixture?'Preview only':'Not sent yet'}
           {modelUsable&&modelSending?<button className="text-button" type="button" onClick={cancelModelText}>Cancel</button>:modelUsable&&direction.trim()&&<button className="text-button" type="button" disabled={busy} onClick={submitDirection}>Record direction</button>}</div>
-          {modelTextReply&&<div className="receipt" role="status"><span>{modelTextReply.mode==='fixture'?'Rehearsal: ':''}{modelTextReply.text}</span><button className="icon-button" type="button" aria-label="Dismiss Merlin reply" onClick={()=>setModelTextReply(null)}><Icon name="close" size={13}/></button></div>}
+          {actionAffordance}
+          {modelTextReply&&<div className="model-text-reply" role="status" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:8,padding:10,border:'1px solid #345263',borderRadius:12,maxHeight:128,overflowY:'auto',overflowWrap:'anywhere'}}><span>{modelTextReply.mode==='fixture'?'Rehearsal: ':''}{modelTextReply.text}</span><button className="icon-button" type="button" aria-label="Dismiss Merlin reply" onClick={()=>setModelTextReply(null)}><Icon name="close" size={13}/></button></div>}
           {scopedCallAllowed?<button type="button" className="call-rehearsal-entry" onClick={openScopedCall}>Open local transport call</button>:callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
         {bufferedCall&&<BufferedCallDock host={bufferedCall.host} mode={bufferedCall.mode} valid={currentBufferedScope} selection={()=>ownedProjectCurrent()?privateFocus.current:voiceSelection.current} stopRef={bufferedStop} onPresence={setBufferedPresence} onCorrection={async()=>{const scope=voiceScope.current;if(!scope||!currentBufferedScope())return;await refreshWorkspace(scope.projectId);if(voiceScope.current===scope&&currentBufferedScope()){setInspectorOpen(false);setPanel('requirements');safeReceipt('Direction saved for review.');}}} onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}
-        {byokVoice&&<BYOKVoiceDock mode={byokVoice.mode} valid={currentBufferedScope}
+        {byokVoice&&<BYOKVoiceDock mode={byokVoice.mode} valid={currentBufferedScope} action={actionAffordance}
           respond={async(text,signal)=>{if(!currentBufferedScope()||modelClient!==byokVoice.client)throw Error('Workspace changed.');
-            const response=await byokVoice.client.reply(text,ownedProjectCurrent()?privateFocus.current:voiceSelection.current,signal).finally(()=>{void byokVoice.client.status().then(value=>{if(currentBufferedScope())setModelStatus(value);}).catch(()=>{});});
+            const focus=ownedProjectCurrent()?privateFocus.current:null,run=epoch.current;
+            setActionProposal(null);
+            const response=await byokVoice.client.reply(text,focus??voiceSelection.current,signal).finally(()=>{void byokVoice.client.status().then(value=>{if(currentBufferedScope())setModelStatus(value);}).catch(()=>{});});
             if(!currentBufferedScope()||signal.aborted||response.source!==byokVoice.mode)throw Error('Model session changed.');
+            presentAction(response.proposal,focus,byokVoice.client,run);
             return {reply:response.reply+(response.partial?' The answer was cut off.':'')};}}
           cancel={signal=>byokVoice.client.cancel(signal)} stopRef={bufferedStop} onPresence={setBufferedPresence}
           onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}

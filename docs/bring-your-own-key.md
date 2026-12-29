@@ -137,9 +137,10 @@ All calls are scoped to the current authenticated owner and project.
 There is one in-flight request per connection, a 20-attempt limit, a maximum
 512 output tokens, a 35-second timeout, a bounded recent conversation, and
 no automatic retries or model fallbacks. Object-specific turns are not added
-to the reusable generic conversation context. The reply path is deliberately
-text-only: model output cannot invoke tools, approve actions, or change a
-project. Credentials go only to the chosen fixed provider endpoint (see
+to the reusable generic conversation context. The reply path is deliberately narrow: model output cannot invoke tools,
+approve actions, or mutate a project. It can suggest one inert local preview
+highlight on the currently verified owner-selected object. The owner must
+explicitly confirm the exact suggestion before the browser draws the highlight. Credentials go only to the chosen fixed provider endpoint (see
 [OpenRouter Chat Completions](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion),
 [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create),
 [Gemini text generation](https://ai.google.dev/gemini-api/docs/text-generation)).
@@ -148,3 +149,25 @@ validated by Core, and the injected test transport never supplies live
 verification. Local transport tests verify admission, provider request shapes,
 bounded history, cancellation and error handling; they make no paid
 provider request.
+
+### Reviewed local preview actions
+
+When the user has selected a visible object in the independently verified,
+private owned-project preview, they may ask Merlin to highlight it. Only this
+fixed action can be suggested. The model is never given the private focus
+token, a DOM selector, a writable path, a command, or an executable tool.
+A structured suggestion carries a short-lived, single-use proposal ID.
+POST `.../model/confirm-action` with `{proposalId,confirm:true}` only after
+the authenticated owner taps the displayed confirmation. Core checks the
+current owner, project, exact pending proposal, and the current verified
+focus again. The returned receipt matches the preview's current focus
+identifiers; the browser renders a highlight only if those still match its
+observed focus. The overlay is local and reversible. It neither changes the
+approved project nor its source files, performs a network side effect, nor
+claims a production edit. Focus/preview invalidation, expiry, a new model
+turn, disconnection or a replay prevents admission.
+
+The local Chromium preview test obtains a real independently measured
+button focus and passes it through the actual authenticated model and
+confirmation HTTP routes using an explicitly synthetic provider response.
+No provider or production app receives a request during that test.

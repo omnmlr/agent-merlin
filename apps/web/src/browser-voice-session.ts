@@ -9,7 +9,7 @@ export interface Recognition {
 }
 export interface Utterance {
   lang:string;rate:number;voice:SpeechSynthesisVoice|null;
-  onend:(()=>void)|null;onerror:(()=>void)|null;
+  onstart?:(()=>void)|null;onend:(()=>void)|null;onerror:(()=>void)|null;
 }
 export interface VoicePlatform {
   recognition():Recognition;
@@ -54,7 +54,7 @@ export class BrowserVoiceSession {
   private state:BrowserVoiceSnapshot={phase:'idle',muted:false,turn:0};
   private started=false;private closed=false;private generation=0;private silence=0;
   private recognition?:Recognition;private pending?:AbortController;
-  private retry?:ReturnType<typeof setTimeout>;private deadline?:ReturnType<typeof setTimeout>;private speechDeadline?:ReturnType<typeof setTimeout>;
+  private retry?:ReturnType<typeof setTimeout>;private deadline?:ReturnType<typeof setTimeout>;private micDeadline?:ReturnType<typeof setTimeout>;private speechDeadline?:ReturnType<typeof setTimeout>;private speechStartDeadline?:ReturnType<typeof setTimeout>;
   private readonly o:BrowserVoiceOptions;
   constructor(o:BrowserVoiceOptions){this.o=o;}
   snapshot(){return {...this.state};}
@@ -68,7 +68,7 @@ export class BrowserVoiceSession {
     this.listen();
   }
   private clearRecognition(){
-    clearTimeout(this.retry);this.retry=undefined;
+    clearTimeout(this.retry);clearTimeout(this.micDeadline);this.retry=undefined;
     const r=this.recognition;this.recognition=undefined;
     if(r){r.onstart=r.onend=null;r.onresult=r.onerror=null;try{r.abort();}catch{}}
   }
@@ -82,7 +82,7 @@ export class BrowserVoiceSession {
       const current=()=>this.recognition===r&&generation===this.generation&&this.ensureValid()&&!this.state.muted;
       const retry=()=>{if(!current())return;this.clearRecognition();if(++this.silence>3){this.set({phase:'paused',error:'No speech detected. Tap to listen again.'});return;}
         this.set({phase:'listening'});this.retry=setTimeout(()=>this.listen(),250);};
-      r.onstart=()=>{if(current())this.set({phase:'listening'});};
+      r.onstart=()=>{if(current()){clearTimeout(this.micDeadline);this.set({phase:'listening'});}};
       r.onend=retry;
       r.onerror=({error})=>{if(!current())return;
         if(error==='no-speech'||error==='aborted'){retry();return;}
@@ -94,6 +94,7 @@ export class BrowserVoiceSession {
         const text=limitText(pieces.join(' '),2000);if(!text)return;
         this.clearRecognition();this.silence=0;void this.submit(text);
       };
+      this.micDeadline=setTimeout(()=>{if(current()){this.clearRecognition();this.set({phase:'paused',error:'Microphone connection timed out. Tap to listen again.'});}},30_000);
       r.start();
     }catch{this.clearRecognition();this.set({phase:'paused',error:'Could not start the microphone. Check browser permissions.'});}
   }
@@ -107,7 +108,7 @@ export class BrowserVoiceSession {
       if(generation!==this.generation||controller.signal.aborted||!this.ensureValid())return;
       if(typeof result.reply!=='string'||!result.reply.trim())throw Error('No reply');
       this.pending=undefined;
-      this.speak(limitText(result.reply,1800));
+      this.speak(limitText(result.reply,8000));
     }catch{
       if(generation!==this.generation||controller.signal.aborted||!this.ensureValid())return;
       this.pending=undefined;this.set({phase:'paused',error:'Merlin could not reply. Check the model connection and try again.'});
@@ -117,14 +118,15 @@ export class BrowserVoiceSession {
     this.clearRecognition();this.o.platform.cancelSpeech();
     const generation=++this.generation;
     this.set({phase:'speaking',reply:text,error:undefined});
-    const failed=()=>{if(generation!==this.generation||!this.ensureValid())return;++this.generation;clearTimeout(this.speechDeadline);this.o.platform.cancelSpeech();this.set({phase:'paused',error:'Audio playback did not start. Replay the reply or resume listening.'});};
+    const failed=()=>{if(generation!==this.generation||!this.ensureValid())return;++this.generation;clearTimeout(this.speechDeadline);clearTimeout(this.speechStartDeadline);this.o.platform.cancelSpeech();this.set({phase:'paused',error:'Audio playback did not start. Replay the reply or resume listening.'});};
     try{
-      const u=this.o.platform.utterance(text);u.lang=this.o.platform.language;u.rate=1.03;u.voice=this.o.platform.localVoice(u.lang);
-      u.onend=()=>{if(generation!==this.generation||!this.ensureValid())return;clearTimeout(this.speechDeadline);
+      const spoken=limitText(text,1100),u=this.o.platform.utterance(spoken+(spoken.length<text.length?' The rest of my reply is in Conversation.':''));u.lang=this.o.platform.language;u.rate=1.03;u.voice=this.o.platform.localVoice(u.lang);
+      u.onstart=()=>{if(generation===this.generation)clearTimeout(this.speechStartDeadline);};
+      u.onend=()=>{if(generation!==this.generation||!this.ensureValid())return;clearTimeout(this.speechDeadline);clearTimeout(this.speechStartDeadline);
         if(this.state.muted)this.set({phase:'paused'});
         else{this.set({phase:'listening'});this.listen();}};
       u.onerror=failed;
-      this.speechDeadline=setTimeout(failed,70_000);
+      this.speechStartDeadline=setTimeout(failed,10_000);this.speechDeadline=setTimeout(failed,75_000);
       this.o.platform.speak(u);
     }catch{failed();}
   }
@@ -133,7 +135,7 @@ export class BrowserVoiceSession {
   async interrupt(){
     if(!this.ensureValid())return;
     const hadPending=!!this.pending,generation=++this.generation;
-    this.clearRecognition();clearTimeout(this.speechDeadline);
+    this.clearRecognition();clearTimeout(this.speechDeadline);clearTimeout(this.speechStartDeadline);
     this.pending?.abort();this.pending=undefined;this.o.platform.cancelSpeech();
     this.set({phase:'paused',error:undefined});
     if(hadPending){
@@ -152,7 +154,7 @@ export class BrowserVoiceSession {
   replay(){if(!this.ensureValid()||this.pending||!this.state.reply||this.state.phase==='speaking')return;this.speak(this.state.reply);}
   stop(){
     if(this.closed)return;this.closed=true;++this.generation;
-    clearTimeout(this.deadline);clearTimeout(this.speechDeadline);this.clearRecognition();
+    clearTimeout(this.deadline);clearTimeout(this.speechDeadline);clearTimeout(this.speechStartDeadline);this.clearRecognition();
     const hadPending=!!this.pending;this.pending?.abort();this.pending=undefined;
     this.o.platform.cancelSpeech();
     if(hadPending)void this.o.cancel(AbortSignal.timeout(5000)).catch(()=>{});

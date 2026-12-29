@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { ModelClient, ModelProvider, ModelStatus } from './model-client';
+import type { ModelClient, ModelProvider, ModelStatus } from './model-client.ts';
 
 const choices:Readonly<Record<ModelProvider,{title:string;example:string;keys:string}>>={
   openrouter:{title:'OpenRouter',example:'openai/gpt-4o-mini',keys:'https://openrouter.ai/settings/keys'},
