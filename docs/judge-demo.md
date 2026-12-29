@@ -21,11 +21,12 @@ the work itself.
 
 These instructions were independently reproduced on the **historical v2 static,
 browser-local fixture**: no sign-in, provider or private Core was required;
-the rendered local edit did not simulate live agent work. The active public URL
-now has a successful v3 publication according to hosting metadata. Its behavior
-and repository identity still require a fresh independent check; do not assume
-v2's browser result or newer source features are deployed. See the [publication
-record](hackmas-release-gate.md#public-preview-publication-record).
+the rendered local edit did not simulate live agent work. A fresh independent
+Chrome check of the active v3 at 01:03 WAT on 29 December 2026 confirmed
+`/workspace/?fixture=1`, the explicit local-fixture/no-agent labels and an
+actual rendered Forme button correction (r2 → r3, 16px → 24px radius), retained
+on reload. The precise repository/build correspondence and live-provider
+capability were not established. See the [publication and behavior record](hackmas-release-gate.md#public-preview-publication-record).
 
 To reproduce the source version, use Node 24.24.0 and the committed lockfile:
 

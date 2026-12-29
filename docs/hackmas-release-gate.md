@@ -11,16 +11,17 @@ submission was changed to prepare this record.
 1. Open [the existing public preview](https://agent-merlin-preview.astute-flute-3078.chatgpt.site/).
 2. Select **Try Merlin**. In the fictional Forme workspace, select **Explore
    collection** directly in the rendered website.
-3. Set the selected object's corner radius from 7px to 24px. Select **Apply to
-   preview**. Look for actual rounded corners, revision `r 1`, and the
-   local-fixture confirmation.
+3. Note the current corner radius and revision. Set the radius to 24px (or a
+   different value if already 24px). Select **Apply to preview**. Look for the
+   actual rendered change, the next revision, and the local-fixture confirmation.
+   Reload to check local persistence.
 
 An independent real-browser review on 28 December reproduced these steps on the
-historical public v2 preview. It showed a central interaction without requesting
-credentials: browser-local editing, **not** a Codex run, Sprite, live model or
-live connector. Since that review, a v3 publication has succeeded at the same
-URL; recheck the exact interaction on v3 before recording it. The newer
-repository source contains additional Ink, orchestration, voice and festive tests.
+historical public v2 preview (7px → 24px, r1). It showed a central interaction
+without requesting credentials: browser-local editing, **not** a Codex run,
+Sprite, live model or live connector. The active v3 was subsequently observed
+in Chrome as documented below. The newer repository source contains additional
+Ink, orchestration, voice and festive tests.
 
 ### Public preview publication record
 
@@ -31,10 +32,23 @@ Its saved tar archive records 24 files and 3,031,040 bytes, with archive digest
 `sha256:149cb56c95a8f98510602cdd98dac41c1b4e0f866f7c68d0aeb4829a932e51b0`.
 These are hosting-side metadata, not this repository's public build inventory:
 the archive byte count/hash are not directly comparable to the regular-file
-tree byte count/hash in CI. The source correspondence, current browser behavior
-and deployed bytes have not been independently requalified. No new deployment
-was performed in this review. Treat the public site as a fixture companion, not
-as an actual Sprite or connector endpoint.
+tree byte count/hash in CI. A separate independent Chrome interaction check
+at 01:03 WAT on 29 December 2026 established this bounded v3 behavior:
+
+- The landing loaded; Try Merlin opened [`/workspace/?fixture=1`](https://agent-merlin-preview.astute-flute-3078.chatgpt.site/workspace/?fixture=1),
+  explicitly labeled Local fixture/no agent. The workspace visual review
+  showed the approved black grid and cobalt wizard at the top.
+- In the focused Forme website, selecting the visible Explore collection button
+  displayed inspector revision r2 and its existing 16px corner radius. Applying
+  24px produced a local confirmation and exact revision r3.
+- The actual iframe's computed `border-radius` was `24px`, with computed
+  background `rgb(21,59,50)`. Reload retained r3 and the rendered 24px radius.
+
+These are actual browser-local observations from that session, not a claim
+that every initial session starts at the same revision. They establish working
+selection, editing and local persistence, not an end-to-end agent, a Sprite or
+a live provider operation. The precise source correspondence and deployed bytes
+remain unverified. No deployment or provider action was performed in the review.
 
 ## Exact source qualification
 
@@ -60,15 +74,21 @@ This matches the earlier CI inventory at `02eeaae`. Identical file count and
 digest are build evidence; they are not proof of deployed bytes or a deployed
 live agent. No new static artifact was uploaded by this record.
 
-The latest independently verified repository source at this review was
+The earlier independently verified repository source was
 [PR 24 head `613fd9a`](https://github.com/omnmlr/agent-merlin/commit/613fd9a2026ac233b20603c097d8dd249b30996c),
 which passed [all 39 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52370074958/job/161983662662).
 GitHub's [comparison to merge `45b39d2`](https://github.com/omnmlr/agent-merlin/compare/613fd9a2026ac233b20603c097d8dd249b30996c...45b39d2bfe1561440cdcbc853d6c0c4c836d89dc)
 reported zero changed files. It adds owner-bound Codex quota observations,
 not a real Codex account or model operation. The separate natural [main push
-run](https://github.com/omnmlr/agent-merlin/actions/runs/52409421018) was still
-in progress at review; check its actual conclusion before citing a green main
-run or any new build inventory.
+run](https://github.com/omnmlr/agent-merlin/actions/runs/52409421018) subsequently
+completed successfully.
+
+The latest combined source candidate [PR 30 head `73e317e`](https://github.com/omnmlr/agent-merlin/commit/73e317e924c46f46f8f3b880a7b6af7a7fec02ac)
+passed [39/39 natural PR quality steps](https://github.com/omnmlr/agent-merlin/actions/runs/52411461894/job/162124273667).
+GitHub's [comparison to merge `da862839`](https://github.com/omnmlr/agent-merlin/compare/73e317e924c46f46f8f3b880a7b6af7a7fec02ac...da862839d3ce25cadc95f1c1749cb514e6ca7a0c)
+reported zero changed files. The separate natural [main run](https://github.com/omnmlr/agent-merlin/actions/runs/52413204785)
+was still underway at review; no completed main-run conclusion is asserted. This is code qualification, not a
+published asset hash or evidence of live model or connector execution.
 
 ### Rebuild and qualify a separately approved static preview candidate
 
@@ -175,8 +195,8 @@ Offline rehearsal (no provider account):
    Reject tampered download, revoked approval or advanced source and verify no
    additional upload; do not equate a denied old-revision read with rollback.
 4. The existing [Core sponsor tests](../apps/server/test/sponsor-host.test.ts)
-   cover generic exact digest, denial and uncertain restart fencing; the
-   [protected intent-evidence browser tests](../apps/server/test/intent-evidence-host.browser.ts)
+   cover generic exact digest, successful restart recovery, denial and uncertain
+   restart fencing; the [protected intent-evidence browser tests](../apps/server/test/intent-evidence-host.browser.ts)
    exercise the actual verified preview's separate synthetic archive recovery
    across restart. Replay them from the exact reviewed source. Only count a
    successful generic restart regression when observed; never equate the
