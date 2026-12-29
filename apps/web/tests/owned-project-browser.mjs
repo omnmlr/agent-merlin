@@ -20,7 +20,7 @@ async function port(){const s=createServer();s.listen(0,'127.0.0.1');await once(
 const root=await mkdtemp(join(tmpdir(),'merlin-owned-ui-')),fakeAudio=join(root,'tone-silence.wav');
 const staging=await mkdtemp(join(tmpdir(),'merlin-owned-private-'));
 await writeFile(fakeAudio,encodePcm16(Float32Array.from({length:16000*3},(_,i)=>i<16000*.9 ? .18*Math.sin(2*Math.PI*430*i/16000):0)));
-const store=new CoreStore(':memory:'),owner='owned-ui-owner',token='private-owner-'+randomUUID(),project=store.createProject('Owned project workspace',owner);
+const store=new CoreStore(':memory:'),owner='fixture-owner',token='private-owner-'+randomUUID(),project=store.createProject('Owned project workspace',owner);
 const auth=createFixtureAuthenticator([{id:owner,token,canCreateProject:true}]);
 const binding={projectId:project.id,tenantId:sponsorTenant(null,owner),ownerId:owner};
 const assets=[
