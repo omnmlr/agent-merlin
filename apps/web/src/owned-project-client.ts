@@ -61,5 +61,5 @@ export class OwnedProjectPreviewClient{
   async open(projectId:string,signal?:AbortSignal){return parseOwnedPreviewAccess(await this.#call(projectId,'/open','POST',signal),projectId);}
   async focus(access:OwnedPreviewAccess,hint:PointHint,signal?:AbortSignal){return parseFocusReceipt(await this.#call(access.pin.projectId,'/focus','POST',signal,hint),access,hint);}
   async invalidate(access:OwnedPreviewAccess){if(!access.pointBridge)return;const r=await this.#call(access.pin.projectId,'/invalidate','POST',undefined,{nonce:access.pointBridge.nonce,manifestSha:access.pin.sha256,revision:access.pin.revision});if(r.invalidated!==true)throw Error('Project focus invalidation unconfirmed');}
-  async close(projectId:string){const r=await this.#call(projectId,'/close','POST');if(r.closed!==true)throw Error('Project preview close unconfirmed');}
+  async close(projectId:string,signal?:AbortSignal){const r=await this.#call(projectId,'/close','POST',signal);if(r.closed!==true)throw Error('Project preview close unconfirmed');}
 }
