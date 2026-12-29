@@ -33,11 +33,63 @@ try{
  const notices=await page.evaluate(async path=>(await fetch(path)).json(),base+'fonts/OFL-notices.json');
  for(const family of ['InstrumentSans','InstrumentSerif','Geist'])assert.equal(notices.noticeText[family],await readFile(join(root,'licenses',family+'-OFL.txt'),'utf8'));
  assert.equal(await page.locator('.brand-lockup').count(),0);assert.match(await page.locator('link[rel="icon"]').getAttribute('href'),/^\/workspace\/assets\/merlin-approved-blue.*\.webp$/);const sprite=await page.locator('.compact-caption use').getAttribute('href');assert.equal(sprite,base+'brand/symbols.svg#activity');
- await page.frameLocator('iframe[title="Website preview — isolated preview"]').getByRole('button',{name:'Explore collection'}).click();
+ const previewFrame=page.frameLocator('iframe[title="Website preview — isolated preview"]');
+ const cta=previewFrame.getByRole('button',{name:'Explore collection'});
+ await cta.waitFor();
+ assert.equal(await page.getByRole('button',{name:'Circle object',exact:true}).count(),0,'normal preview has no drawing toolbar');
+ assert.equal(await page.getByRole('dialog').count(),0);
+ await cta.click();await previewFrame.getByText('Considered essentials.').waitFor();
+ await previewFrame.getByRole('button',{name:'Home',exact:true}).click();await cta.waitFor();
+ const ellipse=box=>Array.from({length:35},(_,i)=>({x:box.x+box.width/2+(box.width/2+6)*Math.cos(i/34*2*Math.PI),y:box.y+box.height/2+(box.height/2+6)*Math.sin(i/34*2*Math.PI)}));
+ const target=await cta.boundingBox();assert(target);
+ const points=ellipse(target);
+ await page.keyboard.down('Shift');await page.mouse.move(points[0].x,points[0].y);await page.mouse.down();for(const p of points.slice(1))await page.mouse.move(p.x,p.y);await page.mouse.up();await page.keyboard.up('Shift');
+ const focusedObject=page.getByRole('button',{name:'Open selected object details'});
+ await focusedObject.waitFor();
+ assert.equal(await page.getByRole('complementary',{name:'Selected object inspector'}).count(),0,'drawing does not open an inspector');
+ assert.equal(await cta.getAttribute('data-merlin-selected'),'true');
+ await focusedObject.click();
  const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();assert.match(await inspector.innerText(),/hero\.cta/);
  if(out){await page.waitForTimeout(400);await page.screenshot({path:join(out,'workspace-public-selection.png')});}
- assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);await expandComposer(page);
+ assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
  await page.getByRole('button',{name:'Voice input',exact:true}).click();await page.getByRole('dialog',{name:'Voice input'}).waitFor();await page.getByText('Local only · no transcription',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0,'voice is directly reachable');
+ await page.getByRole('button',{name:'Close dialog'}).click();
+ // Real Chromium touch input (not DOM-dispatched pointer events). A short
+ // swipe scrolls normally; hold, then circle, selects without an inspector.
+ const phone=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+ phone.on('pageerror',e=>errors.push(e.message));
+ await phone.route('**/*',r=>{const u=new URL(r.request().url());if(['data:','blob:','about:'].includes(u.protocol))return r.continue();if(u.origin!==origin){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')||u.pathname.startsWith('/preview/')){api.push(u.pathname);return r.abort();}return r.continue();});
+ await phone.goto(origin+base+'?fixture=1');
+ const pf=phone.frameLocator('iframe[title="Website preview — isolated preview"]'),pt=pf.getByRole('button',{name:'Explore collection'});
+ await pt.waitFor();
+ assert.equal(await phone.getByRole('button',{name:'Circle object',exact:true}).count(),0);
+ // A swipe that starts moving before the hold threshold must scroll the
+ // frame, whereas the following held circle must only select.
+ const scrollBefore=await pf.locator('body').evaluate(()=>document.scrollingElement.scrollTop);
+ const frameBox=await phone.locator('iframe').boundingBox(),swipe=await phone.context().newCDPSession(phone);
+ assert(frameBox);
+ const sx=frameBox.x+frameBox.width-22,sy=frameBox.y+frameBox.height-40;
+ await swipe.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:sx,y:sy}]});
+ for(let i=1;i<=8;i++)await swipe.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:sx,y:sy-i*14}]});
+ await swipe.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await swipe.detach();
+ await phone.waitForTimeout(250);
+ assert.ok(await pf.locator('body').evaluate(()=>document.scrollingElement.scrollTop)>scrollBefore,'ordinary touch moves scroll the page');
+ assert.equal(await phone.getByRole('button',{name:'Open selected object details'}).count(),0);
+ await pt.scrollIntoViewIfNeeded();
+ const b=await pt.boundingBox();assert(b&&b.y>=0&&b.y+b.height<=844);
+ const touch=await phone.context().newCDPSession(phone),p=ellipse(b);
+ await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[p[0]]});
+ await phone.waitForTimeout(410);
+ for(const q of p.slice(1))await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[q]});
+ await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await touch.detach();
+ await phone.getByRole('button',{name:'Open selected object details'}).waitFor({timeout:8000});
+ assert.equal(await pt.getAttribute('data-merlin-selected'),'true');
+ assert.equal(await phone.getByRole('complementary',{name:'Selected object inspector'}).count(),0);
+ await phone.getByRole('button',{name:'Open selected object details'}).click();
+ assert.match(await phone.getByRole('complementary',{name:'Selected object inspector'}).innerText(),/hero\.cta/);
+ if(out)await phone.screenshot({path:join(out,'workspace-mobile-circle-details.png')});
+ await phone.close();
  assert(resources.some(r=>r===base+'brand/symbols.svg'));assert(resources.some(r=>r===base+'fonts/Geist-Variable.woff2'));assert(resources.some(r=>r===base+'fonts/GeistMono-Variable.woff2'));assert(resources.some(r=>r.startsWith(base+'assets/')&&r.includes('merlin-approved-blue')&&r.endsWith('.webp')));assert(resources.every(r=>r.startsWith(base)||r==='/favicon.ico'));
  assert.deepEqual(api,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
  console.log('PASS actual public /workspace/ and /workspace/?fixture=1 standalone, no credential connection UI: local fonts and symbols, exact interactive selection, compact controls and local-only voice, zero Core/provider/external requests');

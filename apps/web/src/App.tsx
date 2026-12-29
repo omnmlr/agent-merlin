@@ -100,7 +100,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [projects,setProjects]=useState<Project[]>([]);
   const [snapshot,setSnapshot]=useState<WorkspaceSnapshot|null>(null);
   const [status,setStatus]=useState<LinkStatus>('connecting');
-  const [mode,setMode]=useState<PreviewMode>('inspect');
+  const [mode,setMode]=useState<PreviewMode>(PUBLIC_FIXTURE||STAGING?'interact':'inspect');
   const [selection,setSelection]=useState<Selection|null>(null);
   const [focused,setFocused]=useState<string|null>(null);
   const [inspectorOpen,setInspectorOpen]=useState(false);
@@ -269,11 +269,11 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       throw error;
     }
   },[client,workspaceChanging]);
-  const selectObject=useCallback((next:Selection)=>{
+  const selectObject=useCallback((next:Selection,quiet=false)=>{
     if(!client||snapRef.current?.project.id!==next.projectId)return;
     const current=snapRef.current.surfaces.find(s=>s.id===next.surfaceId);
     if(!current||current.revision!==next.surfaceRevision){setError('That surface changed. Select the object again.');return;}
-    const selectionRun=++selectionEpoch.current;setSelection(next);setInspectorOpen(panel!=='agents');setFeedback(undefined);setError('');
+    const selectionRun=++selectionEpoch.current;setSelection(next);setInspectorOpen(!quiet&&panel!=='agents');setFeedback(undefined);setError('');
     void client.appendEvent(next.projectId,'user.selection',{selection:next}).then(event=>{if(latestClient.current===client)setSnapshot(old=>old?.project.id===next.projectId?evolve(old,event):old);}).catch(e=>{if(latestClient.current===client&&selectionEpoch.current===selectionRun&&snapRef.current?.project.id===next.projectId)setError(formatError(e));});
   },[client,panel]);
   const applyAction=useCallback(async(surface:Surface,actionId:string,input:Data)=>{
@@ -390,6 +390,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   },[]);
   const endCall=()=>{closeScopedCall();sendCall({type:'hangup'});requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
   const openComposer=()=>{if(callActive)return;setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
+  const openVoiceInput=()=>{if(!snapshot||!client||voiceOpen||callActive)return;setToolsOpen(false);setProjectMenu(false);voiceScope.current={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};setVoiceOpen(true);};
   useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen]);
   useEffect(()=>{
     const keyboard=(e:KeyboardEvent)=>{
@@ -427,7 +428,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     }
   },[snapshot?.project.id,snapshot?.role,pin,client,status,workspaceChanging]);
   const allSurfaces=useMemo(()=>[...(snapshot?.surfaces||[])].sort((a,b)=>Number(b.id===WORKSPACE_PREVIEW_ID)-Number(a.id===WORKSPACE_PREVIEW_ID)),[snapshot?.surfaces]);
-  const visible=focused?allSurfaces.filter(s=>s.id===focused):allSurfaces;
+  const visible=focused?allSurfaces.filter(s=>s.id===focused):PUBLIC_FIXTURE?allSurfaces.filter(s=>s.id!=='forme-notes'):allSurfaces;
   useEffect(()=>{
     if(!receipt||error){setRecentReceipt(false);return;}
     setRecentReceipt(true);const timer=setTimeout(()=>setRecentReceipt(false),1900);return()=>clearTimeout(timer);
@@ -445,7 +446,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
+  return <div className="app-shell" data-canvas={visible.length===0?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={callActive?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
     <span className="sr-only" role="status">{christmasAnnouncement}</span>
     <header className="app-header">
       <div className="workspace-identity">
@@ -453,7 +454,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
         </div>
       </div>
-      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={onStagingSignOut}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture"><span className="connection-dot"/><span>Local fixture</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
+      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={onStagingSignOut}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture" title="Interactive example, not connected to an agent"><span className="connection-dot"/><span>Demo</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
         <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="layers" size={19}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
@@ -462,7 +463,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
             <button className="workspace-option" aria-label="Show activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity"/><span>Activity</span></button>
             <button className="workspace-option" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock"/><span>Requirements</span></button>
             {designAvailable&&<button className="workspace-option" aria-label={designCap?.design?'Review structured design':'Create structured design'} aria-pressed={panel==='design'} onClick={()=>{clearSelection();setDesignSelected(false);setComposerOpen(false);openPanel('design');}}><Icon name="document" size={17}/><span>{designCap?.design?'Design':'Create design'}</span></button>}
-            {visible.length>0&&<><span className="tiny-label options-rule">Canvas</span><button className="workspace-option" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>{setMode('inspect');setToolsOpen(false);}}><Icon name="pointer"/><span>Inspect objects</span>{mode==='inspect'&&<Icon name="check" size={13}/>}</button>
+            {visible.length>0&&<><span className="tiny-label options-rule">Canvas</span>{PUBLIC_FIXTURE&&<span className="gesture-hint">Hold and circle an object. On desktop, Shift-drag.</span>}{PUBLIC_FIXTURE&&allSurfaces.some(s=>s.id==='forme-notes')&&<button className="workspace-option" aria-label="Show design notes" onClick={()=>{setFocused('forme-notes');setToolsOpen(false);}}><Icon name="document"/><span>Design notes</span></button>}<button className="workspace-option" aria-label="Inspect objects" aria-pressed={mode==='inspect'} onClick={()=>{setMode('inspect');setToolsOpen(false);}}><Icon name="pointer"/><span>Inspect objects</span>{mode==='inspect'&&<Icon name="check" size={13}/>}</button>
             <button className="workspace-option" aria-label="Interact with preview" aria-pressed={mode==='interact'} onClick={()=>{setMode('interact');clearSelection();setToolsOpen(false);}}><Icon name="hand"/><span>Interact with preview</span>{mode==='interact'&&<Icon name="check" size={13}/>}</button>
             <button className="workspace-option" aria-label="Reset surface arrangement" onClick={()=>{reset();setFocused(null);setToolsOpen(false);}}><Icon name="layers"/><span>Arrange surfaces</span></button></>}
           </div>
@@ -481,24 +482,22 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       {(panel==='activity'||panel==='requirements')&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
       {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={scopedStatus} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} previewClient={previewClient} refreshWorkspace={refreshWorkspace} onObservedState={setObservedAgent}/>}
       {designClient&&designCap&&snapshot&&client instanceof HttpWorkspace&&<OwnerDesignPanel key={'structured:'+snapshot.project.id} client={designClient} workspace={client} cap={designCap} visible={panel==='design'&&designAvailable} selected={designSelected} onSelect={selectDesign} onClose={closePanel} scopeValid={designScopeValid} refreshCapability={refreshDesign} refreshWorkspace={()=>refreshWorkspace(designClient.scope.projectId)} onBusy={setDesignBusy}/>}
+      {selectedCurrent&&!inspectorOpen&&!composerOpen&&panel===null&&<div className="quiet-selection" aria-label="Selected object"><button type="button" aria-label="Open selected object details" onClick={()=>setInspectorOpen(true)}><Icon name="pointer" size={15}/><span>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)}</span><Icon name="chevron" size={13}/></button><button className="icon-button" type="button" aria-label="Clear selection" onClick={clearSelection}><Icon name="close" size={14}/></button></div>}
       <div className="composer-zone" aria-label="Merlin controls">
         {receipt&&!error&&<div className="receipt" role="status"><Icon name="check" size={14}/>{receipt}<button className="icon-button" aria-label="Dismiss receipt" onClick={()=>setReceipt('')}><Icon name="close" size={13}/></button></div>}
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
         {approvalWaiting&&panel!=='agents'&&<button className="approval-callout" onClick={()=>{setPanel('agents');closeInspector();}}><span className="approval-pin"/> Review waiting approval <Icon name="arrow" size={13} style={{transform:'rotate(90deg)'}}/></button>}
         <div className="command-dock presence-dock" data-open={composerOpen?'true':'false'}>
-          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={scopedCallActive?'Local transport call status':callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
+          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={scopedCallActive?'Local transport call status':callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen||PUBLIC_FIXTURE}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
+          {!composerOpen&&!callActive&&<button type="button" className="direct-voice-button" aria-label="Voice input" title="Speak to Merlin" disabled={!snapshot||!client||voiceOpen} onClick={openVoiceInput}><Icon name="mic" size={18}/></button>}
           {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
           <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.detail}><strong>Merlin</strong><span className="presence-status-line">{compactPresenceLabel(presence)}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={13}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
           <div className="composer-main">
           <textarea rows={2} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
-          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client} onClick={()=>{
-              if(!snapshot||!client)return;
-              voiceScope.current={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};
-              setVoiceOpen(true);
-            }}><Icon name="mic" size={22}/></button>
+          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client} onClick={openVoiceInput}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
-          <div className="composer-foot">{isFixture?'Local fixture · no agent':'Draft only'}</div>
+          <div className="composer-foot">{isFixture?'Preview only':'Not sent yet'}</div>
           {scopedCallAllowed?<button type="button" className="call-rehearsal-entry" onClick={openScopedCall}>Open local transport call</button>:callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
         {simulatedCallActive&&<CallRehearsalControls call={call} send={sendCall} onEnd={endCall}/>}
@@ -512,7 +511,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       projectId={voiceScope.current.projectId}
       client={voiceScope.current.client instanceof HttpWorkspace?voiceScope.current.client:null}
       owner={snapshot.project.id===voiceScope.current.projectId&&snapshot.role==='owner'}
-      online={status==='live'} existingDraft={direction}
+      online={status==='live'} existingDraft={direction} compactExperience={PUBLIC_FIXTURE}
       scopeValid={()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId&&snapRef.current?.role===scope.role;}}
       onClose={closeVoice} onPresence={setVoicePresence}
       onUse={text=>{

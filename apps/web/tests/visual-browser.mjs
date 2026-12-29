@@ -154,7 +154,7 @@ try{
   assert.equal(await page.locator('.compact-caption strong').evaluate(el=>getComputedStyle(el).textDecorationLine),'none','idle name remains unmarked');
   await page.screenshot({path:join(out,'merlin-01-aurora-idle.png')});
   assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
-  assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),1,'voice is reachable without the text composer');
   await page.keyboard.press('Control+k');
   const directionField=page.getByRole('textbox',{name:'Direction for Merlin'});await directionField.waitFor();
   await page.waitForFunction(()=>document.activeElement===document.querySelector('textarea[aria-label="Direction for Merlin"]'));

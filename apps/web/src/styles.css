@@ -2346,3 +2346,47 @@ button[hidden],div[hidden],aside[hidden] {
 .fixture-ink-choices button{font:inherit;background:transparent;border:1px solid #36556e;border-radius:6px;color:#ccefff;padding:.25rem .5rem;cursor:pointer}
 .fixture-ink-choices button:focus-visible{outline:2px solid #74dcff;outline-offset:2px}
 .fixture-ink-tools button:disabled,.fixture-ink-choices button:disabled{opacity:.55;cursor:default}
+
+/* The workspace is the experience. Keep technical information out of the visual
+   center and make the voice input reachable without opening a text composer. */
+.direct-voice-button {
+  position:absolute;z-index:5;top:81px;left:calc(50% + 72px);
+  width:44px;height:44px;display:grid;place-items:center;border-radius:50%;
+  pointer-events:auto;color:#bedcf0;background:#131b25a6;border:1px solid #34485b;
+  backdrop-filter:blur(12px);transition:color .18s,background .18s,box-shadow .18s
+}
+.direct-voice-button:hover,.direct-voice-button:focus-visible{
+  background:#18354b;color:#e1f6ff;box-shadow:0 0 18px #3aabff2d
+}
+.quiet-selection{position:absolute;z-index:11;bottom:max(18px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:2px;max-width:calc(100% - 28px);padding:5px;background:#10202aeb;border:1px solid #4c9ece74;border-radius:24px;box-shadow:0 7px 24px #0008;backdrop-filter:blur(14px)}
+.quiet-selection button:first-child{display:flex;align-items:center;gap:7px;min-height:36px;padding:0 9px;min-width:0;color:#d7edff;font-size:12px}
+.quiet-selection button:first-child span{max-width:250px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quiet-selection button svg{flex:none}
+.quiet-selection button.icon-button{width:36px;height:36px;color:#a8c8de}
+.gesture-hint{padding:3px 10px 7px;font-size:10px;color:#a5b2c2;line-height:1.45}
+.app-shell[data-quiet-experience=true] .surface-card.preview{border:0;box-shadow:0 24px 65px #0008;background:transparent;border-radius:14px}
+.app-shell[data-quiet-experience=true] .surface-card.preview.active{border:0;box-shadow:0 22px 56px #0009}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-header{height:34px;background:transparent;border:0;color:#a7b0bf;padding:0 5px 0 10px}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-drag{color:#9da8b6;font-size:11px}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-revision{display:none}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-dot{width:4px;height:4px;border-color:#91bbd9;background:#91bbd955}
+.app-shell[data-quiet-experience=true] .surface-card.preview .preview-frame{border-radius:10px}
+.app-shell[data-quiet-experience=true] .canvas-stage{align-items:flex-start}
+.app-shell[data-quiet-experience=true] .canvas-stage.empty{align-items:center}
+.app-shell[data-quiet-experience=true] .surface-layout{margin:0 auto}
+.app-shell[data-quiet-experience=true] .fixture-ink-wrap[data-quiet=true] .fixture-ink-tools{padding:5px 10px;background:#111821;border-radius:8px;margin-bottom:4px}
+.direct-ink-message{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);font-size:12px;white-space:nowrap;pointer-events:none;color:#dcefff;background:#132637e8;border-radius:20px;padding:6px 12px}
+.voice-modal.voice-compact{width:min(340px,calc(100vw - 28px));padding:16px 18px 17px;gap:12px;border:1px solid #344457;border-radius:20px;background:#121a24f8;box-shadow:0 12px 45px #0009}
+.voice-modal.voice-compact .voice-hero{min-height:0;gap:8px;padding:7px 0 0}
+.voice-modal.voice-compact .voice-current>strong{font-size:17px;letter-spacing:-.025em}
+.voice-modal.voice-compact .voice-note-caption{font-size:12px;line-height:1.5;text-align:left}
+.voice-modal.voice-compact .voice-section{gap:8px}
+.voice-modal.voice-compact .voice-section .fine-print{font-size:11px}
+@media(max-width:640px){
+ .direct-voice-button{top:72px;left:calc(50% + 66px);width:44px;height:44px}
+ .app-shell[data-quiet-experience=true] .surface-card.preview .focus-button{width:38px!important;height:38px!important}
+ .app-shell[data-quiet-experience=true] .canvas-stage{left:8px;right:8px;padding:4px 0 8px}
+ .app-shell[data-quiet-experience=true] .surface-card.preview .preview-frame{height:clamp(390px,calc(100dvh - 205px),800px)}
+ .app-shell[data-quiet-experience=true] .surface-card.preview .surface-header{height:36px}
+ .quiet-selection button:first-child span{max-width:calc(100vw - 120px)}
+}
