@@ -17,6 +17,8 @@ export interface ProjectPreviewHostConfig {
   stagingRoot:string;
   canvasOrigin:string;
   ownerId:string;
+  /** Required only for the independently authenticated hosted owner review. */
+  ownerScope?:string;
   approved:ApprovedProjectOutput;
   assets:readonly Asset[];
   /** Explicit operator review of the exact app's local JS. Off by default. */
@@ -44,7 +46,7 @@ function readCookie(headers:IncomingHttpHeaders){
 export class ProjectPreviewHost {
   #store:CoreStore;#auth:Authenticator;#config:ProjectPreviewHostConfig;
   #root:string;#published:PublishedPreview;#handler:PreviewHandler;
-  #ticket:{digest:string;authorization:string;expiresAt:number;nonce:string|null;seen:Set<string>}|null=null;
+  #ticket:{digest:string;authorization:string|null;expiresAt:number;nonce:string|null;seen:Set<string>}|null=null;
   #session:ProjectPreviewSession|null=null;
   #busy=false;#closed=false;
   #pointSourceHash:string|null=null;
@@ -52,10 +54,11 @@ export class ProjectPreviewHost {
   #focusGeneration=0;
   #timer:ReturnType<typeof setTimeout>|undefined;
   constructor(store:CoreStore,auth:Authenticator,config:ProjectPreviewHostConfig){
-    if(auth.mode!=='local-fixture')throw Error('Approved local project preview is disabled outside explicit local owner mode');
+    const hosted=auth.mode==='external'&&auth.provider==='private-owner-review';
+    if(auth.mode!=='local-fixture'&&!hosted)throw Error('Approved preview is disabled outside explicit supported owner mode');
     const origin=new URL(config.canvasOrigin);
-    if(origin.origin!==config.canvasOrigin||origin.username||origin.password||origin.protocol!=='http:'||!['127.0.0.1','localhost','[::1]'].includes(origin.hostname))
-      throw Error('Approved site preview requires exact loopback origin');
+    if(origin.origin!==config.canvasOrigin||origin.username||origin.password||(hosted?origin.protocol!=='https:'||auth.browserOrigin!==config.canvasOrigin||!config.ownerScope:origin.protocol!=='http:'||!['127.0.0.1','localhost','[::1]'].includes(origin.hostname)||config.ownerScope!==undefined))
+      throw Error('Approved site preview requires exact configured private owner origin');
     if(!isAbsolute(config.stagingRoot)||realpathSync(config.stagingRoot)!==config.stagingRoot||!lstatSync(config.stagingRoot).isDirectory()||
       (lstatSync(config.stagingRoot).mode&0o077)!==0)throw Error('Preview staging must be an existing canonical private directory');
     const rel=relative(realpathSync(process.cwd()),config.stagingRoot),reverse=relative(config.stagingRoot,realpathSync(process.cwd()));
@@ -69,7 +72,7 @@ export class ProjectPreviewHost {
     const replayClickIds=[...(config.replayClickIds??[])];
     if(replayClickIds.length>64||new Set(replayClickIds).size!==replayClickIds.length||replayClickIds.some(v=>typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(v))||replayClickIds.length&&!config.allowPointBridge)throw Error('Invalid reviewed local click replay vocabulary');
     this.#config={...config,approved,assets,replayClickIds};
-    this.#current(approved.projectId,{id:config.ownerId,canCreateProject:false});
+    this.#current(approved.projectId,{id:config.ownerId,canCreateProject:false,...(config.ownerScope?{authScope:config.ownerScope,roleCeiling:'owner' as const}:{})});
     this.#root=mkdtempSync(join(config.stagingRoot,'approved-site-'));
     try{
       const publisher=new PreviewPublisher(this.#root);
@@ -114,7 +117,7 @@ export class ProjectPreviewHost {
   async #authorize(req:IncomingMessage,pin:PreviewPin){
     const value=readCookie(req.headers),ticket=this.#ticket;
     if(!ticket||!value||ticket.expiresAt<=Date.now()||hash(value)!==ticket.digest||!same(pin,this.#published.pin))return false;
-    const who=await this.#auth.authenticate({authorization:ticket.authorization});
+    const who=await this.#auth.authenticate(this.#auth.provider==='private-owner-review'?req.headers:{authorization:ticket.authorization??undefined});
     if(!who)return false;
     this.#current(pin.projectId,who);
     return true;
@@ -134,13 +137,14 @@ export class ProjectPreviewHost {
   async open(projectId:string,who:Principal,raw:unknown,headers:IncomingHttpHeaders,reauthorize:Reauthorize){
     const body=asObject(raw);onlyKeys(body,[]);
     await this.#fresh(projectId,who,reauthorize);
-    if(typeof headers.authorization!=='string')fail(401,'unauthenticated','Configured owner bearer required');
+    const hosted=this.#auth.provider==='private-owner-review';
+    if(hosted?headers.authorization!==undefined:typeof headers.authorization!=='string')fail(401,'unauthenticated','Configured private owner authentication required');
     this.#invalidateFocus();
     const token=randomBytes(32).toString('base64url'),expiresAt=Date.now()+TTL;
     const nonce=this.#config.allowPointBridge?randomBytes(16).toString('hex'):null;
-    this.#ticket={digest:hash(token),authorization:headers.authorization,expiresAt,nonce,seen:new Set()};this.#expiry();
+    this.#ticket={digest:hash(token),authorization:hosted?null:headers.authorization as string,expiresAt,nonce,seen:new Set()};this.#expiry();
     const {artifact,pin,manifest}=this.#published;
-    return {cookie:COOKIE+'='+token+'; Path='+prefix(pin)+'; HttpOnly; SameSite=Strict; Max-Age=120',
+    return {cookie:COOKIE+'='+token+'; Path='+prefix(pin)+'; HttpOnly; SameSite=Strict; Max-Age=120'+(hosted?'; Secure':''),
       body:{uri:artifact.uri,pin,expiresAt:new Date(expiresAt).toISOString(),scriptMode:manifest.scriptMode,sourceCommit:this.#config.approved.sourceCommit,
         ...(nonce?{pointBridge:{protocol:'merlin.preview.point/v1',nonce,sourceEntrySha256:this.#pointSourceHash,derivedEntrySha256:manifest.files.find(f=>f.path===manifest.entrypoint)!.sha256}}:{})}};
   }

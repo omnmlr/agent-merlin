@@ -41,7 +41,8 @@ import type {DesignCapability} from './owner-design-client';
 import {OwnerDesignPanel,StructuredDesignSurface} from './OwnerDesignPanel';
 type Panel = 'activity'|'requirements'|'agents'|'design'|'checkpoints'|null;
 // Public static builds never probe Core or surface a local credential field.
-const STAGING=import.meta.env.MODE==='staging';
+const OWNER_REVIEW=import.meta.env.MODE==='owner-review';
+const STAGING=import.meta.env.MODE==='staging'||OWNER_REVIEW;
 const PUBLIC_FIXTURE=!STAGING&&import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
 function toHex(color:unknown):string{
@@ -104,7 +105,7 @@ function ActivityPanel({panel,events,requirements,surfaces,fixture,onClose,onApp
   </aside>;
 }
 
-export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>void;stagingIdentity?:{id:string;scope:string;role:'owner'|'collaborator'|'viewer'}}={}){
+export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>void;stagingIdentity?:{id:string;scope:string;role:'owner'|'collaborator'|'viewer';canCreateProject?:boolean}}={}){
   const fixture=useMemo(()=>STAGING?null:new FixtureWorkspace(typeof localStorage!=='undefined'?localStorage:undefined),[]);
   const [client,setClient]=useState<WorkspaceClient|null>(null);
   const [projects,setProjects]=useState<Project[]>([]);
@@ -323,8 +324,9 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const switchProject=async(id:string)=>{
     if(!client)return;
     if(snapshot)drafts.current.set(snapshot.project.id,direction);
+    const previousPreview=ownedOpen&&ownedProjectCurrent()?ownedOpen:null;
     const run=++epoch.current;clearContext();setBusy(true);setWorkspaceChanging(true);
-    try{const next=await client.getProject(id);if(run===epoch.current){snapRef.current=next;setSnapshot(next);setDirection(drafts.current.get(id)||'');}}
+    try{if(previousPreview)await previousPreview.client.close(previousPreview.projectId,AbortSignal.timeout(2500)).catch(()=>{/* private ticket expires and owner guards remain */});if(run!==epoch.current)return;const next=await client.getProject(id);if(run===epoch.current){snapRef.current=next;setSnapshot(next);setDirection(drafts.current.get(id)||'');}}
     catch(e){if(run===epoch.current)setError(formatError(e));}
     finally{if(run===epoch.current){setBusy(false);setWorkspaceChanging(false);}}
   };
@@ -461,7 +463,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     }catch(e){setError(formatError(e));}finally{setBusy(false);}
   };
   const create=async(event:React.FormEvent)=>{
-    event.preventDefault();if(!client||!newTitle.trim())return;setBusy(true);
+    event.preventDefault();if(!client||!newTitle.trim()||stagingIdentity?.canCreateProject===false)return;setBusy(true);
     try{const p=await client.createProject(newTitle.trim());setProjects(previous=>[...previous,p]);setNewTitle('');setCreateOpen(false);await switchProject(p.id);}
     catch(e){setError(formatError(e));}finally{setBusy(false);}
   };
@@ -559,12 +561,12 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const actionAffordance=actionProposal&&currentActionValid()?<ModelActionConfirmation key={actionProposal.proposal.id} client={actionProposal.client} proposal={actionProposal.proposal} valid={currentActionValid} onConfirmed={confirmHighlight} onDismiss={()=>setActionProposal(null)}/>:null;
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0&&!ownedActive?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall||byokVoice?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
+  return <div className="app-shell" data-hosted-owner-review={stagingIdentity?.canCreateProject===false?'true':undefined} data-canvas={visible.length===0&&!ownedActive?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall||byokVoice?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
     <span className="sr-only" role="status">{christmasAnnouncement}</span>
     <header className="app-header">
       <div className="workspace-identity">
         <div className="project-selector" ref={projectMenuRef}><button className="project-button" aria-expanded={projectMenu} aria-haspopup="menu" onClick={()=>{setToolsOpen(false);setProjectMenu(v=>!v);}}><span className="project-name">{snapshot?.project.title||'Workspace'}</span><Icon name="chevron" size={14}/></button>
-          {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
+          {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">{OWNER_REVIEW?'Approved projects':'Workspaces'}</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}{!OWNER_REVIEW&&stagingIdentity?.canCreateProject!==false&&<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button>}</div>}
         </div>
       </div>
       <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={()=>{closeVoice();cancelModelText();if(modelClient&&modelStatus?.enabled)void modelClient.disconnect(AbortSignal.timeout(3000)).catch(()=>{}).finally(()=>onStagingSignOut?.());else onStagingSignOut?.();}}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture" title="Interactive example, not connected to an agent"><span className="connection-dot"/><span>Demo</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
@@ -593,7 +595,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0&&!ownedActive?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
         :ownedActive&&ownedOpen?<OwnedProjectPreviewFrame client={ownedOpen.client} projectId={ownedOpen.projectId} projectRevision={ownedOpen.revision} valid={ownedProjectCurrent} onClose={closeOwnedPreview} onBridgeAvailable={setOwnedBridge} highlightFocus={highlightFocus} onPrivateFocus={value=>{privateFocus.current=value;setHighlightFocus(null);setActionProposal(null);}}/>
-        :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{ownedAvailable&&<button type="button" className="example-link" onClick={openOwnedPreview}>Open project <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}{STAGING&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
+        :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{ownedAvailable&&<button type="button" className="example-link" onClick={openOwnedPreview}>Open project <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}{OWNER_REVIEW&&!ownedAvailable&&snapshot&&<span role="status" className="tiny-label">{ownedDiscovery?'No reviewed build available':'Opening workspace…'}</span>}{STAGING&&!OWNER_REVIEW&&stagingIdentity?.canCreateProject!==false&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
         : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onClearSelection={clearSelection} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} onFocus={()=>setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={STAGING&&surface.id===OWNER_DESIGN_SURFACE?<StructuredDesignSurface surface={surface} selectable={designAvailable&&designCap?.design?.pin.surfaceRevision===surface.revision&&designCap?.design?.pin.artifact.sha256===surface.artifact?.sha256} selected={designSelected&&panel==='design'} onSelect={selectDesign}/>:surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
       </section>
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
@@ -639,7 +641,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       </div>
     </main>
     {!STAGING&&!PUBLIC_FIXTURE&&connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
-    {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
+    {createOpen&&stagingIdentity?.canCreateProject!==false&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {modelOpen&&modelClient&&modelStatus&&<Modal title="AI model" onClose={()=>setModelOpen(false)}><ModelSettings client={modelClient} status={modelStatus} onStatus={setModelStatus}/></Modal>}
     {voiceOpen&&snapshot&&voiceScope.current&&voiceScope.current.client===client&&voiceScope.current.epoch===epoch.current&&voiceScope.current.projectId===snapshot.project.id&&voiceScope.current.role===snapshot.role&&<VoicePanel
       projectId={voiceScope.current.projectId}

@@ -7,11 +7,11 @@ const proxy = { '/api': { target, ws: true, changeOrigin: false }, '/preview': {
 export default defineConfig(({mode})=>({
   // Dedicated separate stage output. Do not coerce a public fixture build
   // into an authenticated one, or inline executable worklet data URLs.
-  ...(mode==='staging'?{
-    base:'/',build:{outDir:'dist-staging',emptyOutDir:true,assetsInlineLimit:0,sourcemap:false},
+  ...((mode==='staging'||mode==='owner-review')?{
+    base:'/',build:{outDir:mode==='owner-review'?'dist-owner-review':'dist-staging',emptyOutDir:true,assetsInlineLimit:0,sourcemap:false},
     plugins:[{name:'merlin-staging-only',apply:'build' as const,
       configResolved(config){if(config.env.VITE_MERLIN_PUBLIC_FIXTURE==='1')throw Error('Do not mix public fixture and WorkOS staging builds');},
-      transformIndexHtml(){return [{tag:'meta',attrs:{name:'merlin-build',content:'workos-staging'},injectTo:'head' as const}];}}]
+      transformIndexHtml(){return [{tag:'meta',attrs:{name:'merlin-build',content:mode==='owner-review'?'owner-review':'workos-staging'},injectTo:'head' as const}];}}]
   }:{}),
   server: {
     proxy,
