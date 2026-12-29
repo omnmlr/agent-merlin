@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {parsePointHint,type OwnedPreviewAccess,type OwnedProjectPreviewClient,type VerifiedProjectFocus,type PrivateProjectFocus} from './owned-project-client';
 import {Icon} from './icons';
 
-type Props={client:OwnedProjectPreviewClient;projectId:string;projectRevision:number;valid:()=>boolean;onClose:()=>void;onBridgeAvailable:(available:boolean)=>void;onPrivateFocus:(focus:PrivateProjectFocus|null)=>void};
+type Props={client:OwnedProjectPreviewClient;projectId:string;projectRevision:number;valid:()=>boolean;onClose:()=>void;onBridgeAvailable:(available:boolean)=>void;onPrivateFocus:(focus:PrivateProjectFocus|null)=>void;highlightFocus?:PrivateProjectFocus|null};
 type Result={key:string;access?:OwnedPreviewAccess;error?:string};
 /** Access for an exact reviewed owner-local app. The iframe stays opaque;
  * it supports actual HTML/CSS and explicitly reviewed local scripts, never
@@ -68,11 +68,15 @@ export function OwnedProjectPreviewFrame(props:Props){
     return()=>{window.removeEventListener('message',listen);focusRequest.current?.abort();focusRequest.current=null;};
   },[access,props.client]);
   if(!props.valid())return null;
+  const mark=props.highlightFocus&&focused&&props.highlightFocus.token===focused.privateFocus.token&&props.highlightFocus.requestId===focused.privateFocus.requestId&&props.highlightFocus.manifestSha===focused.privateFocus.manifestSha?focused.rect:null;
+  const viewport=frame.current;
+  const highlight=mark&&viewport?{left:Math.max(0,mark.x),top:Math.max(0,mark.y),width:Math.max(0,Math.min(viewport.clientWidth,mark.x+mark.width)-Math.max(0,mark.x)),height:Math.max(0,Math.min(viewport.clientHeight,mark.y+mark.height)-Math.max(0,mark.y))}:null;
   return <section className="owned-project-preview" aria-label="Approved project preview">
     {current?.access?<iframe ref={frame} onLoad={loaded} key={current.access.pin.sha256+':'+retry} title="Owned project preview" src={current.access.uri} sandbox={current.access.scriptMode==='trusted-fixture'?'allow-scripts':''} referrerPolicy="no-referrer" className="owned-preview-frame"/>:
       <div className="owned-preview-state" role="status">
         <span>{current?.error??'Opening project…'}</span>{current?.error&&<button type="button" className="text-button" disabled={closingChanged} onClick={()=>setRetry(n=>n+1)}>{closingChanged?'Closing…':'Reopen'}</button>}
       </div>}
+    {highlight&&highlight.width>0&&highlight.height>0&&<div role="status" aria-label={"Highlighted "+focused?.label} data-testid="confirmed-project-highlight" style={{position:"absolute",pointerEvents:"none",border:"2px solid #75cfff",borderRadius:8,boxShadow:"0 0 0 2px #101e2bbb,inset 0 0 22px #45bfff30,0 0 24px #45bfff70",zIndex:2,...highlight}}/>}
     {(checking||focusError||focused)&&<div className="owned-focus-chip" role="status" aria-label={focused?'Verified project focus (read-only evidence)':'Project focus'}>
       <span>{checking?'Checking focus…':focusError?'Couldn’t confirm that target':focused?.label}</span><button type="button" className="icon-button" aria-label="Clear project focus" onClick={invalidate}><Icon name="close" size={13}/></button>
     </div>}

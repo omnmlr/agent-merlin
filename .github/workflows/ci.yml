@@ -236,6 +236,23 @@ jobs:
           test -x "$CHROMIUM_PATH"
           node --experimental-strip-types apps/web/tests/owned-project-browser.mjs
 
+      - name: Browser quiet workspace layout at four viewport sizes
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node apps/web/tests/quiet-layout-browser.mjs
+          node --experimental-strip-types apps/web/tests/quiet-owned-layout-browser.mjs
+
+      - name: Browser QA for owner BYOK speech and text conversation
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node --experimental-strip-types apps/web/tests/byok-voice-browser.mjs
+
       - name: Browser QA for exact protected preview client
         timeout-minutes: 5
         run: |
@@ -326,6 +343,15 @@ jobs:
           export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
           test -x "$CHROMIUM_PATH"
           npm run test:browser:reply-ui
+
+      - name: Owner-reviewed Box checkpoint UI against local synthetic Core
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          npm run build --workspace @merlin/web
+          node --experimental-strip-types apps/web/tests/box-checkpoint-browser.mjs
 
       - name: Private WorkOS staging web and synthetic HTTPS auth lifecycle
         timeout-minutes: 6

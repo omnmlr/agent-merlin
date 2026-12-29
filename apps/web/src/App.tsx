@@ -5,8 +5,13 @@ import { Presence } from './Presence';
 import { observedWork,presenceState,compactPresenceLabel } from './presence';
 import type { VoicePresentation, PresenceState } from './presence';
 import { Modal } from './Modal';
+import { BoxCheckpointPanel } from './BoxCheckpointPanel';
 import { VoicePanel } from './VoicePanel';
 import { BufferedCallDock } from './BufferedCallDock';
+import {BYOKVoiceDock} from './BYOKVoiceDock';
+import {browserVoicePlatform} from './browser-voice-session';
+import type {ModelClient,ModelStatus} from './model-client';
+import {ModelSettings} from './ModelSettings';
 import type {HttpBufferedCallHost} from '@merlin/voice-runtime';
 import { callReducer, idleCall, callRehearsalAllowed } from './call-rehearsal';
 import { CallRehearsalControls, callRehearsalPresence } from './CallRehearsalControls';
@@ -33,7 +38,7 @@ import { authoritativeMutation,evolveWorkspace as evolve,feedbackForSelection,is
 import {OwnerDesignClient,OWNER_DESIGN_SURFACE} from './owner-design-client';
 import type {DesignCapability} from './owner-design-client';
 import {OwnerDesignPanel,StructuredDesignSurface} from './OwnerDesignPanel';
-type Panel = 'activity'|'requirements'|'agents'|'design'|null;
+type Panel = 'activity'|'requirements'|'agents'|'design'|'checkpoints'|null;
 // Public static builds never probe Core or surface a local credential field.
 const STAGING=import.meta.env.MODE==='staging';
 const PUBLIC_FIXTURE=!STAGING&&import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
@@ -116,6 +121,14 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [voiceChecking,setVoiceChecking]=useState(false);
   const [bufferedCall,setBufferedCall]=useState<{host:HttpBufferedCallHost;mode:'live'|'fixture'}|null>(null);
   const [bufferedPresence,setBufferedPresence]=useState<PresenceState|null>(null);
+  const [byokVoice,setByokVoice]=useState<{client:ModelClient;mode:'provider'|'fixture'}|null>(null);
+  const [modelOpen,setModelOpen]=useState(false);
+  const [modelStatus,setModelStatus]=useState<ModelStatus|null>(null);
+  const [modelTextReply,setModelTextReply]=useState<{text:string;mode:'provider'|'fixture'}|null>(null);
+  const [modelSending,setModelSending]=useState(false);
+  const modelPending=useRef<{controller:AbortController;client:ModelClient}|null>(null);
+  const cancelModelText=()=>{const pending=modelPending.current;modelPending.current=null;
+    if(pending){pending.controller.abort();void pending.client.cancel(AbortSignal.timeout(5000)).catch(()=>{});}setModelSending(false);};
   const bufferedStop=useRef<(()=>void)|null>(null);
   const voiceLink=useRef<LinkStatus>('connecting');voiceLink.current=status;
   const [call,sendCall]=useReducer(callReducer,idleCall);
@@ -164,10 +177,20 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const scopedCallAllowed=import.meta.env.DEV&&isFixture&&scopedWorkspaceCallAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,import.meta.env.VITE_MERLIN_SCOPED_CALL_FIXTURE,window.location);
   const scopedCallActive=scopedCallAllowed&&scopedCallOpen;
   const simulatedCallActive=callAllowed&&!scopedCallAllowed&&call.phase!=='idle';
-  const callActive=!!bufferedCall||scopedCallActive||simulatedCallActive;
+  const callActive=!!bufferedCall||!!byokVoice||scopedCallActive||simulatedCallActive;
+  const modelClient=useMemo(()=>client instanceof HttpWorkspace&&snapshot?.role==='owner'&&status==='live'?client.modelClient(snapshot.project.id):null,[client,snapshot?.project.id,snapshot?.role,status]);
+  useEffect(()=>{
+    setModelOpen(false);setModelStatus(null);setModelTextReply(null);cancelModelText();
+    if(!modelClient)return;
+    const controller=new AbortController();
+    void modelClient.status(controller.signal).then(result=>{if(!controller.signal.aborted)setModelStatus(result);}).catch(()=>{});
+    return()=>{controller.abort();const pending=modelPending.current;if(pending&&pending.client===modelClient){modelPending.current=null;pending.controller.abort();void pending.client.cancel(AbortSignal.timeout(5000)).catch(()=>{});}};
+  },[modelClient]);
   const scopedCallValid=()=>{const p=scopedCallPin.current;return !!p&&p.client.mode==='fixture'&&latestClient.current===p.client&&epoch.current===p.epoch&&snapRef.current?.project.id===p.projectId&&scopedWorkspaceCallAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,import.meta.env.VITE_MERLIN_SCOPED_CALL_FIXTURE,window.location);};
   const closeScopedCall=()=>{scopedCallPin.current=null;scopedCallStop.current?.();scopedCallStop.current=null;setScopedCallOpen(false);setScopedCallPresence(null);};
   const openScopedCall=()=>{if(!scopedCallAllowed||!client||!snapshot||busy||snapshot.project.id!==snapRef.current?.project.id)return;scopedCallPin.current={client,projectId:snapshot.project.id,epoch:epoch.current,generation:++scopedCallGeneration.current};setScopedCallPresence(null);setComposerOpen(false);setScopedCallOpen(true);};
+  const modelMode=modelStatus?.enabled&&(modelStatus.state==='ready'||modelStatus.state==='configured')&&(modelStatus.source==='provider'||modelStatus.source==='fixture')?modelStatus.source:null;
+  const modelUsable=!!modelClient&&!!modelMode;
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
   const ownedPreviewClient=useMemo(()=>client instanceof HttpWorkspace?client.ownedProjectPreview():null,[client]);
   const [ownedDiscovery,setOwnedDiscovery]=useState<{client:OwnedProjectPreviewClient;projectId:string;revision:number;enabled:boolean}|null>(null);
@@ -183,6 +206,17 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     void ownedPreviewClient.enabled(projectId,controller.signal).then(enabled=>{if(!controller.signal.aborted)setOwnedDiscovery({client:ownedPreviewClient,projectId,revision,enabled});});
     return()=>controller.abort();
   },[ownedPreviewClient,status,snapshot?.project.id,snapshot?.project.revision,snapshot?.role]);
+  const boxClient=useMemo(()=>client instanceof HttpWorkspace&&snapshot?.role==='owner'?client.boxCheckpoint(snapshot.project.id):null,[client,snapshot?.project.id,snapshot?.role]);
+  const [boxCapability,setBoxCapability]=useState<{client:NonNullable<typeof boxClient>;mode:'fixture'|'live'}|null>(null);
+  useEffect(()=>{
+    setBoxCapability(null);
+    if(!boxClient||status!=='live'||workspaceChanging)return;
+    const controller=new AbortController();
+    void boxClient.mode(controller.signal).then(mode=>{if(mode&&!controller.signal.aborted)setBoxCapability({client:boxClient,mode});});
+    return()=>controller.abort();
+  },[boxClient,status,workspaceChanging]);
+  const boxMode=boxCapability?.client===boxClient&&status==='live'&&!workspaceChanging?boxCapability.mode:null;
+  const boxValid=()=>!!boxClient&&latestClient.current===client&&snapRef.current?.project.id===boxClient.projectId&&snapRef.current?.role==='owner'&&voiceLink.current==='live';
   const scopedStatus:LinkStatus=workspaceChanging?'connecting':status;
   const [designDiscovery,setDesignDiscovery]=useState<{client:OwnerDesignClient;cap:DesignCapability}|null>(null);
   const [designSelected,setDesignSelected]=useState(false),[designBusy,setDesignBusy]=useState(false);
@@ -203,14 +237,14 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   useEffect(()=>{if(!designCap)setPanel(old=>old==='design'?null:old);},[designCap]);
 
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
-  const closeVoice=()=>{voiceScope.current=null;bufferedStop.current?.();bufferedStop.current=null;setBufferedCall(null);setBufferedPresence(null);setVoiceChecking(false);setVoiceOpen(false);setVoicePresence(null);};
+  const closeVoice=()=>{voiceScope.current=null;bufferedStop.current?.();bufferedStop.current=null;setBufferedCall(null);setByokVoice(null);setBufferedPresence(null);setVoiceChecking(false);setVoiceOpen(false);setVoicePresence(null);};
   const currentVoiceScope=()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId&&snapRef.current?.role===scope.role;};
   const currentBufferedScope=()=>currentVoiceScope()&&voiceScope.current?.role==='owner'&&voiceLink.current==='live';
   useEffect(()=>{
     const scope=voiceScope.current;
-    if((voiceOpen||bufferedCall||voiceChecking)&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role||!!bufferedCall&&status!=='live'))closeVoice();
-  },[voiceOpen,bufferedCall,voiceChecking,client,snapshot?.project.id,snapshot?.role,status]);
-  const clearContext=()=>{setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+    if((voiceOpen||bufferedCall||byokVoice||voiceChecking)&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role||(!!bufferedCall||!!byokVoice)&&status!=='live'))closeVoice();
+  },[voiceOpen,bufferedCall,byokVoice,voiceChecking,client,snapshot?.project.id,snapshot?.role,status]);
+  const clearContext=()=>{setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();setModelOpen(false);cancelModelText();setModelTextReply(null);clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -342,6 +376,22 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       }
     }finally{setBusy(false);}
   },[client,selection,inspectorOpen]);
+  const askModel=async(event:React.FormEvent)=>{
+    event.preventDefault();
+    if(!modelUsable||!modelClient||!modelMode||!client||!snapshot||busy||modelSending||callActive||!direction.trim())return;
+    if(selection&&!selectedCurrent){setError('Select the current object again.');return;}
+    const active=client,projectId=snapshot.project.id,run=epoch.current,role=snapshot.role,draft=direction;
+    const valid=()=>latestClient.current===active&&epoch.current===run&&snapRef.current?.project.id===projectId&&snapRef.current?.role===role&&role==='owner'&&voiceLink.current==='live';
+    const controller=new AbortController(),pending={controller,client:modelClient};
+    modelPending.current=pending;setModelSending(true);setError('');setModelTextReply(null);
+    try{
+      const answer=await modelClient.reply(draft.trim(),ownedProjectCurrent()?privateFocus.current:selectedCurrent,controller.signal);
+      if(modelPending.current!==pending||!valid()||controller.signal.aborted||answer.source!==modelMode)return;
+      setModelTextReply({text:answer.reply+(answer.partial?' (Response incomplete.)':''),mode:answer.source});setDirection(current=>current===draft?'':current);
+      void modelClient.status().then(value=>{if(valid())setModelStatus(value);}).catch(()=>{});
+    }catch{if(modelPending.current===pending&&valid()&&!controller.signal.aborted){setError('Merlin could not reply. Check the AI model connection.');void modelClient.status().then(value=>{if(valid())setModelStatus(value);}).catch(()=>{});}}
+    finally{if(modelPending.current===pending){modelPending.current=null;setModelSending(false);}}
+  };
   const submitDirection=async(event:React.FormEvent)=>{
     event.preventDefault();
     if(!client||!snapshot||!direction.trim()||busy)return;
@@ -401,7 +451,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   };
   const connect=async(event:React.FormEvent)=>{
     event.preventDefault();if(STAGING)return;setConnectionBusy(true);setError('');
-    try{await install(new HttpWorkspace(token.trim()),snapshot?.project.id);setToken('');setConnectOpen(false);safeReceipt('Connected to Merlin Core.');}
+    try{await install(new HttpWorkspace(token.trim()),snapshot?.project.id);setToken('');setConnectOpen(false);setReceipt('');}
     catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}
   };
   const newFixture=async()=>{if(STAGING||!fixture)return;setToken('');setConnectionBusy(true);try{await install(fixture);setConnectOpen(false);safeReceipt('Using the local synthetic fixture.');}catch(e){setError(formatError(e));}finally{setConnectionBusy(false);}};
@@ -416,25 +466,34 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   },[]);
   const endCall=()=>{closeScopedCall();sendCall({type:'hangup'});requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
   const openComposer=()=>{if(callActive)return;setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
-  const openVoiceInput=async()=>{if(!snapshot||!client||voiceOpen||callActive||voiceChecking)return;setToolsOpen(false);setProjectMenu(false);const scope={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};voiceScope.current=scope;
+  const openVoiceInput=async()=>{if(!snapshot||!client||voiceOpen||callActive||voiceChecking||modelSending)return;setToolsOpen(false);setProjectMenu(false);const scope={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};voiceScope.current=scope;
     if(client instanceof HttpWorkspace&&snapshot.role==='owner'&&status==='live'){
       setVoiceChecking(true);
       try{const host=client.bufferedCallHost(scope.projectId),capability=await host.capability();if(voiceScope.current!==scope||!currentBufferedScope())return;
-        if(capability.available&&(capability.mode==='live'||capability.mode==='fixture')){setComposerOpen(false);setBufferedPresence(null);setBufferedCall({host,mode:capability.mode});return;}
+        if(capability.available&&capability.mode==='live'){setComposerOpen(false);setBufferedPresence(null);setBufferedCall({host,mode:'live'});return;}
+        if(modelClient&&browserVoicePlatform()){
+          const model=await modelClient.status().catch(()=>null);
+          if(voiceScope.current!==scope||!currentBufferedScope())return;
+          if(model){setModelStatus(model);
+            if(model.enabled&&(model.state==='ready'||model.state==='configured')&&(model.source==='provider'||model.source==='fixture')){
+              setComposerOpen(false);setBufferedPresence(null);setByokVoice({client:modelClient,mode:model.source});return;
+            }}
+        }
+        if(capability.available&&capability.mode==='fixture'){setComposerOpen(false);setBufferedPresence(null);setBufferedCall({host,mode:'fixture'});return;}
       }catch{/* No live call is claimed when capability is unavailable. */}
       finally{if(voiceScope.current===scope)setVoiceChecking(false);}
     }
     if(voiceScope.current===scope&&currentVoiceScope())setVoiceOpen(true);
   };
-  useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen]);
+  useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen&&!modelOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen,modelOpen]);
   useEffect(()=>{
     const keyboard=(e:KeyboardEvent)=>{
-      if(e.defaultPrevented||voiceOpen||connectOpen||createOpen)return;
+      if(e.defaultPrevented||voiceOpen||connectOpen||createOpen||modelOpen)return;
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openComposer();}
       if(e.key==='Escape'&&composerOpen&&!toolsOpen&&!projectMenu){e.preventDefault();closeComposer();}
     };
     document.addEventListener('keydown',keyboard);return()=>document.removeEventListener('keydown',keyboard);
-  },[composerOpen,voiceOpen,connectOpen,createOpen,toolsOpen,projectMenu]);
+  },[composerOpen,voiceOpen,connectOpen,createOpen,modelOpen,toolsOpen,projectMenu]);
   useEffect(()=>{
     if(!toolsOpen)return;
     const outside=(e:PointerEvent)=>{if(!toolsRef.current?.contains(e.target as Node))setToolsOpen(false);};
@@ -478,12 +537,12 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const timer=setTimeout(()=>setCompletedTurn(null),1600);return()=>clearTimeout(timer);
   },[terminalEvent?.id,status,snapshot?.project.id]);
   const approvalWaiting=status==='live'&&!!observedWork(snapshot?.events||[])?.approvals.size;
-  const workPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
-  const presence:PresenceState=bufferedCall?(bufferedPresence??{phase:'idle',label:'Call ready',detail:bufferedCall.mode==='live'?'Voice conversation':'Local rehearsal'}):voiceChecking?{phase:'waiting' as const,label:'Checking voice',detail:'Microphone off'}:scopedCallActive?(scopedCallPresence??scopedWorkspaceCallPresence(null)):simulatedCallActive?callRehearsalPresence(call):workPresence;
+  const workPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy||modelSending,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const presence:PresenceState=bufferedCall||byokVoice?(bufferedPresence??{phase:'idle',label:'Call ready',detail:bufferedCall?.mode==='live'||byokVoice?.mode==='provider'?'Voice conversation':'Local rehearsal'}):voiceChecking?{phase:'waiting' as const,label:'Checking voice',detail:'Microphone off'}:scopedCallActive?(scopedCallPresence??scopedWorkspaceCallPresence(null)):simulatedCallActive?callRehearsalPresence(call):workPresence;
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-canvas={visible.length===0&&!ownedActive?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
+  return <div className="app-shell" data-canvas={visible.length===0&&!ownedActive?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall||byokVoice?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
     <span className="sr-only" role="status">{christmasAnnouncement}</span>
     <header className="app-header">
       <div className="workspace-identity">
@@ -491,14 +550,16 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">Workspaces</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button></div>}
         </div>
       </div>
-      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={onStagingSignOut}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture" title="Interactive example, not connected to an agent"><span className="connection-dot"/><span>Demo</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
+      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={()=>{closeVoice();cancelModelText();if(modelClient&&modelStatus?.enabled)void modelClient.disconnect(AbortSignal.timeout(3000)).catch(()=>{}).finally(()=>onStagingSignOut?.());else onStagingSignOut?.();}}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture" title="Interactive example, not connected to an agent"><span className="connection-dot"/><span>Demo</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
         <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="layers" size={19}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
             {festive&&<button className="workspace-option" aria-label="Turn Christmas mode off" onClick={()=>{setHoliday(false);setToolsOpen(false);toolsButton.current?.focus();}}><span>Turn Christmas mode off</span></button>}
             <button className="workspace-option" aria-label="Show managed agents" aria-pressed={panel==='agents'} onClick={()=>openPanel('agents')}><Icon name="activity" size={17}/><span>Agents</span>{approvalWaiting&&<span className="option-alert"/>}</button>
+            {boxMode&&<button className="workspace-option" aria-label="Show project checkpoints" aria-pressed={panel==='checkpoints'} onClick={()=>openPanel('checkpoints')}><Icon name="document"/><span>{boxMode==='live'?'Box checkpoints':'Checkpoint rehearsal'}</span></button>}
             <button className="workspace-option" aria-label="Show activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity"/><span>Activity</span></button>
             <button className="workspace-option" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock"/><span>Requirements</span></button>
+            {modelClient&&modelStatus?.enabled&&<button className="workspace-option" aria-label="AI model settings" onClick={()=>{closeVoice();cancelModelText();setToolsOpen(false);setComposerOpen(false);setModelOpen(true);}}><Icon name="activity"/><span>AI model</span></button>}
             {designAvailable&&<button className="workspace-option" aria-label={designCap?.design?'Review structured design':'Create structured design'} aria-pressed={panel==='design'} onClick={()=>{clearSelection();setDesignSelected(false);setComposerOpen(false);openPanel('design');}}><Icon name="document" size={17}/><span>{designCap?.design?'Design':'Create design'}</span></button>}
             {ownedAvailable&&<button className="workspace-option" aria-label={ownedActive?'Close approved project':'Open approved project'} onClick={ownedActive?closeOwnedPreview:openOwnedPreview}><Icon name={ownedActive?'close':'document'}/><span>{ownedActive?'Close project':'Open project'}</span></button>}
             {ownedActive&&<button className="workspace-option" aria-label="Inspect project objects" onClick={()=>{setToolsOpen(false);safeReceipt(ownedBridge?'Hold and circle. On desktop, Shift-drag.':'Object selection is not connected to this preview.');}}><Icon name="pointer"/><span>Inspect objects</span></button>}
@@ -520,6 +581,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       </section>
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
       {(panel==='activity'||panel==='requirements')&&<ActivityPanel panel={panel} events={snapshot?.events||[]} requirements={snapshot?.requirements||[]} surfaces={snapshot?.surfaces||[]} fixture={isFixture} canApprove={isFixture||snapshot?.role==='owner'} onClose={closePanel} busy={busy} onApprove={r=>void approve(r)}/>}
+      {panel==='checkpoints'&&boxMode&&boxClient&&<BoxCheckpointPanel key={boxClient.projectId} client={boxClient} mode={boxMode} valid={boxValid} onClose={closePanel}/>}
       {snapshot&&<ManagedPanel key={snapshot.project.id} visible={panel==='agents'} snapshot={snapshot} client={client instanceof HttpWorkspace?client:null} status={scopedStatus} selection={selectedCurrent} onClose={closePanel} onClear={clearSelection} scopeGuard={scopeGuard} previewClient={previewClient} refreshWorkspace={refreshWorkspace} onObservedState={setObservedAgent}/>}
       {designClient&&designCap&&snapshot&&client instanceof HttpWorkspace&&<OwnerDesignPanel key={'structured:'+snapshot.project.id} client={designClient} workspace={client} cap={designCap} visible={panel==='design'&&designAvailable} selected={designSelected} onSelect={selectDesign} onClose={closePanel} scopeValid={designScopeValid} refreshCapability={refreshDesign} refreshWorkspace={()=>refreshWorkspace(designClient.scope.projectId)} onBusy={setDesignBusy}/>}
       {selectedCurrent&&!inspectorOpen&&!composerOpen&&panel===null&&<div className="quiet-selection" aria-label="Selected object"><button type="button" aria-label="Open selected object details" onClick={()=>setInspectorOpen(true)}><Icon name="pointer" size={15}/><span>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)}</span><Icon name="chevron" size={13}/></button><button className="icon-button" type="button" aria-label="Clear selection" onClick={clearSelection}><Icon name="close" size={14}/></button></div>}
@@ -528,19 +590,28 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
         {error&&!connectOpen&&!createOpen&&<div className="receipt error-receipt" role="alert">{error}<button className="icon-button" aria-label="Dismiss error" onClick={()=>setError('')}><Icon name="close" size={14}/></button></div>}
         {approvalWaiting&&panel!=='agents'&&<button className="approval-callout" onClick={()=>{setPanel('agents');closeInspector();}}><span className="approval-pin"/> Review waiting approval <Icon name="arrow" size={13} style={{transform:'rotate(90deg)'}}/></button>}
         <div className="command-dock presence-dock" data-open={composerOpen?'true':'false'}>
-          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={bufferedCall?'Voice conversation status':scopedCallActive?'Local transport call status':callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen||PUBLIC_FIXTURE}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
-          {!composerOpen&&!callActive&&<button type="button" className="direct-voice-button" aria-label="Voice input" title={isFixture?'Voice input':'Speak to Merlin'} disabled={!snapshot||!client||voiceOpen||voiceChecking} onClick={openVoiceInput}><Icon name="mic" size={18}/></button>}
-          {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={submitDirection}>
+          <button type="button" ref={presenceButton} className="presence-trigger" aria-label={bufferedCall||byokVoice?'Voice conversation status':scopedCallActive?'Local transport call status':callActive?'Call rehearsal status':composerOpen?'Collapse presence':'Open Merlin controls'} aria-expanded={composerOpen} aria-disabled={callActive||undefined} aria-keyshortcuts="Control+K Meta+K" title={composerOpen?'Return to compact presence':'Speak or type · Ctrl/⌘ K'} onClick={composerOpen?closeComposer:openComposer}><Presence state={presence} visible={!voiceOpen||PUBLIC_FIXTURE}/>{festive&&!voiceOpen&&<ChristmasSweater/>}{!composerOpen&&direction&&<span className="draft-pin" title="Unsent draft"/>}</button>
+          {!composerOpen&&!callActive&&<button type="button" className="direct-voice-button" aria-label="Voice input" title={isFixture?'Voice input':'Speak to Merlin'} disabled={!snapshot||!client||voiceOpen||voiceChecking||modelSending} onClick={openVoiceInput}><Icon name="mic" size={18}/></button>}
+          {!composerOpen?<div className="presence-caption compact-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.label+' · '+presence.detail}><strong>Merlin</strong><span className="presence-status-line"><Icon name={presence.phase==='recording'?'mic':presence.phase==='review'?'lock':presence.phase==='confirmed'?'check':'activity'} size={12}/>{compactPresenceLabel(presence)}{direction&&<span className="sr-only"> · Draft kept</span>}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div>:<form className="composer" aria-label="Merlin direction" onSubmit={modelUsable?askModel:submitDirection}>
           <div className="composer-top"><div className="presence-caption" role="status" aria-label="Merlin presence" data-state={presence.label} title={presence.detail}><strong>Merlin</strong><span className="presence-status-line">{compactPresenceLabel(presence)}</span><span className="sr-only">{presence.label} · {presence.detail}</span></div><button type="button" className="icon-button composer-collapse" aria-label="Collapse Merlin controls" aria-expanded="true" onClick={closeComposer}><Icon name="minus" size={19}/></button></div>
           {selectedCurrent&&<div className="composer-context"><span className="selection-pill"><Icon name="pointer" size={13}/>{stringOf(selectedCurrent.properties.label,selectedCurrent.objectId).slice(0,55)} · r{selectedCurrent.surfaceRevision}<button type="button" className="icon-button" aria-label="Clear composer selection" onClick={clearSelection}><Icon name="close" size={13}/></button></span></div>}
           <div className="composer-main">
-          <textarea rows={2} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
-          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client||voiceChecking} onClick={openVoiceInput}><Icon name="mic" size={22}/></button>
-          <button type="submit" className="send-button" aria-label="Submit direction" disabled={busy||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
-          <div className="composer-foot">{isFixture?'Preview only':'Not sent yet'}</div>
+          <textarea rows={2} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={modelUsable?'Ask Merlin':selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
+          <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client||voiceChecking||modelSending} onClick={openVoiceInput}><Icon name="mic" size={22}/></button>
+          <button type="submit" className="send-button" aria-label={modelUsable?'Ask Merlin':'Submit direction'} disabled={busy||modelSending||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
+          <div className="composer-foot">{modelUsable?modelSending?'Merlin is thinking…':modelMode==='fixture'?'Local rehearsal':'Model conversation':isFixture?'Preview only':'Not sent yet'}
+          {modelUsable&&modelSending?<button className="text-button" type="button" onClick={cancelModelText}>Cancel</button>:modelUsable&&direction.trim()&&<button className="text-button" type="button" disabled={busy} onClick={submitDirection}>Record direction</button>}</div>
+          {modelTextReply&&<div className="receipt" role="status"><span>{modelTextReply.mode==='fixture'?'Rehearsal: ':''}{modelTextReply.text}</span><button className="icon-button" type="button" aria-label="Dismiss Merlin reply" onClick={()=>setModelTextReply(null)}><Icon name="close" size={13}/></button></div>}
           {scopedCallAllowed?<button type="button" className="call-rehearsal-entry" onClick={openScopedCall}>Open local transport call</button>:callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
         {bufferedCall&&<BufferedCallDock host={bufferedCall.host} mode={bufferedCall.mode} valid={currentBufferedScope} selection={()=>ownedProjectCurrent()?privateFocus.current:voiceSelection.current} stopRef={bufferedStop} onPresence={setBufferedPresence} onCorrection={async()=>{const scope=voiceScope.current;if(!scope||!currentBufferedScope())return;await refreshWorkspace(scope.projectId);if(voiceScope.current===scope&&currentBufferedScope()){setInspectorOpen(false);setPanel('requirements');safeReceipt('Direction saved for review.');}}} onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}
+        {byokVoice&&<BYOKVoiceDock mode={byokVoice.mode} valid={currentBufferedScope}
+          respond={async(text,signal)=>{if(!currentBufferedScope()||modelClient!==byokVoice.client)throw Error('Workspace changed.');
+            const response=await byokVoice.client.reply(text,ownedProjectCurrent()?privateFocus.current:voiceSelection.current,signal).finally(()=>{void byokVoice.client.status().then(value=>{if(currentBufferedScope())setModelStatus(value);}).catch(()=>{});});
+            if(!currentBufferedScope()||signal.aborted||response.source!==byokVoice.mode)throw Error('Model session changed.');
+            return {reply:response.reply+(response.partial?' The answer was cut off.':'')};}}
+          cancel={signal=>byokVoice.client.cancel(signal)} stopRef={bufferedStop} onPresence={setBufferedPresence}
+          onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}
         {simulatedCallActive&&<CallRehearsalControls call={call} send={sendCall} onEnd={endCall}/>}
         {scopedCallActive&&scopedCallPin.current&&<ScopedCallWorkspaceControls key={scopedCallPin.current.generation} projectId={scopedCallPin.current.projectId} generation={scopedCallPin.current.generation} valid={scopedCallValid} stopRef={scopedCallStop} onPresence={setScopedCallPresence} onEnd={endCall}/>}
         </div>
@@ -548,6 +619,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     </main>
     {!STAGING&&!PUBLIC_FIXTURE&&connectOpen&&<Modal title="Connect Merlin" onClose={()=>{setToken('');setConnectOpen(false);setError('');}}><p className="muted">Use the same-origin Core service. For local development, enter its explicitly configured fixture bearer token. The token is held only in this tab's memory.</p><form onSubmit={connect}><label className="field"><span>Local bearer (optional)</span><input value={token} type="password" autoComplete="off" aria-label="Local bearer token" placeholder="Leave empty for a signed-in session" onChange={e=>setToken(e.target.value)}/></label><button className="button primary full" disabled={connectionBusy}>Connect to Core</button></form><button className="button secondary full" disabled={connectionBusy} onClick={()=>void newFixture()}>Use local fixture instead</button>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
     {createOpen&&<Modal title="New workspace" onClose={()=>{setCreateOpen(false);setNewTitle('');setError('');}}><form onSubmit={create}><label className="field"><span>Workspace name</span><input aria-label="Workspace name" value={newTitle} maxLength={140} required onChange={e=>setNewTitle(e.target.value)} placeholder="Give your workspace a name"/></label><button className="button primary full" disabled={busy||!newTitle.trim()}>Create workspace</button></form>{error&&<p role="alert" className="error">{error}</p>}</Modal>}
+    {modelOpen&&modelClient&&modelStatus&&<Modal title="AI model" onClose={()=>setModelOpen(false)}><ModelSettings client={modelClient} status={modelStatus} onStatus={setModelStatus}/></Modal>}
     {voiceOpen&&snapshot&&voiceScope.current&&voiceScope.current.client===client&&voiceScope.current.epoch===epoch.current&&voiceScope.current.projectId===snapshot.project.id&&voiceScope.current.role===snapshot.role&&<VoicePanel
       projectId={voiceScope.current.projectId}
       client={voiceScope.current.client instanceof HttpWorkspace?voiceScope.current.client:null}

@@ -4,7 +4,7 @@ type Pin={projectId:string;revision:number;sha256:string};
 export type PointBridge={protocol:'merlin.preview.point/v1';nonce:string;sourceEntrySha256:string;derivedEntrySha256:string};
 export type OwnedPreviewAccess={uri:string;pin:Pin;expiresAt:number;scriptMode:'disabled'|'trusted-fixture';sourceCommit:string;pointBridge?:PointBridge};
 export type PrivateProjectFocus={kind:'private-project-focus';token:string;nonce:string;requestId:string;manifestSha:string;revision:number};
-export type PointHint={nonce:string;requestId:string;manifestSha:string;revision:number;x:number;y:number;viewport:{width:number;height:number};scroll:{x:number;y:number};target:{stableId:string|null;tag:string;role:string;text:string;rect:{x:number;y:number;width:number;height:number}}};
+export type PointHint={nonce:string;requestId:string;manifestSha:string;revision:number;x:number;y:number;viewport:{width:number;height:number};scroll:{x:number;y:number};target:{stableId:string|null;tag:string;role:string;text:string;rect:{x:number;y:number;width:number;height:number}};replayClicks?:string[]};
 const obj=(v:unknown)=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const sha=(v:unknown,n:number):v is string=>typeof v==='string'&&new RegExp('^[0-9a-f]{'+n+'}$').test(v);
 const projectKey=(id:string)=>{if(!/^[A-Za-z0-9_-]{1,128}$/.test(id))throw Error('Invalid project');return id;};
@@ -31,9 +31,10 @@ export function parsePointHint(value:unknown,access:OwnedPreviewAccess):PointHin
     !bounded(r.x,0,v.width-0.001)||!bounded(r.y,0,v.height-0.001)||!bounded(s.x,0,100000)||!Number.isInteger(s.x)||!bounded(s.y,0,100000)||!Number.isInteger(s.y)||
     (t.stableId!==null&&(!short(t.stableId,128)||!t.stableId))||!short(t.tag,128)||!short(t.role,128)||!short(t.text,512)||
     !bounded(b.x,-100000,100000)||!bounded(b.y,-100000,100000)||!bounded(b.width,0.001,100000)||!bounded(b.height,0.001,100000))return null;
-  return {nonce:access.pointBridge.nonce,requestId:r.requestId,manifestSha:access.pin.sha256,revision:access.pin.revision,x:r.x,y:r.y,viewport:{width:v.width,height:v.height},scroll:{x:s.x,y:s.y},target:{stableId:t.stableId,tag:t.tag,role:t.role,text:t.text,rect:{x:b.x,y:b.y,width:b.width,height:b.height}}};
+  if(r.replayClicks!==undefined&&(!Array.isArray(r.replayClicks)||r.replayClicks.length>16||r.replayClicks.some(v=>typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(v))))return null;
+  return {nonce:access.pointBridge.nonce,requestId:r.requestId,manifestSha:access.pin.sha256,revision:access.pin.revision,x:r.x,y:r.y,viewport:{width:v.width,height:v.height},scroll:{x:s.x,y:s.y},target:{stableId:t.stableId,tag:t.tag,role:t.role,text:t.text,rect:{x:b.x,y:b.y,width:b.width,height:b.height}},...(Array.isArray(r.replayClicks)?{replayClicks:[...r.replayClicks] as string[]}:{})};
 }
-export type VerifiedProjectFocus={label:string;objectId:string;surfaceId:string;surfaceRevision:number;frameDigest:string;privateFocus:PrivateProjectFocus};
+export type VerifiedProjectFocus={label:string;objectId:string;surfaceId:string;surfaceRevision:number;frameDigest:string;privateFocus:PrivateProjectFocus;rect:PointHint["target"]["rect"]};
 function parseFocusReceipt(raw:unknown,access:OwnedPreviewAccess,hint:PointHint):VerifiedProjectFocus{
   const r=obj(raw),p=obj(r.previewPin),e=obj(r.evidence),v=obj(r.viewport),s=obj(r.scroll),selection=obj(e.selection),surface=obj(e.surface),properties=obj(selection.properties);
   if(r.requestId!==hint.requestId||p.projectId!==access.pin.projectId||p.revision!==access.pin.revision||p.sha256!==access.pin.sha256||r.sourceCommit!==access.sourceCommit||
@@ -43,7 +44,7 @@ function parseFocusReceipt(raw:unknown,access:OwnedPreviewAccess,hint:PointHint)
   const f=obj(r.privateFocus);if(f.kind!=='private-project-focus'||!sha(f.token,32)||f.nonce!==hint.nonce||f.requestId!==hint.requestId||f.manifestSha!==hint.manifestSha||f.revision!==hint.revision)throw Error('Invalid private focus handle');
   const privateFocus:PrivateProjectFocus={kind:f.kind,token:f.token,nonce:hint.nonce,requestId:hint.requestId,manifestSha:hint.manifestSha,revision:hint.revision};
   const label=short(properties.label,512)&&properties.label.trim()?properties.label:short(properties.text,512)&&properties.text.trim()?properties.text:hint.target.text.trim()||hint.target.tag;
-  return {label:label.slice(0,100),objectId:selection.objectId,surfaceId:selection.surfaceId,surfaceRevision:access.pin.revision,frameDigest:r.frameDigest,privateFocus};
+  return {label:label.slice(0,100),objectId:selection.objectId,surfaceId:selection.surfaceId,surfaceRevision:access.pin.revision,frameDigest:r.frameDigest,privateFocus,rect:{...hint.target.rect}};
 }
 export class OwnedProjectPreviewClient{
   readonly #token:string;readonly #request:typeof fetch;

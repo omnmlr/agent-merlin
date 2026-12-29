@@ -1,0 +1,9 @@
+.box-checkpoint-panel{display:flex;flex-direction:column;gap:12px;overflow:auto}
+.box-checkpoint-panel .muted{margin:0}
+.box-checkpoint-review{padding:12px;border:1px solid #343c43;border-radius:12px;display:grid;gap:7px;min-width:0}
+.box-checkpoint-review h3{font-size:13px;overflow-wrap:anywhere;margin:0}
+.box-checkpoint-review small{color:#adb7c0}
+.box-checkpoint-review pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;background:#101418;border-radius:8px;padding:10px;font-size:10px;line-height:1.5;margin:0}
+.box-checkpoint-list{display:grid;gap:8px}
+.box-checkpoint-result{color:#a9d6bb;margin:0;font-size:12px}
+.box-checkpoint-error{color:#ffb1a7;margin:0;font-size:12px}

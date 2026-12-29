@@ -24,6 +24,8 @@ export interface ProjectPreviewHostConfig {
   /** Derive a private copy with fixed read-only point-hint bridge. */
   allowPointBridge?:boolean;
   chromiumPath?:string;
+  /** Exact reviewed local button vocabulary; only private offline replay. */
+  replayClickIds?:readonly string[];
 }
 type Reauthorize=()=>Promise<Principal>;
 export type PrivateProjectFocusHandle={kind:'private-project-focus';token:string;nonce:string;requestId:string;manifestSha:string;revision:number};
@@ -64,7 +66,9 @@ export class ProjectPreviewHost {
     const approved=structuredClone(config.approved);
     const assets=approved.files.map(f=>({path:f.path,bytes:admitted.bundle.resource(f.path)!.bytes}));
     if(config.allowPointBridge&&!config.allowReviewedScripts)throw Error('Point bridge requires exact reviewed script mode');
-    this.#config={...config,approved,assets};
+    const replayClickIds=[...(config.replayClickIds??[])];
+    if(replayClickIds.length>64||new Set(replayClickIds).size!==replayClickIds.length||replayClickIds.some(v=>typeof v!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(v))||replayClickIds.length&&!config.allowPointBridge)throw Error('Invalid reviewed local click replay vocabulary');
+    this.#config={...config,approved,assets,replayClickIds};
     this.#current(approved.projectId,{id:config.ownerId,canCreateProject:false});
     this.#root=mkdtempSync(join(config.stagingRoot,'approved-site-'));
     try{
@@ -79,8 +83,9 @@ export class ProjectPreviewHost {
         const bridgePath=approved.entry.slice(0,approved.entry.lastIndexOf('/')+1)+'merlin-point-bridge.js';
         if(assets.some(a=>a.path===bridgePath))throw Error('Bridge asset path already exists');
         this.#pointSourceHash=hash(entry.bytes.toString('utf8'));
-        const htmlBytes=inlineReviewedSite(approved.entry,assets,pointHintBridge(config.canvasOrigin));
-        servedAssets=assets.map(f=>f.path===approved.entry?{path:f.path,bytes:htmlBytes}:f).concat({path:bridgePath,bytes:Buffer.from(pointHintBridge(config.canvasOrigin),'utf8')});
+        const bridge=pointHintBridge(config.canvasOrigin,replayClickIds);
+        const htmlBytes=inlineReviewedSite(approved.entry,assets,bridge);
+        servedAssets=assets.map(f=>f.path===approved.entry?{path:f.path,bytes:htmlBytes}:f).concat({path:bridgePath,bytes:Buffer.from(bridge,'utf8')});
       }
       for(const file of servedAssets){
         const target=join(output,file.path.slice(1));
@@ -179,7 +184,7 @@ export class ProjectPreviewHost {
    * source (not its derivative or arbitrary current page) with an exact initial
    * viewport and scroll, then require matching independent geometry/identity. */
   async focus(projectId:string,who:Principal,raw:unknown,reauthorize:Reauthorize){
-    const input=asObject(raw);onlyKeys(input,['nonce','requestId','manifestSha','revision','x','y','viewport','scroll','target']);
+    const input=asObject(raw);onlyKeys(input,['nonce','requestId','manifestSha','revision','x','y','viewport','scroll','target','replayClicks']);
     const {nonce,requestId,manifestSha,revision,x,y}=input;
     const viewport=asObject(input.viewport),scroll=asObject(input.scroll),target=asObject(input.target);
     onlyKeys(viewport,['width','height']);onlyKeys(scroll,['x','y']);onlyKeys(target,['stableId','tag','role','text','rect']);
@@ -195,6 +200,10 @@ export class ProjectPreviewHost {
       ['input','textarea','select'].includes(target.tag)||typeof target.role!=='string'||target.role.length>128||typeof target.text!=='string'||target.text.length>512||
       target.stableId!==null&&(typeof target.stableId!=='string'||target.stableId.length>128))
       fail(400,'invalid_project_preview_hint','Invalid bounded point hint');
+    const replayIds=this.#config.replayClickIds??[];
+    const replayClicks=input.replayClicks??[];
+    if(!Array.isArray(replayClicks)||replayClicks.length>16||replayClicks.some(v=>typeof v!=='string'||!replayIds.includes(v))||replayIds.length>0&&!Array.isArray(input.replayClicks))
+      fail(400,'invalid_project_preview_history','Unapproved local interaction history');
     await this.#fresh(projectId,who,reauthorize);
     const ticket=this.#ticket;
     if(!this.#config.allowPointBridge||!ticket?.nonce||ticket.nonce!==nonce||ticket.expiresAt<=Date.now())
@@ -205,7 +214,7 @@ export class ProjectPreviewHost {
     let session:ProjectPreviewSession|undefined;
     try{
       const {approved,assets,chromiumPath}=this.#config;
-      session=new ProjectPreviewSession({approved,assets,viewport:{width,height},scroll:{x:sx,y:sy},
+      session=new ProjectPreviewSession({approved,assets,viewport:{width,height},scroll:{x:sx,y:sy},replayClicks:replayClicks as string[],
         authorizeOwner:()=>this.#fresh(projectId,who,reauthorize),...(chromiumPath?{chromiumPath}:{})});
       const frame=await session.render(),result=await session.select({frameDigest:frame.frameDigest,x,y});
       const properties=result.evidence.selection.properties,anchor=result.anchors.find(a=>a.objectId===result.evidence.selection.objectId)?.fingerprint;
@@ -219,9 +228,10 @@ export class ProjectPreviewHost {
       // raw DOM, href, checked/focus state, source paths, screenshots and auth.
       const safeKeys=['x','y','width','height','visible','inViewport','text','role','fontSize','fontWeight','opacity','effectiveOpacity','color','backgroundColor','display','paddingTop','paddingRight','paddingBottom','paddingLeft'];
       const safeProperties=Object.fromEntries(safeKeys.filter(k=>Object.hasOwn(properties,k)).map(k=>[k,properties[k]]));
+      if(anchor.name&&anchor.name.length<=512)safeProperties.label=anchor.name;
       const selection=parseSelection({...result.evidence.selection,properties:safeProperties});
       this.#focusReceipt={handle:privateFocus,selection,expiresAt:Math.min(ticket.expiresAt,Date.now()+30_000)};
-      return {requestId,previewPin:this.#published.pin,scroll:{x:sx,y:sy},viewport:{width,height},...result,privateFocus:structuredClone(privateFocus)};
+      return {requestId,previewPin:this.#published.pin,scroll:{x:sx,y:sy},viewport:{width,height},...result,evidence:{...result.evidence,selection:{...result.evidence.selection,properties:{...result.evidence.selection.properties,...(safeProperties.label?{label:safeProperties.label}:{})}}},privateFocus:structuredClone(privateFocus)};
     }finally{await session?.close();this.#busy=false;}
   }
   /** Private, read-only focus for a separately authorized voice session.

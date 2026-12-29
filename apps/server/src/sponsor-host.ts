@@ -248,6 +248,7 @@ export class SponsorHost {
     }
     if(method==='GET'){
       if(segments.length===3&&segments[0]==='voice'&&segments[1]==='replies'&&segments[2]==='capability')return {status:200,body:this.#replyCapability(p)};
+      if(path==='artifacts/checkpoints'){if(!p.connectors.box)fail(503,'sponsor_disabled','Box archive is not configured');return {status:200,body:{checkpoints:this.#state.listCheckpoints(b,this.mode)}};}
       if(path==='memory/sources')return {status:200,body:{sources:this.#state.eligibleRequirements(b)}};
       if(segments.length===2&&segments[0]==='operations')return {status:200,body:{operation:this.#state.operation(b,id(segments[1],'requestId'))}};
       fail(404,'not_found','Not found');
@@ -259,6 +260,36 @@ export class SponsorHost {
     const expected=()=>revision(body.expectedRevision,'expectedRevision');
     try{
       switch(path){
+        case 'artifacts/checkpoints/prepare':{
+          if(!p.connectors.box)fail(503,'sponsor_disabled','Box archive is not configured');
+          onlyKeys(body,[]);
+          return ok({candidate:this.#state.prepareCheckpoint(b,p.caps.artifactBytes!)});
+        }
+        case 'artifacts/checkpoints/approve':{
+          if(!p.connectors.box)fail(503,'sponsor_disabled','Box archive is not configured');
+          onlyKeys(body,['expectedProjectRevision','sha256','confirm']);
+          return ok({checkpoint:this.#state.approveCheckpoint(b,this.mode,{expectedProjectRevision:revision(body.expectedProjectRevision,'expectedProjectRevision'),sha256:digest(body.sha256),confirm:body.confirm===true},p.caps.artifactBytes!)},201);
+        }
+        case 'artifacts/checkpoints/archive':
+        case 'artifacts/checkpoints/retrieve':{
+          if(!p.connectors.box)fail(503,'sponsor_disabled','Box archive is not configured');
+          onlyKeys(body,['requestId','artifactId','expectedRevision']);
+          const input={artifactId:id(body.artifactId,'artifactId'),expectedRevision:expected()},r=requestId();
+          const source=this.#state.requireCheckpoint(b,input.artifactId,input.expectedRevision,this.mode);
+          const archive=path==='artifacts/checkpoints/archive';
+          if(source.summary.status!==(archive?'approved':'archived'))
+            fail(409,'sponsor_checkpoint_unavailable','Checkpoint is not ready for that operation; do not repeat an archive with an uncertain result');
+          // Use the exact owner-approved bytes privately bound to this checkpoint;
+          // clients cannot supply data, a Box ID, a folder or a provider URL.
+          const guard=async()=>{this.#state.requireCheckpoint(b,input.artifactId,input.expectedRevision,this.mode);};
+          const records=this.#state.checkpointRecords(b,input.artifactId,input.expectedRevision,this.mode);
+          if(archive){
+            const out=await this.#run(p,who,reauthorize,r,(w,c)=>w.archiveArtifact(c,{...input,bytes:Buffer.from(source.content,'utf8')}),undefined,{guard,records});
+            return ok({checkpoint:this.#state.requireCheckpoint(b,input.artifactId,input.expectedRevision,this.mode).summary,evidence:out.evidence});
+          }
+          const out=await this.#run(p,who,reauthorize,r,(w,c)=>w.retrieveArtifact(c,input),undefined,{guard,records});
+          return ok({checkpoint:source.summary,bytesBase64:out.bytes.toString('base64'),evidence:out.evidence});
+        }
         case 'artifacts/preview/prepare':
         case 'artifacts/preview/approve':{
           const config=p.previewArchive;

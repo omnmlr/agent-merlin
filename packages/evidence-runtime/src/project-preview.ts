@@ -71,24 +71,25 @@ export class ProjectPreviewSession {
   #driver:ChromiumEvidenceRuntime;
   #chromiumPath:string|undefined;
   #scroll:{x:number;y:number}|undefined;
+  #replayClicks:readonly string[];
   #viewport:Viewport;
   #ready=false;
   #busy=false;
   #closed=false;
   #frameDigest:string|null=null;
-  constructor(config:{approved:ApprovedProjectOutput;assets:readonly Asset[];viewport:Viewport;authorizeOwner:Guard;chromiumPath?:string;scroll?:{x:number;y:number}}){
+  constructor(config:{approved:ApprovedProjectOutput;assets:readonly Asset[];viewport:Viewport;authorizeOwner:Guard;chromiumPath?:string;scroll?:{x:number;y:number};replayClicks?:readonly string[]}){
     requireThat(typeof config.authorizeOwner==='function','Owner authorization required');
     this.#guard=config.authorizeOwner;
     this.#viewport=structuredClone(config.viewport);
     this.#output=admitProjectOutput(config.approved,config.assets);
-    this.#chromiumPath=config.chromiumPath;this.#scroll=config.scroll?structuredClone(config.scroll):undefined;
+    this.#chromiumPath=config.chromiumPath;this.#scroll=config.scroll?structuredClone(config.scroll):undefined;this.#replayClicks=[...(config.replayClicks??[])];
     this.#driver=this.#newDriver();
   }
   #newDriver(){
     const output=this.#output;
     return new ChromiumEvidenceRuntime({setupId:'project-preview',projectId:output.pin.projectId,surfaceId:output.pin.surfaceId,
       title:output.title,bundle:output.bundle,pin:output.pin,viewport:this.#viewport,
-      ...(this.#chromiumPath?{chromiumPath:this.#chromiumPath}:{}),...(this.#scroll?{scroll:this.#scroll}:{})});
+      ...(this.#chromiumPath?{chromiumPath:this.#chromiumPath}:{}),...(this.#scroll?{scroll:this.#scroll}:{}),replayClicks:this.#replayClicks});
   }
   async #authorize(){
     requireThat(!this.#closed&&await this.#guard(),'Current project owner authorization required');

@@ -42,6 +42,12 @@ export function initSponsorSchema(db:DatabaseSync):void{
       artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(project_id,tenant_id,artifact_id,revision)
     );
+    CREATE TABLE IF NOT EXISTS sponsor_box_checkpoints (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+      artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('fixture','live')),
+      data TEXT NOT NULL, content TEXT NOT NULL,
+      PRIMARY KEY(project_id,tenant_id,artifact_id,revision)
+    );
     CREATE TABLE IF NOT EXISTS sponsor_preview_artifacts (
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL,
       artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, source_fingerprint TEXT NOT NULL, selectors TEXT NOT NULL, data TEXT NOT NULL,
@@ -184,6 +190,7 @@ export class SponsorState {
     return this.transaction(()=>{
       this.assertBinding(b);const surface=this.core.getSurface(b.projectId,input.surfaceId);const ref=surface.artifact;
       if(!ref||surface.revision!==input.surfaceRevision||ref.sha256!==input.sha256)fail(409,'sponsor_stale_source','Artifact does not match the exact current server-owned surface digest/revision');
+      if(ref.id.startsWith('box-checkpoint-'))fail(409,'sponsor_conflict','Reserved checkpoint identity');
       const candidate:CanonicalArtifact={projectId:b.projectId,tenantId:b.tenantId,artifactId:ref.id,revision:ref.revision,kind:ref.kind,filename:input.filename,mimeType:input.mimeType,sha256:verifiedHash(input.sha256),size:input.size,approvalId:randomUUID(),status:'approved'};
       const old=this.db.prepare('SELECT * FROM sponsor_artifacts WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?').get(...this.params(b),ref.id,ref.revision) as Row|undefined;
       if(old){
@@ -215,15 +222,103 @@ export class SponsorState {
     const row=this.db.prepare('SELECT data FROM sponsor_pins WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?').get(...this.params(b),artifactId,revision) as Row|undefined;
     return row?parse<ArtifactPin>(row):null;
   }
-  private insertPin(b:SponsorBinding,pin:Readonly<ArtifactPin>):boolean{
+  private insertPin(b:SponsorBinding,pin:Readonly<ArtifactPin>,checkpointMode?:'fixture'|'live'):boolean{
     this.scope(b,pin);
     return this.transaction(()=>{
-      const a=this.artifact(b,pin.artifactId,pin.revision);
+      const a=checkpointMode?this.checkpoint(b,pin.artifactId,pin.revision,checkpointMode)?.artifact:this.artifact(b,pin.artifactId,pin.revision);
       if(!a||a.status!=='approved'||a.approvalId!==pin.approvalId||a.sha256!==pin.sha256||a.size!==pin.size||
         !sameScope(b,pin.privateBox)||pin.privateBox.id!==a.artifactId||pin.privateBox.revision!==a.revision||pin.privateBox.sha256!==a.sha256||pin.privateBox.size!==a.size)return false;
       const r=this.db.prepare('INSERT OR IGNORE INTO sponsor_pins(project_id,tenant_id,owner_id,artifact_id,revision,data) VALUES(?,?,?,?,?,?)').run(...this.params(b),pin.artifactId,pin.revision,JSON.stringify(pin));
       return Number(r.changes)===1;
     });
+  }
+
+  /** Owner-only, immutable project summary. Export only the visible reviewed
+   * project description, surface identity/digest and approved requirement
+   * directions explicitly reviewed on the owner-facing preview. Never automatically
+   * add session/auth data, raw events, audio, provider identities or file URLs. */
+  prepareCheckpoint(b:SponsorBinding,maxBytes:number){
+    this.assertBinding(b);
+    const {project,surfaces,requirements}=this.core.getView(b.projectId,b.ownerId);
+    if(surfaces.length>100||requirements.filter(r=>r.status==='approved').length>100)
+      fail(413,'sponsor_checkpoint_too_large','Too many project entries for a single checkpoint');
+    const content=JSON.stringify({schema:'merlin.project-checkpoint/v1',project,
+      surfaces:surfaces.map(({id,kind,title,revision,artifact})=>({id,kind,title,revision,...(artifact?.sha256?{artifact:{id:artifact.id,kind:artifact.kind,revision:artifact.revision,sha256:artifact.sha256}}:{})})),
+      approvedRequirements:requirements.filter(r=>r.status==='approved').map(({id,title,spec})=>({id,title,spec}))
+    },null,2)+'\n';
+    const size=Buffer.byteLength(content),sha256=sha(content);
+    if(size>maxBytes)fail(413,'sponsor_checkpoint_too_large','Project checkpoint exceeds the configured archive limit');
+    return {projectId:b.projectId,artifactId:'box-checkpoint-'+sha256,revision:project.revision,sha256,size,filename:'merlin-checkpoint-r'+project.revision+'.json',content};
+  }
+  approveCheckpoint(b:SponsorBinding,mode:'fixture'|'live',input:{expectedProjectRevision:number;sha256:string;confirm:boolean},maxBytes:number){
+    if(input.confirm!==true)fail(403,'sponsor_approval_required','Review and approve the exact checkpoint before sending it to Box');
+    return this.transaction(()=>{
+      const current=this.prepareCheckpoint(b,maxBytes);
+      if(current.revision!==input.expectedProjectRevision||current.sha256!==verifiedHash(input.sha256))
+        fail(409,'sponsor_stale_source','Project changed; review the current checkpoint again');
+      const existing=this.checkpoint(b,current.artifactId,current.revision,mode);
+      if(existing)return this.checkpointSummary(b,existing.artifact,mode);
+      if(this.db.prepare('SELECT 1 FROM sponsor_artifacts WHERE project_id=? AND tenant_id=? AND artifact_id=? AND revision=?').get(b.projectId,b.tenantId,current.artifactId,current.revision))
+        fail(409,'sponsor_conflict','Checkpoint identity is already occupied');
+      const count=Number(this.db.prepare('SELECT COUNT(*) AS n FROM sponsor_box_checkpoints WHERE project_id=? AND tenant_id=? AND owner_id=?').get(...this.params(b))?.n??0);
+      if(count>=50)fail(409,'sponsor_checkpoint_limit','Checkpoint capacity reached; no new archive admitted');
+      const artifact:CanonicalArtifact={projectId:b.projectId,tenantId:b.tenantId,artifactId:current.artifactId,revision:current.revision,kind:'project-checkpoint',
+        filename:current.filename,mimeType:'application/json',sha256:current.sha256,size:current.size,approvalId:randomUUID(),status:'approved'};
+      this.db.prepare('INSERT INTO sponsor_box_checkpoints(project_id,tenant_id,owner_id,artifact_id,revision,mode,data,content) VALUES(?,?,?,?,?,?,?,?)')
+        .run(...this.params(b),artifact.artifactId,artifact.revision,mode,JSON.stringify(artifact),current.content);
+      return this.checkpointSummary(b,artifact,mode);
+    });
+  }
+  private checkpoint(b:SponsorBinding,artifactId:string,revision:number,mode:'fixture'|'live'):{
+    artifact:CanonicalArtifact;content:string
+  }|null{
+    this.assertBinding(b);
+    const row=this.db.prepare('SELECT data,content,mode FROM sponsor_box_checkpoints WHERE project_id=? AND tenant_id=? AND owner_id=? AND artifact_id=? AND revision=?')
+      .get(...this.params(b),artifactId,revision) as Row|undefined;
+    if(!row||row.mode!==mode)return null;
+    const artifact=parse<CanonicalArtifact>(row),content=String(row.content);
+    if(!sameScope(b,artifact)||artifact.artifactId!==artifactId||artifact.revision!==revision||artifact.kind!=='project-checkpoint'||artifact.status!=='approved'||
+      artifact.sha256!==sha(content)||artifact.size!==Buffer.byteLength(content)||artifact.artifactId!=='box-checkpoint-'+artifact.sha256)
+      fail(409,'sponsor_checkpoint_corrupt','Checkpoint storage failed integrity verification');
+    return {artifact,content};
+  }
+  private checkpointSummary(b:SponsorBinding,a:CanonicalArtifact,mode:'fixture'|'live'){
+    const fence=sha(JSON.stringify(['archive-artifact',[a.artifactId],a.revision]));
+    const row=this.db.prepare('SELECT status,mode,evidence FROM sponsor_admissions WHERE project_id=? AND tenant_id=? AND owner_id=? AND resource_fence=?')
+      .get(...this.params(b),fence) as Row|undefined;
+    const pin=this.pin(b,a.artifactId,a.revision);
+    const e=row?.evidence?parse<SponsorEvidence>(row,'evidence'):null,ref=e?.refs[0];
+    const complete=row?.status==='complete'&&row.mode===mode&&pin&&sameScope(b,pin)&&pin.artifactId===a.artifactId&&pin.revision===a.revision&&
+      pin.approvalId===a.approvalId&&pin.sha256===a.sha256&&pin.size===a.size&&e&&sameScope(b,e)&&e.provider==='box'&&e.operation==='archive-artifact'&&
+      e.actorId===b.ownerId&&e.mode===mode&&e.result===(mode==='fixture'?'synthetic-fixture':'provider-response-validated')&&
+      e.refs.length===1&&ref?.id===a.artifactId&&ref.revision===a.revision&&ref.approvalId===a.approvalId&&ref.sha256===a.sha256&&
+      e.metrics.metadataVerified===true&&e.metrics.bytes===a.size&&e.metrics.pinId===pin.pinId;
+    return {projectId:b.projectId,artifactId:a.artifactId,revision:a.revision,filename:a.filename,sha256:a.sha256,size:a.size,mode,
+      status:complete?'archived' as const:row||pin?'uncertain' as const:'approved' as const};
+  }
+  listCheckpoints(b:SponsorBinding,mode:'fixture'|'live'){
+    this.assertBinding(b);
+    const rows=this.db.prepare('SELECT artifact_id,revision FROM sponsor_box_checkpoints WHERE project_id=? AND tenant_id=? AND owner_id=? AND mode=? ORDER BY rowid DESC LIMIT 50')
+      .all(...this.params(b),mode) as Row[];
+    return rows.map(r=>this.checkpointSummary(b,this.checkpoint(b,String(r.artifact_id),Number(r.revision),mode)!.artifact,mode));
+  }
+  requireCheckpoint(b:SponsorBinding,artifactId:string,revision:number,mode:'fixture'|'live'){
+    const c=this.checkpoint(b,artifactId,revision,mode);
+    if(!c)fail(404,'sponsor_checkpoint_not_found','Checkpoint not found');
+    return {...c,summary:this.checkpointSummary(b,c.artifact,mode)};
+  }
+  checkpointRecords(b:SponsorBinding,artifactId:string,revision:number,mode:'fixture'|'live'):SponsorRecords{
+    const base=this.records(b);
+    const requireExact=(scope:Readonly<ProjectScope>,id:string,rev:number)=>{
+      this.scope(b,scope);
+      if(id!==artifactId||rev!==revision)fail(403,'sponsor_checkpoint_scope','Exact approved checkpoint required');
+      return this.requireCheckpoint(b,id,rev,mode);
+    };
+    return {...base,
+      artifact:(scope,id,rev)=>requireExact(scope,id,rev).artifact,
+      artifactPin:(scope,id,rev)=>{requireExact(scope,id,rev);return this.pin(b,id,rev);},
+      insertArtifactPin:pin=>{requireExact(pin,pin.artifactId,pin.revision);return this.insertPin(b,pin,mode);}
+    };
   }
 
   /** A distinct private source-kind. Ordinary surface artifact approvals and

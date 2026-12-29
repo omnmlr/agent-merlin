@@ -4,7 +4,9 @@ import { HttpVoiceHost,HttpReplyHost,HttpBufferedCallHost } from '@merlin/voice-
 import { WorkspacePreviewClient } from './preview-client.ts';
 import {OwnedProjectPreviewClient} from './owned-project-client.ts';
 import {parseReplyCapability} from './reply-capability.ts';
+import { ModelClient } from './model-client.ts';
 import { asData } from './types.ts';
+import { BoxCheckpointClient } from './box-checkpoint-client.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
 import type { ActionRequest, Data, LinkStatus, Project, WorkspaceClient, WorkspaceEvent, WorkspaceSnapshot } from './types.ts';
 
@@ -84,6 +86,7 @@ export class HttpWorkspace implements WorkspaceClient {
     if (value === undefined) throw new ApiError('Core did not return JSON.', 502);
     return value;
   }
+  modelClient(projectId:string):ModelClient {return new ModelClient(projectId,this.token,this.request);}
   bufferedCallHost(projectId:string):HttpBufferedCallHost {
     return new HttpBufferedCallHost({projectId,authToken:this.token,request:(input,init)=>this.request(input,{...init,redirect:'error'})});
   }
@@ -100,6 +103,7 @@ export class HttpWorkspace implements WorkspaceClient {
   workspacePreview():WorkspacePreviewClient {
     return new WorkspacePreviewClient(this.token,this.request);
   }
+  boxCheckpoint(projectId:string) {return new BoxCheckpointClient(projectId,this.token,this.request);}
   async listProjects() { return projectList(await this.call('/projects')); }
   async createProject(title: string) { return checked(parseProject,unpack(await this.call('/projects', { method: 'POST', body: JSON.stringify({ title }) }), 'project')); }
   async getProject(id: string): Promise<WorkspaceSnapshot> {

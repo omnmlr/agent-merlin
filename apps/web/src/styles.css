@@ -2437,3 +2437,85 @@ button[hidden],div[hidden],aside[hidden] {
 /* The public workspace rests as a truly blank field; its illustrative page is
    a small, explicit opt-in, not a surface that appears by default. */
 .app-shell[data-quiet-experience=true][data-canvas=idle] .empty-canvas .example-link{position:absolute;bottom:24px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;color:#a4b0bf}
+
+/* Keep the actual work surface usable while the compact Merlin controls are
+   visible. The only expanded areas are explicitly opened by the operator. */
+.project-menu,.workspace-menu{
+  max-height:calc(100dvh - 76px);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.project-menu button,.workspace-option{min-height:44px}
+.app-shell .header-actions .tool-trigger,
+.modal header .icon-button,
+.close-owned-preview,
+.owned-focus-chip .icon-button{min-height:44px;min-width:44px}
+.close-owned-preview{top:-44px}
+.owned-project-preview{margin-top:44px}
+.owned-preview-frame{
+  height:clamp(160px,calc(100dvh - var(--dock-space) - 94px - env(safe-area-inset-bottom,0px)),800px);
+}
+.app-shell:has(.buffered-call-dock:not(.call-active)){--dock-space:290px}
+.app-shell:has(.buffered-call-dock.call-active){--dock-space:224px}
+.app-shell:has(.save-call-direction){--dock-space:270px}
+.app-shell:has(.buffered-transcript[open]){--dock-space:370px}
+.app-shell:has(.save-call-direction):has(.buffered-transcript[open]){--dock-space:414px}
+.buffered-call-actions .button,.buffered-call-actions .text-button,
+.buffered-call-dock.call-active .icon-button,.save-call-direction{
+  min-height:44px;
+}
+.buffered-call-dock.call-active .icon-button{min-width:44px}
+.buffered-call-consent p{overflow-wrap:anywhere}
+.buffered-transcript{max-height:min(140px,25dvh)}
+.buffered-transcript summary{min-height:24px}
+.direct-ink-message{max-width:calc(100% - 20px);white-space:normal;text-align:center;overflow-wrap:anywhere}
+@media(max-width:640px){
+  .project-menu{left:0;width:min(270px,calc(100vw - 18px))}
+  .workspace-menu{width:min(242px,calc(100vw - 18px))}
+  .app-header .project-button{font-size:12px}
+  .app-header .connection-chip{font-size:10px}
+  .app-shell[data-quiet-experience=true] .surface-card.preview .focus-button{min-width:44px;min-height:44px}
+  .owned-project-preview{margin-top:44px}
+  .owned-focus-chip{bottom:8px}
+}
+@media(max-height:570px){
+  .app-shell:has(.buffered-call-dock:not(.call-active)){--dock-space:264px}
+  .app-shell:has(.buffered-call-dock.call-active){--dock-space:207px}
+  .app-shell:has(.save-call-direction){--dock-space:252px}
+  .app-shell:has(.buffered-transcript[open]){--dock-space:305px}
+  .app-shell:has(.save-call-direction):has(.buffered-transcript[open]){--dock-space:350px}
+  .owned-preview-frame{height:clamp(144px,calc(100dvh - var(--dock-space) - 86px - env(safe-area-inset-bottom,0px)),800px)}
+}
+
+/* On short phones, put consent beside the familiar in landscape; the page
+   must retain useful height rather than disappearing beneath the call. */
+@media(max-width:360px) and (max-height:600px){
+  .app-shell:has(.buffered-call-dock:not(.call-active)){--dock-space:305px}
+}
+@media(min-width:700px) and (max-height:570px){
+  .app-shell:has(.buffered-call-dock:not(.call-active)){--dock-space:158px}
+  .app-shell:has(.buffered-call-dock:not(.call-active)) .command-dock .presence-trigger,
+  .app-shell:has(.buffered-call-dock:not(.call-active)) .command-dock .compact-caption{left:calc(50% - 150px)}
+  .buffered-call-dock:not(.call-active){top:3px;left:calc(50% + 75px);width:min(270px,36vw)}
+  .buffered-call-dock:not(.call-active) .buffered-call-consent{padding:9px 12px}
+  .buffered-call-dock:not(.call-active) .buffered-call-consent p{font-size:11px;margin:5px 0 6px}
+}
+
+/* The independently verified private focus is scoped to the iframe's exact
+   viewport. Opening the call or its consent changes the outer canvas
+   position, never the embedded page dimensions. Only a real window/layout
+   change should invalidate focus. Budget for the largest default consent
+   state rather than resizing the page mid-conversation. */
+.app-shell{--owned-frame-budget:290px}
+.owned-preview-frame{
+  height:clamp(160px,calc(100dvh - var(--owned-frame-budget) - 94px - env(safe-area-inset-bottom,0px)),800px);
+}
+@media(max-width:360px) and (max-height:600px){
+  .app-shell{--owned-frame-budget:305px}
+}
+@media(max-height:570px){
+  .owned-preview-frame{height:clamp(144px,calc(100dvh - var(--owned-frame-budget) - 86px - env(safe-area-inset-bottom,0px)),800px)}
+}
+@media(min-width:700px) and (max-height:570px){
+  .app-shell{--owned-frame-budget:158px}
+}
