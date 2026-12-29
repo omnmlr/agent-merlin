@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
 import { IntegrationError,SponsorBudget,SponsorWorkflows } from '@merlin/integrations';
-import type { SponsorAuthorization,SponsorEvidence,SponsorLimit,SponsorPolicy,SponsorUsage,SponsorWorkflowsConfig,WorkflowAdmission } from '@merlin/integrations';
+import type { SponsorAuthorization,SponsorEvidence,SponsorLimit,SponsorPolicy,SponsorUsage,SponsorWorkflowsConfig,SponsorRecords,WorkflowAdmission } from '@merlin/integrations';
 import { CoreError,fail } from './errors.ts';
 import type { CoreStore } from './store.ts';
 import { sponsorTenant } from './sponsor-state.ts';
 import type { SponsorBinding,SponsorState } from './sponsor-state.ts';
 import type { Authenticator,Principal } from './types.ts';
 import { asObject,id,onlyKeys,revision,str } from './validation.ts';
-import { hasOperatorFixtureReplyCapability,hasOperatorLiveReplyCapability } from './sponsor-operator.ts';
+import { hasOperatorFixtureReplyCapability,hasOperatorLiveReplyCapability,hasOperatorBufferedCallCapability } from './sponsor-operator.ts';
 import { FIXTURE_REPLY_AUDIO_BYTES,FIXTURE_REPLY_AUDIO_MS } from './sponsor-operator-fixture.ts';
 import { decodeVoiceCapture,voiceCaptureJsonLimit,VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts';
+import { BufferedCallHost,CALL_LIMITS } from './buffered-call-host.ts';
+import type { CallResponder } from './buffered-call-host.ts';
+import { verifyCanonicalSelection } from './managed-lineage.ts';
 import type { SponsorPreviewFixtureConfig,SponsorPreviewAdmission,PreviewArchiveInput } from './sponsor-preview-source.ts';
 
 const HTTP_BYTES=80*1024;
@@ -24,6 +27,8 @@ export interface SponsorHostProject {
   caps?:SponsorWorkflowsConfig['caps'];
   /** Trusted programmatic fixture only; never parsed from an HTTP body. */
   previewArchive?:SponsorPreviewFixtureConfig;
+  /** Trusted serving operator supplies the explicitly enabled response transport. */
+  callResponder?:CallResponder;
 }
 export interface SponsorHostConfig {
   mode:'fixture'|'live';
@@ -33,7 +38,7 @@ export interface SponsorHostConfig {
   authorize:SponsorPolicy;
   now?:()=>number;
 }
-interface HostProject {binding:SponsorBinding;connectors:SponsorWorkflowsConfig['connectors'];limits:Readonly<Record<Providers,SponsorLimit>>;caps:NonNullable<SponsorWorkflowsConfig['caps']>;fixtureReply:boolean;liveReply:boolean;previewArchive?:Readonly<SponsorPreviewFixtureConfig>}
+interface HostProject {binding:SponsorBinding;connectors:SponsorWorkflowsConfig['connectors'];limits:Readonly<Record<Providers,SponsorLimit>>;caps:NonNullable<SponsorWorkflowsConfig['caps']>;fixtureReply:boolean;liveReply:boolean;callResponder?:CallResponder;previewArchive?:Readonly<SponsorPreviewFixtureConfig>}
 
 class DurableBudget extends SponsorBudget {
   private readonly state:SponsorState;private readonly binding:SponsorBinding;private readonly limits:Readonly<Record<Providers,SponsorLimit>>;private readonly preview?:SponsorPreviewAdmission;
@@ -82,12 +87,13 @@ export class SponsorHost {
   #policy:SponsorPolicy;
   #now:()=>number;
   #state:SponsorState;
+  #calls:BufferedCallHost;
   constructor(core:CoreStore,auth:Authenticator,config:SponsorHostConfig){
     this.core=core;const mode=config.mode;
     if(mode!=='fixture'&&mode!=='live')throw new Error('Explicit sponsor host mode required');
     if(mode==='fixture'&&auth.mode!=='local-fixture'||mode==='live'&&auth.mode!=='external')throw new Error('Sponsor host mode does not match authentication mode');
     if(typeof config.authorize!=='function')throw new Error('Sponsor host needs explicit operation authorization policy');
-    this.#mode=mode;this.#policy=config.authorize;this.#now=config.now??Date.now;this.#state=core.sponsorState;
+    this.#mode=mode;this.#policy=config.authorize;this.#now=config.now??Date.now;this.#state=core.sponsorState;this.#calls=new BufferedCallHost(this.#now);
     for(const item of config.projects){
       const projectId=id(item.projectId,'project'),ownerId=id(item.ownerId,'owner'),projectScope=core.projectScope(projectId);
       if(this.mode==='live'&&!projectScope)throw new Error('Live sponsors need a verified tenant-scoped project');
@@ -105,7 +111,10 @@ export class SponsorHost {
           throw new Error('Preview archive requires an exact configured local fixture Box connector');
         previewArchive=Object.freeze({workerId:id(source.workerId,'fixture worker'),approvedHtmlSha256:Object.freeze(source.approvedHtmlSha256.map(digest))});
       }
-      const project={binding,connectors,limits,caps,fixtureReply:mode==='fixture'&&hasOperatorFixtureReplyCapability(config,projectId,core),liveReply:mode==='live'&&hasOperatorLiveReplyCapability(config,projectId,core),previewArchive};
+      const callResponder=item.callResponder;
+      if(callResponder&&(callResponder.mode!==mode||!connectors.deepgram||typeof callResponder.respond!=='function'||!hasOperatorBufferedCallCapability(config,projectId,core)))
+        throw Error('Conversational call requires the exact explicitly serving operator configuration.');
+      const project={binding,connectors,limits,caps,callResponder,fixtureReply:mode==='fixture'&&hasOperatorFixtureReplyCapability(config,projectId,core),liveReply:mode==='live'&&hasOperatorLiveReplyCapability(config,projectId,core),previewArchive};
       // Construction validates exact mode/connector type and numeric policy,
       // without calling any provider or exposing a raw gateway.
       new SponsorWorkflows({scope:binding,mode:this.mode,connectors,budget:new SponsorBudget(limits),journal:{claim:()=>false},records:this.#state.records(binding),policy:()=>false,caps});
@@ -129,7 +138,7 @@ export class SponsorHost {
     if(!p)return {enabled:false,mode:'disabled',box:false,pinecone:false,deepgram:false};
     this.#requireProject(projectId,who);
     return {enabled:true,mode:this.mode,box:!!p.connectors.box,pinecone:!!p.connectors.pinecone,deepgram:!!p.connectors.deepgram,
-      streamingSpeech:false,previewArchive:!!p.previewArchive,voiceCapture:{maxBytes:p.caps.audioBytes,maxDurationMs:p.caps.audioMs,maxJsonBytes:voiceCaptureJsonLimit(p.caps.audioBytes)},
+      streamingSpeech:false,bufferedCall:!!p.callResponder,previewArchive:!!p.previewArchive,voiceCapture:{maxBytes:p.caps.audioBytes,maxDurationMs:p.caps.audioMs,maxJsonBytes:voiceCaptureJsonLimit(p.caps.audioBytes)},
       usage:new DurableBudget(this.#state,p.binding,p.limits).usage(),limits:p.limits};
   }
   /** Read-only exact operator capability. Neither a configured connector nor
@@ -154,9 +163,9 @@ export class SponsorHost {
       limits:{maxChars:configuredMaxChars,maxAudioBytes:this.mode==='fixture'?FIXTURE_REPLY_AUDIO_BYTES:2*1024*1024,maxAudioMs:this.mode==='fixture'?FIXTURE_REPLY_AUDIO_MS:60_000},
       configuredMaxChars,maxSubmitChars,submitAvailable:maxSubmitChars>0,remaining};
   }
-  async #run<T extends {evidence:SponsorEvidence}>(p:HostProject,who:Principal,reauthorize:Reauthorize,requestId:string,operation:(workflows:SponsorWorkflows,ctx:{projectId:string;tenantId:string;actorId:string;requestId:string})=>Promise<T>,preview?:SponsorPreviewAdmission):Promise<T>{
+  async #run<T extends {evidence:SponsorEvidence}>(p:HostProject,who:Principal,reauthorize:Reauthorize,requestId:string,operation:(workflows:SponsorWorkflows,ctx:{projectId:string;tenantId:string;actorId:string;requestId:string})=>Promise<T>,preview?:SponsorPreviewAdmission,voice?:{records:SponsorRecords;guard:()=>Promise<void>}):Promise<T>{
     const b=p.binding,ctx={projectId:b.projectId,tenantId:b.tenantId,actorId:b.ownerId,requestId};let claimed=false;
-    const check=async()=>this.#fresh(p,who,reauthorize);
+    const check=async()=>{await this.#fresh(p,who,reauthorize);await voice?.guard();};
     const journal={claim:async(a:Readonly<WorkflowAdmission>)=>{
       await check();
       if(a.requestId!==requestId||a.actorId!==who.id)return false;
@@ -172,7 +181,7 @@ export class SponsorHost {
       if(preview)this.#state.approvedPreview(b,preview);
       return true;
     };
-    const workflows=new SponsorWorkflows({scope:b,mode:this.mode,connectors:p.connectors,records:preview?this.#state.previewRecords(b,preview):this.#state.records(b),budget:new DurableBudget(this.#state,b,p.limits,preview),journal,policy,caps:p.caps,now:this.#now});
+    const workflows=new SponsorWorkflows({scope:b,mode:this.mode,connectors:p.connectors,records:voice?.records??(preview?this.#state.previewRecords(b,preview):this.#state.records(b)),budget:new DurableBudget(this.#state,b,p.limits,preview),journal,policy,caps:p.caps,now:this.#now});
     try{
       const output=await operation(workflows,ctx);
       await check();
@@ -181,11 +190,42 @@ export class SponsorHost {
       return output;
     }catch(error){if(claimed)this.#state.uncertain(b,requestId);mapped(error);}
   }
+  close(){this.#calls.close();}
   async handle(projectId:string,who:Principal,method:string,segments:readonly string[],raw:unknown,reauthorize:Reauthorize):Promise<{status:number;body:unknown}>{
     const path=segments.join('/');
     if(method==='GET'&&path==='')return {status:200,body:this.capabilities(projectId,who)};
     const p=this.#requireProject(projectId,who),b=p.binding;
     await this.#fresh(p,who,reauthorize);
+    if(path==='voice/call/capability'&&method==='GET'){
+      const usage=this.#state.usage(b,'deepgram'),limit=p.limits.deepgram;
+      const available=!!p.callResponder&&p.caps.audioMs!>=80&&p.caps.audioBytes!>=2604&&limit.maxOperations-usage.operations>=2&&limit.maxAudioMs-usage.audioMs>=80&&limit.maxSpeechChars-usage.speechChars>0;
+      return {status:200,body:{available,mode:available?this.mode:'disabled',transport:'buffered-http',limits:CALL_LIMITS}};
+    }
+    if(path.startsWith('voice/call/')&&method==='POST'){
+      if(!p.callResponder)fail(503,'call_unavailable','No authorized conversation host is connected.');
+      const available=()=>{const u=this.#state.usage(b,'deepgram'),l=p.limits.deepgram;return p.caps.audioMs!>=80&&p.caps.audioBytes!>=2604&&l.maxOperations-u.operations>=2&&l.maxAudioMs-u.audioMs>=80&&l.maxSpeechChars-u.speechChars>0;};
+      const call={binding:b,mode:this.mode,responder:p.callResponder,maxAudioBytes:p.caps.audioBytes!,maxAudioMs:p.caps.audioMs!,maxChars:p.caps.speechChars??600,
+        current:()=>this.#fresh(p,who,reauthorize),verifySelection:(raw:unknown)=>verifyCanonicalSelection(projectId,raw,s=>this.core.getSurface(projectId,s))};
+      if(path==='voice/call/start'){if(!available())fail(403,'call_budget_exhausted','Call allowance exhausted.');return {status:201,body:this.#calls.start(call,raw)};}
+      if(path==='voice/call/interrupt')return {status:200,body:this.#calls.interrupt(call,raw)};
+      if(path==='voice/call/stop')return {status:200,body:this.#calls.stop(call,raw)};
+      if(path==='voice/call/turn'){
+        if(!available())fail(403,'call_budget_exhausted','Call allowance exhausted.');
+        const output=await this.#calls.turn(call,raw,async(media,guard,value)=>{
+          if(media.kind==='capture'&&Buffer.isBuffer(value)){
+            const out=await this.#run(p,who,reauthorize,media.requestId,(w,c)=>w.transcribeUtterance(c,{utteranceId:media.resourceId,expectedRevision:1,bytes:value}),undefined,{records:media.records,guard});
+            return out.transcript.transcript;
+          }
+          if(media.kind==='reply'&&typeof value==='string'){
+            const out=await this.#run(p,who,reauthorize,media.requestId,(w,c)=>w.speakReply(c,{replyId:media.resourceId,expectedRevision:1}),undefined,{records:media.records,guard});
+            return out.audio;
+          }
+          fail(500,'call_media_invalid','Call media mismatch.');
+        });
+        return {status:200,body:output};
+      }
+      fail(404,'not_found','Not found');
+    }
     if(method==='GET'){
       if(segments.length===3&&segments[0]==='voice'&&segments[1]==='replies'&&segments[2]==='capability')return {status:200,body:this.#replyCapability(p)};
       if(path==='memory/sources')return {status:200,body:{sources:this.#state.eligibleRequirements(b)}};

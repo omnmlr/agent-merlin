@@ -444,7 +444,7 @@ export function createCoreServer(options:CoreServerOptions) {
       if(parts[4]==='sponsors'){
         requireProjectRole(projectId,who,['owner']);
         const sponsorSegments=parts.slice(5).map(decodePath);
-        if(req.method==='GET'&&sponsorSegments.length===3&&sponsorSegments[0]==='voice'&&sponsorSegments[1]==='replies'&&sponsorSegments[2]==='capability'&&url.search)
+        if(req.method==='GET'&&sponsorSegments.length===3&&sponsorSegments[0]==='voice'&&['replies','call'].includes(sponsorSegments[1]!)&&sponsorSegments[2]==='capability'&&url.search)
           fail(400,'invalid_query','Reply capability does not accept query parameters');
         if(!sponsors){
           if(req.method==='GET'&&parts.length===5){responseJSON(res,200,{enabled:false,mode:'disabled',box:false,pinecone:false,deepgram:false});return;}
@@ -650,6 +650,7 @@ export function createCoreServer(options:CoreServerOptions) {
   return {
     server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,
     async stop():Promise<void>{
+      sponsors?.close();
       await orchestration?.close();
       await intelligence?.close();
       await managed?.close();
