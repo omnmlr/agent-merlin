@@ -35,3 +35,57 @@ This is **not** a complete hostile-code execution sandbox. A production operator
 - [Playwright v1.62.1 source](https://github.com/microsoft/playwright/tree/v1.62.1), [BrowserContext routing](https://playwright.dev/docs/api/class-browsercontext), [BrowserType sandbox](https://playwright.dev/docs/api/class-browsertype): actual pinned Apache-2.0 dependency and official API.
 - [Glimpse source design](https://github.com/YushengAuggie/glimpse/blob/9f6cb9207adb41150df8e8b93b96f0c4df889839/docs/DESIGN.md), MIT: inspected its real-render feedback approach, not copied.
 - [Agentation source README](https://github.com/benjitaylor/agentation/tree/f27a3d8975e28f2e7b4e4e1759645a6db7c2397b), PolyForm Shield: consulted product behavior for click annotation; no code/assets or implementation borrowed. Not treated as an open-source dependency.
+
+## Private real-project preview adapter
+
+The same evidence engine now accepts an **operator-approved project build**
+(including a real locally built website) through `admitProjectOutput` and
+`ProjectPreviewSession`. The host supplies the project/surface, source commit
+label, exact project and surface revisions, entrypoint, and an explicit list of
+file paths and SHA-256 digests; the adapter rejects missing, extra, changed or
+duplicate files before it builds a closed in-memory artifact. The source label
+must come from independently verified host provenance and is not proof of Git
+authenticity by itself. The operator must stage **only reviewed preview
+outputs**, not an entire checkout or its environment/configuration files.
+
+```ts
+const session = new ProjectPreviewSession({
+  approved: trustedHostBuildManifest, // not caller or agent input
+  assets: trustedHostOutputBytes,
+  viewport: { width: 390, height: 720 },
+  authorizeOwner: () => verifyCurrentOwnerOnHost(),
+});
+try {
+  const frame = await session.render();
+  // Render frame.png privately at its exact aspect ratio. Translate the
+  // pointer from displayed image coordinates to the frame's CSS viewport.
+  const result = await session.select({
+    frameDigest: frame.frameDigest, x: framePixelX, y: framePixelY,
+  });
+  // result.evidence and result.anchors feed the existing correction review.
+  // The result is an observation, not a source mutation or approval.
+} finally {
+  await session.close();
+}
+```
+
+Selection uses the actual Chromium DOM in the existing isolated measurement
+world, not selectors supplied by a client. A changed frame (including
+animation), ambiguous hit, incorrect scope, stale frame or revoked owner
+permission fails closed. Each frame authorizes at most a single selection
+before a fresh render. Rendered PNG bytes, frame digest and canonical
+observation remain private; the frame digest is not a credential. Caller must
+scope sessions to authenticated project ownership, impose time/resource limits,
+close sessions on project switches/revocation and validate any displayed frame
+is the exact returned bytes, then use the existing separately reviewed
+correction and candidate-verification paths. The adapter does not expose an
+HTTP endpoint or browse a production URL, perform source edits, execute
+arbitrary build commands, use model/provider credentials, deploy, or grant
+permission to publish an owner's private website. The workspace UI and
+live-agent application are still separate integration work.
+
+The protected browser suite contains a synthetic example with a real rendered
+mobile-sized control, exact image digest, actual selection geometry, stale
+frame refusal, and live owner revocation. A real app can replace that review
+output only once the operator has provided and authorized its exact local
+build bytes; running against a different website is not equivalent evidence.
