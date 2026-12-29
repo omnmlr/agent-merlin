@@ -56,6 +56,32 @@ controls, and voice consent that does not obscure the reviewed local project.
 They deliberately do not qualify real authentication, project import, model,
 microphone or sponsor operation.
 
+### Combined actual-project integration (operator-held bundle)
+
+Once an owner has separately reviewed the exact OpenChess source-derived
+output and pinned the manifest digest, run:
+
+```sh
+export MERLIN_REAL_OPENCHESS_APPROVED_DIR=/absolute/path/to/reviewed/bundle
+export MERLIN_REAL_OPENCHESS_MANIFEST_SHA256='<reviewed-manifest-sha256>'
+export CHROMIUM_PATH=/path/to/approved/sandboxed/chromium
+node --experimental-strip-types apps/web/tests/openchess-merlin-cycle-browser.mjs
+```
+
+This cross-lane regression exercises the actual approved OpenChess lesson,
+its real wrong-move feedback, touch and desktop direct circle, exact selection
+preserved while voice consent opens, an authenticated owner BYOK **injected**
+model response and **injected** browser speech events, explicitly reviewed
+highlight action with actual on-page geometry, unchanged project revision,
+focus invalidation on subsequent interaction, and the Box **fixture**
+round-trip verified against exact reviewed checkpoint bytes. No external
+provider or microphone is invoked. The approved project bundle is
+operator-held and is not committed, fetched implicitly or published by CI.
+CI explicitly reports this gate as not qualified if the private source
+inputs are unavailable, while its other protected browser and model/action
+gates still run. A live judge-facing release must pass the distinct native
+provider and deployment gates above.
+
 ## One operator walkthrough
 
 1. Open the private candidate in a normal desktop browser. Sign in and connect
