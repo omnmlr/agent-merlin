@@ -10,7 +10,7 @@ export function voiceCaptureJsonLimit(decodedBytes=VOICE_CAPTURE_MAX_BYTES):numb
 }
 export const VOICE_CAPTURE_MAX_JSON_BYTES=voiceCaptureJsonLimit();
 export function isVoiceCaptureUpload(method:string|undefined,path:string):boolean{
-  return method==='POST'&&/^\/api\/projects\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/sponsors\/voice\/captures\/(register|transcribe)$/.test(path);
+  return method==='POST'&&/^\/api\/projects\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/sponsors\/voice\/(?:captures\/(?:register|transcribe)|call\/turn)$/.test(path);
 }
 
 /** Complete uncompressed mono 16-bit PCM WAV. Duration is measured from

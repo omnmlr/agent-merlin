@@ -46,7 +46,8 @@ test('same approved artwork and official shared Geist font bytes remain unchange
 });
 test('one actual Try Merlin route, honest fixture language, no old identity or remote scripts',async()=>{
   const html=(await read('index.html')).toString();
-  assert.equal((html.match(/href="\/workspace\/\?fixture=1"/g)||[]).length,1);
+  assert.equal((html.match(/href="\/workspace\/"/g)||[]).length,1);
+  assert.doesNotMatch(html,/href="\/workspace\/\?fixture=1"/,'example is explicit after the blank workspace');
   assert.match(html,/No live AI or provider access/);
   assert.match(html,/merlin-approved-blue\.webp/);assert.match(html,/Actual local workspace/);assert.doesNotMatch(html,/revision-r0|revision-r1/);
   assert.doesNotMatch(html,/Instrument Serif|sigil\.svg|silver ribbon|STILL STUDIO|FORME \/ WEBSITE STUDY/i);

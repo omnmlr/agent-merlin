@@ -14,6 +14,8 @@ export interface RuntimeSetup {
   setupId:string; projectId:string; surfaceId:string; title:string;
   bundle:PinnedBundle; pin:Candidate; viewport:Viewport;
   anchors?:readonly ObjectAnchor[]; actions?:readonly BrowserAction[];
+  /** Host-approved initial scroll in CSS px; part of replay setup identity. */
+  scroll?:{x:number;y:number};
   chromiumPath?:string;
 }
 type TraceStep=ObservationPayload['steps'][number];
@@ -62,7 +64,8 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
     invariant(typeof setup.title==='string'&&setup.title.length<=140,'Invalid Core surface title');
     PinnedBundle.assertNative(setup.bundle);
     setup.bundle.assertPin(setup.pin.artifact);
-    this.#config={...setup,viewport:structuredClone(setup.viewport),pin:structuredClone(setup.pin)};
+    if(setup.scroll)invariant([setup.scroll.x,setup.scroll.y].every(v=>Number.isSafeInteger(v)&&v>=0&&v<=100000),'Invalid initial scroll');
+    this.#config={...setup,viewport:structuredClone(setup.viewport),pin:structuredClone(setup.pin),...(setup.scroll?{scroll:structuredClone(setup.scroll)}:{})};
     for(const a of setup.anchors??[])this.#addAnchor(a);
     this.#actions=structuredClone([...(setup.actions??[])]);
     invariant(this.#actions.length<=32&&new Set(this.#actions.map(a=>a.id)).size===this.#actions.length,'Invalid action registry');
@@ -71,7 +74,7 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       if(a.kind==='fill')invariant(Number.isSafeInteger(a.maxLength)&&a.maxLength>=1&&a.maxLength<=512,'Invalid fill limit');
     }
     parseSurface({id:setup.surfaceId,projectId:setup.projectId,kind:'preview',title:setup.title,revision:setup.pin.initialRevision,state:{objects:{}},actions:this.#actions.map(descriptor),artifact:setup.pin.artifact});
-    this.setupId='browser-setup:'+sha256(JSON.stringify(canonical({id:setup.setupId,projectId:setup.projectId,surfaceId:setup.surfaceId,viewport:setup.viewport,actions:this.#actions})));
+    this.setupId='browser-setup:'+sha256(JSON.stringify(canonical({id:setup.setupId,projectId:setup.projectId,surfaceId:setup.surfaceId,viewport:setup.viewport,actions:this.#actions,...(setup.scroll?{scroll:setup.scroll}:{})})));
   }
   #addAnchor(anchor:ObjectAnchor):void {
     validateAnchor(anchor);
@@ -115,6 +118,12 @@ export class ChromiumEvidenceRuntime implements ReplayDriver {
       const tree=await this.#cdp.send('Page.getFrameTree');
       const world=await this.#cdp.send('Page.createIsolatedWorld',{frameId:tree.frameTree.frame.id,worldName:'merlin-measure'});
       this.#world=world.executionContextId;
+      if(this.#config.scroll){
+        const {x,y}=this.#config.scroll;
+        // Fixed host-owned routine, numeric validated inputs; no caller JS.
+        const result=await this.#cdp.send('Runtime.evaluate',{expression:'(()=>{window.scrollTo({left:'+x+',top:'+y+',behavior:"instant"});return {x:window.scrollX,y:window.scrollY}})()',contextId:this.#world,returnByValue:true,timeout});
+        invariant(!result.exceptionDetails&&result.result.value?.x===x&&result.result.value?.y===y,'Approved initial scroll could not be reproduced');
+      }
       alive(signal);
       this.#healthy();
     }catch(e){await this.close();throw e;}finally{this.#busy=false;}

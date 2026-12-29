@@ -4,6 +4,8 @@ import type { Authenticator } from './types.ts';
 import type { CoreStore } from './store.ts';
 import type { SponsorHostConfig,SponsorHostProject } from './sponsor-host.ts';
 import { fixtureBox,fixtureDeepgram,fixturePinecone } from './sponsor-operator-fixture.ts';
+import { createFixtureCallResponder,createOpenRouterCallResponder,exactCallGateway } from './call-model.ts';
+import type { OpenRouterCallConfig } from './call-model.ts';
 import { sponsorTenant } from './sponsor-state.ts';
 import { asObject,id,json,onlyKeys } from './validation.ts';
 import { VOICE_CAPTURE_MAX_BYTES,VOICE_CAPTURE_MAX_MS } from './voice-ingress.ts';
@@ -27,7 +29,7 @@ interface ConnectorOperator {
   gatewayBaseUrl?:string;operations:readonly SponsorOperation[];limits:SponsorLimit;
   folderId?:string;indexName?:string;model?:string;voice?:string;language?:string;
 }
-interface ProjectOperator {projectId:string;ownerId:string;tenantId:string;connectors:Readonly<Partial<Record<GatewayProvider,ConnectorOperator>>>;caps:Caps}
+interface ProjectOperator {projectId:string;ownerId:string;tenantId:string;connectors:Readonly<Partial<Record<GatewayProvider,ConnectorOperator>>>;caps:Caps;callModel?:{provider:'fixture'}|OpenRouterCallConfig}
 export interface SponsorOperatorSummary {
   mode:SponsorOperatorMode;validateOnly:boolean;configuredProjects:number;connectors:Readonly<Record<GatewayProvider,number>>;
   liveDispatchEnabled:boolean;providerQualification:'none'|'synthetic-only'|'not-verified';
@@ -43,6 +45,7 @@ export interface SponsorOperatorContext {
 // An arbitrary injected host/policy, clone, validate-only object or live
 // configuration cannot advertise this finite synthetic reply capability.
 const fixtureReplyAuthority=new WeakMap<SponsorHostConfig,{store:CoreStore;projects:ReadonlySet<string>}>();
+const bufferedCallAuthority=new WeakMap<SponsorHostConfig,{store:CoreStore;projects:ReadonlySet<string>}>();
 const liveReplyAuthority=new WeakMap<SponsorHostConfig,{store:CoreStore;projects:ReadonlySet<string>}>();
 /** Only the serving, exact WorkOS operator resolution can advertise native buffered speech. */
 export function hasOperatorLiveReplyCapability(config:SponsorHostConfig,projectId:string,store:CoreStore):boolean {
@@ -52,6 +55,10 @@ export function hasOperatorLiveReplyCapability(config:SponsorHostConfig,projectI
 export function hasOperatorFixtureReplyCapability(config:SponsorHostConfig,projectId:string,store:CoreStore):boolean {
   const authority=fixtureReplyAuthority.get(config);
   return authority?.store===store&&authority.projects.has(projectId);
+}
+export function hasOperatorBufferedCallCapability(config:SponsorHostConfig,projectId:string,store:CoreStore):boolean {
+  const authority=bufferedCallAuthority.get(config);
+  return authority?.store===store&&authority.projects.has(projectId)===true;
 }
 const bad=(message:string):never=>{throw new Error('Sponsor operator config: '+message);};
 function configured(value:unknown,name:string,pattern:RegExp):string{
@@ -124,7 +131,7 @@ function parseProjects(raw:unknown,mode:Exclude<SponsorOperatorMode,'disabled'>,
   if(!Array.isArray(raw)||raw.length<1||raw.length>8)return bad('configure 1–8 exact existing projects');
   const stagingScopes=new Set(ctx.stagingScopes??[]),projects=new Set<string>(),boxFolders=new Set<string>(),endpointProviders=new Map<string,GatewayProvider>();
   return Object.freeze(raw.map(value=>{
-    const item=asObject(value,'project binding');onlyKeys(item,['projectId','ownerId','tenantId','connectors','caps'],'project binding');
+    const item=asObject(value,'project binding');onlyKeys(item,['projectId','ownerId','tenantId','connectors','caps','callModel'],'project binding');
     const projectId=id(item.projectId,'projectId'),ownerId=id(item.ownerId,'ownerId'),tenantId=id(item.tenantId,'tenantId');
     if(projects.has(projectId))bad('duplicate project binding');projects.add(projectId);
     let scope:string|null;
@@ -147,7 +154,25 @@ function parseProjects(raw:unknown,mode:Exclude<SponsorOperatorMode,'disabled'>,
       const key=JSON.stringify([connectors.box.gatewayBaseUrl,connectors.box.folderId]);
       if(boxFolders.has(key))bad('live Box projects must use separate dedicated folders');boxFolders.add(key);
     }
-    return Object.freeze({projectId,ownerId,tenantId,connectors:Object.freeze(connectors),caps:parseCaps(item.caps)});
+    let callModel:ProjectOperator['callModel'];
+    if(item.callModel!==undefined){
+      const m=asObject(item.callModel,'call model');
+      if(!connectors.deepgram?.operations.includes('transcribe-utterance')||!connectors.deepgram.operations.includes('speak-reply'))
+        bad('call model requires both explicitly authorized Deepgram operations');
+      if(mode==='fixture'){
+        onlyKeys(m,['provider'],'call model');
+        if(m.provider!=='fixture')bad('fixture call requires a synthetic response model');
+        callModel=Object.freeze({provider:'fixture'});
+      }else{
+        onlyKeys(m,['provider','gatewayBaseUrl','model','confirmByok'],'call model');
+        if(m.provider!=='openrouter'||m.confirmByok!==true)bad('call model requires explicitly configured OpenRouter BYOK');
+        const model=configured(m.model,'OpenRouter model',/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:-]{1,100}$/);
+        let endpoint:string;try{endpoint=exactCallGateway(m.gatewayBaseUrl);}catch{return bad('invalid exact OpenRouter gateway');}
+        if(Object.values(connectors).some(c=>c.gatewayBaseUrl===endpoint))bad('Call model gateway must be separate from sponsor gateways');
+        callModel=Object.freeze({provider:'openrouter',gatewayBaseUrl:endpoint,model,confirmByok:true});
+      }
+    }
+    return Object.freeze({projectId,ownerId,tenantId,connectors:Object.freeze(connectors),caps:parseCaps(item.caps),callModel});
   }));
 }
 async function native(provider:GatewayProvider,c:ConnectorOperator):Promise<GatewayClient>{
@@ -186,7 +211,8 @@ export async function resolveSponsorOperator(env:Readonly<Record<string,string|u
       else if(provider==='pinecone')connectors.pinecone={indexName:c.indexName!,gateway:mode==='fixture'?fixturePinecone(p,c.indexName!):await native(provider,c)};
       else connectors.deepgram={model:c.model,voice:c.voice,language:c.language,gateway:mode==='fixture'?fixtureDeepgram():await native(provider,c)};
     }
-    projects.push(Object.freeze({projectId:p.projectId,ownerId:p.ownerId,connectors:Object.freeze(connectors),limits:Object.freeze(limits),caps:p.caps}));
+    const callResponder=validateOnly||!p.callModel?undefined:p.callModel.provider==='fixture'?createFixtureCallResponder():createOpenRouterCallResponder(p.callModel);
+    projects.push(Object.freeze({projectId:p.projectId,ownerId:p.ownerId,connectors:Object.freeze(connectors),limits:Object.freeze(limits),caps:p.caps,callResponder}));
   }
   const byProject=new Map(bindings.map(p=>[p.projectId,p]));
   const authorize=(a:Readonly<SponsorAuthorization>):boolean=>{
@@ -205,6 +231,7 @@ export async function resolveSponsorOperator(env:Readonly<Record<string,string|u
   };
   const host:SponsorHostConfig=Object.freeze({mode:mode==='fixture'?'fixture':'live',projects:Object.freeze(projects),authorize});
   if(!validateOnly){
+    bufferedCallAuthority.set(host,{store:ctx.store,projects:new Set(bindings.filter(p=>!!p.callModel).map(p=>p.projectId))});
     const authority={store:ctx.store,projects:new Set(bindings.filter(p=>p.connectors.deepgram?.operations.includes('speak-reply')===true).map(p=>p.projectId))};
     if(mode==='fixture')fixtureReplyAuthority.set(host,authority);
     else if(mode==='workos-staging'&&input.allowLiveDispatch===true)liveReplyAuthority.set(host,authority);

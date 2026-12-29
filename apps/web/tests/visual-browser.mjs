@@ -154,7 +154,7 @@ try{
   assert.equal(await page.locator('.compact-caption strong').evaluate(el=>getComputedStyle(el).textDecorationLine),'none','idle name remains unmarked');
   await page.screenshot({path:join(out,'merlin-01-aurora-idle.png')});
   assert.equal(await page.getByRole('textbox',{name:'Direction for Merlin'}).count(),0);
-  assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Voice input',exact:true}).count(),1,'voice is reachable without the text composer');
   await page.keyboard.press('Control+k');
   const directionField=page.getByRole('textbox',{name:'Direction for Merlin'});await directionField.waitFor();
   await page.waitForFunction(()=>document.activeElement===document.querySelector('textarea[aria-label="Direction for Merlin"]'));
@@ -173,7 +173,7 @@ try{
   assert.equal(await page.getByRole('button',{name:'Open Merlin controls'}).evaluate(el=>getComputedStyle(el).outlineStyle),'none','pointer dismissal does not box the at-rest familiar');
   assert.equal(await page.locator('.compact-caption strong').evaluate(el=>getComputedStyle(el).textDecorationLine),'none','pointer dismissal does not show keyboard underline');
   assert(!(await request('/api/projects/'+empty.id+'/events?after=0')).events.some(e=>e.type==='user.direction'));
-  console.log('PASS no permanent composer or microphone, keyboard open, Escape collapse, draft preserved, no hidden send');
+  console.log('PASS no permanent composer, direct microphone entry without capture, keyboard open, Escape collapse, draft preserved, no hidden send');
   console.log('PASS true black Field, pointer-responsive dots, reduced-motion static canvas and inert orb');
 
   // Optional genuine actual screenshots timestamped during the same user

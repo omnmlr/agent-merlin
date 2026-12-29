@@ -2346,3 +2346,94 @@ button[hidden],div[hidden],aside[hidden] {
 .fixture-ink-choices button{font:inherit;background:transparent;border:1px solid #36556e;border-radius:6px;color:#ccefff;padding:.25rem .5rem;cursor:pointer}
 .fixture-ink-choices button:focus-visible{outline:2px solid #74dcff;outline-offset:2px}
 .fixture-ink-tools button:disabled,.fixture-ink-choices button:disabled{opacity:.55;cursor:default}
+
+/* The workspace is the experience. Keep technical information out of the visual
+   center and make the voice input reachable without opening a text composer. */
+.direct-voice-button {
+  position:absolute;z-index:5;top:81px;left:calc(50% + 72px);
+  width:44px;height:44px;display:grid;place-items:center;border-radius:50%;
+  pointer-events:auto;color:#bedcf0;background:#131b25a6;border:1px solid #34485b;
+  backdrop-filter:blur(12px);transition:color .18s,background .18s,box-shadow .18s
+}
+.direct-voice-button:hover,.direct-voice-button:focus-visible{
+  background:#18354b;color:#e1f6ff;box-shadow:0 0 18px #3aabff2d
+}
+.quiet-selection{position:absolute;z-index:11;bottom:max(18px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:2px;max-width:calc(100% - 28px);padding:5px;background:#10202aeb;border:1px solid #4c9ece74;border-radius:24px;box-shadow:0 7px 24px #0008;backdrop-filter:blur(14px)}
+.quiet-selection button:first-child{display:flex;align-items:center;gap:7px;min-height:36px;padding:0 9px;min-width:0;color:#d7edff;font-size:12px}
+.quiet-selection button:first-child span{max-width:250px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quiet-selection button svg{flex:none}
+.quiet-selection button.icon-button{width:36px;height:36px;color:#a8c8de}
+.gesture-hint{padding:3px 10px 7px;font-size:10px;color:#a5b2c2;line-height:1.45}
+.app-shell[data-quiet-experience=true] .surface-card.preview{border:0;box-shadow:0 24px 65px #0008;background:transparent;border-radius:14px}
+.app-shell[data-quiet-experience=true] .surface-card.preview.active{border:0;box-shadow:0 22px 56px #0009}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-header{height:34px;background:transparent;border:0;color:#a7b0bf;padding:0 5px 0 10px}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-drag{color:#9da8b6;font-size:11px}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-revision{display:none}
+.app-shell[data-quiet-experience=true] .surface-card.preview .surface-dot{width:4px;height:4px;border-color:#91bbd9;background:#91bbd955}
+.app-shell[data-quiet-experience=true] .surface-card.preview .preview-frame{border-radius:10px}
+.app-shell[data-quiet-experience=true] .canvas-stage{align-items:flex-start}
+.app-shell[data-quiet-experience=true] .canvas-stage.empty{align-items:center}
+.app-shell[data-quiet-experience=true] .surface-layout{margin:0 auto}
+.app-shell[data-quiet-experience=true] .fixture-ink-wrap[data-quiet=true] .fixture-ink-tools{padding:5px 10px;background:#111821;border-radius:8px;margin-bottom:4px}
+.direct-ink-message{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);font-size:12px;white-space:nowrap;pointer-events:none;color:#dcefff;background:#132637e8;border-radius:20px;padding:6px 12px}
+.voice-modal.voice-compact{width:min(340px,calc(100vw - 28px));padding:16px 18px 17px;gap:12px;border:1px solid #344457;border-radius:20px;background:#121a24f8;box-shadow:0 12px 45px #0009}
+.voice-modal.voice-compact .voice-hero{min-height:0;gap:8px;padding:7px 0 0}
+.voice-modal.voice-compact .voice-current>strong{font-size:17px;letter-spacing:-.025em}
+.voice-modal.voice-compact .voice-note-caption{font-size:12px;line-height:1.5;text-align:left}
+.voice-modal.voice-compact .voice-section{gap:8px}
+.voice-modal.voice-compact .voice-section .fine-print{font-size:11px}
+@media(max-width:640px){
+ .direct-voice-button{top:72px;left:calc(50% + 66px);width:44px;height:44px}
+ .app-shell[data-quiet-experience=true] .surface-card.preview .focus-button{width:38px!important;height:38px!important}
+ .app-shell[data-quiet-experience=true] .canvas-stage{left:8px;right:8px;padding:4px 0 8px}
+ .app-shell[data-quiet-experience=true] .surface-card.preview .preview-frame{height:clamp(390px,calc(100dvh - 205px),800px)}
+ .app-shell[data-quiet-experience=true] .surface-card.preview .surface-header{height:36px}
+ .quiet-selection button:first-child span{max-width:calc(100vw - 120px)}
+}
+
+/* First focus/hover on the rendered page gives a light discoverability cue;
+   it fades away and never intercepts a pointer. Screen readers retain it. */
+.gesture-helper{position:absolute;z-index:2;right:12px;top:12px;padding:6px 10px;border-radius:18px;pointer-events:none;background:#13283ad9;color:#e0f2ff;font-size:11px;opacity:0}
+.gesture-helper .touch-gesture{display:none}
+.fixture-ink-wrap:focus-within .gesture-helper,.fixture-ink-wrap:hover .gesture-helper{animation:gesture-cue 3s ease both}
+@keyframes gesture-cue{0%{opacity:0;transform:translateY(-3px)}12%,70%{opacity:1;transform:none}100%{opacity:0;transform:none}}
+@media(pointer:coarse){.gesture-helper .touch-gesture{display:inline}.gesture-helper .mouse-gesture{display:none}}
+@media(prefers-reduced-motion:reduce){.fixture-ink-wrap:focus-within .gesture-helper,.fixture-ink-wrap:hover .gesture-helper{animation:none;opacity:1}}
+
+/* Live calls occupy the same small presence, not a full-screen recording
+   modal. The surrounding workspace remains available for exact selection. */
+.buffered-call-dock{position:absolute;z-index:6;top:calc(100% - 4px);left:50%;transform:translateX(-50%);pointer-events:auto;width:min(320px,calc(100vw - 28px));color:#e7f4ff}
+.buffered-call-consent{padding:14px 15px;background:#13212df8;border:1px solid #4c85ac77;border-radius:18px;box-shadow:0 12px 35px #0009;backdrop-filter:blur(16px)}
+.buffered-call-consent strong{font-size:15px;font-weight:650}
+.buffered-call-consent p{font-size:12px;line-height:1.5;color:#bbd0e0;margin:7px 0 12px}
+.buffered-call-actions{display:flex;align-items:center;justify-content:center;gap:9px}
+.buffered-call-actions .button{min-height:40px;display:flex;align-items:center;gap:6px;font-size:12px}
+.buffered-call-actions .text-button{font-size:12px}
+.buffered-call-dock.call-active .buffered-call-actions{margin:auto;width:max-content;max-width:100%;background:#101c26e8;border:1px solid #38546a;border-radius:24px;padding:4px 8px;box-shadow:0 6px 25px #0008;backdrop-filter:blur(12px)}
+.buffered-call-dock.call-active .icon-button{height:40px;width:40px;border-radius:50%;background:#1b3548;color:#aee2ff}
+.buffered-call-dock .call-mute[aria-pressed=true]{color:#b9b9c0;background:#30323b}
+.buffered-call-dock .call-end{background:#3f242c;color:#ffccd4;border-color:#6b3848;min-height:36px;border-radius:20px}
+.buffered-transcript{margin:5px 0 0;padding:8px 12px;border-radius:12px;background:#13212df8;border:1px solid #365067;max-height:180px;overflow:auto;font-size:11px;line-height:1.5}
+.buffered-transcript p{margin-top:7px;white-space:pre-wrap;overflow-wrap:anywhere}
+.app-shell[data-buffered-call=true]{--dock-space:211px}
+@media(max-width:640px){.app-shell[data-buffered-call=true]{--dock-space:203px}}
+
+.save-call-direction{display:flex;align-items:center;gap:6px;max-width:100%;margin:5px auto 0;padding:7px 11px;background:#173246;color:#d0edff;border-radius:14px;font-size:12px;box-shadow:0 4px 16px #0006}
+.call-save-error{display:block;text-align:center;margin-top:5px;font-size:11px;color:#f4d5b5}
+
+/* Approved local project page: actual native scrolling, no screenshot
+   toolbar. The bridge is scoped inside the reviewed derivative; the host
+   independently checks a circle before issuing read-only focus context. */
+.owned-project-preview{width:min(100%,1150px);margin:18px auto 0;position:relative;isolation:isolate}
+.owned-preview-frame{display:block;width:100%;height:clamp(360px,calc(100dvh - 228px),800px);background:#10151d;border:none;border-radius:12px;box-shadow:0 18px 50px #0009}
+.close-owned-preview{position:absolute;top:-30px;right:0;width:32px;height:32px;border-radius:50%;color:#a4b0bc;background:transparent}
+.close-owned-preview:hover,.close-owned-preview:focus-visible{color:#e1f2ff;background:#1a2734}
+.owned-preview-state{display:grid;place-content:center;gap:8px;height:clamp(360px,60vh,650px);font-size:13px;color:#b2c4d2}
+.owned-focus-chip{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);max-width:calc(100% - 18px);padding:5px 5px 5px 12px;display:flex;gap:5px;align-items:center;background:#102536ef;border:1px solid #4f9cd173;box-shadow:0 6px 22px #0009;color:#d8edff;font-size:12px;border-radius:24px}
+.owned-focus-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.owned-focus-chip .icon-button{height:36px;width:36px;flex:none}
+@media(max-width:640px){.owned-project-preview{margin-top:23px}.owned-preview-frame{height:clamp(380px,calc(100dvh - 214px),760px)}.close-owned-preview{width:38px;height:38px;top:-38px}.owned-focus-chip{bottom:8px}}
+
+/* The public workspace rests as a truly blank field; its illustrative page is
+   a small, explicit opt-in, not a surface that appears by default. */
+.app-shell[data-quiet-experience=true][data-canvas=idle] .empty-canvas .example-link{position:absolute;bottom:24px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:11px;color:#a4b0bf}

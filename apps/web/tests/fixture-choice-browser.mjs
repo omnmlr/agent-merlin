@@ -20,7 +20,7 @@ try{
  const errors=[],external=[],api=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',r=>{const u=new URL(r.request().url());if(['data:','blob:','about:'].includes(u.protocol))return r.continue();if(u.origin!==origin){external.push(u.origin);return r.abort();}if(u.pathname.startsWith('/api/')){api.push(u.pathname);return r.abort();}return r.continue();});
- await page.goto(origin+'/?fixture=1');
+ await page.goto(origin+'/?fixture=1');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();await page.getByRole('button',{name:'Workspace options',exact:true}).click();await page.getByRole('button',{name:'Inspect objects',exact:true}).click();
  const frame=page.frameLocator('iframe[title="Website preview — isolated preview"]');
  const choose=page.getByRole('button',{name:'Choose object',exact:true});
  const group=page.getByRole('group',{name:'Visible preview objects'});

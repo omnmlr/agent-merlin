@@ -4,6 +4,7 @@ import { asData, stringOf } from './types';
 import { acceptsFixtureChoiceReceipt, validFixtureChoiceIds, acceptsInkReceipt, isFixtureInkObject, pinInk, sameInkScope, type InkPin } from './inkContext';
 
 export type PreviewMode = 'inspect' | 'interact';
+const QUIET_PREVIEW=import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1'||import.meta.env.MODE==='staging';
 
 // Original, self-contained synthetic website fixture. No external resources or user data.
 function fixtureDocument(channel: string) {
@@ -18,8 +19,8 @@ function fixtureDocument(channel: string) {
     .vase{width:42%;height:66%;max-width:153px;position:relative;background:linear-gradient(90deg,#627f61 0%,#879f75 22%,#a8b698 49%,#849b72 76%,#526e57 100%);border-radius:27% 27% 39% 35% / 19% 20% 27% 27%;box-shadow:inset -8px -14px 20px #304b3a25, inset 7px 0 15px #e2e9d040;transform:rotate(-9deg);margin-top:18px}.vase::before{content:"";position:absolute;width:48%;height:20%;left:26%;top:-12%;border-radius:30%;background:linear-gradient(90deg,#527053,#9eb18a 45%,#526e57);box-shadow:inset 0 8px 8px #2c453d42}.vase::after{content:"";position:absolute;width:48%;height:14%;left:26%;top:-15%;border-radius:50%;background:#304f3d;box-shadow:inset 0 -3px 5px #9bb28d80}
     .product-caption{position:absolute;bottom:14px;left:16px;right:16px;display:flex;justify-content:space-between;font-size:10px;color:#34463b;font-weight:600;letter-spacing:.02em}.tag{position:absolute;top:13px;left:15px;padding:6px 8px;background:#f7f6edb5;border-radius:3px;font-size:9px;font-weight:700}
     footer{display:flex;align-items:center;justify-content:space-between;border-top:1px solid #d8d9cb;margin:0 32px;padding:16px 0;font-size:10px;color:#54645a}.subpage{min-height:335px;padding:38px 32px}.subpage h1{max-width:600px}.catalog{display:grid;grid-template-columns:1fr 1fr;gap:16px}.catalog-card{padding:20px;background:#e0e4d5;border-radius:12px;display:flex;flex-direction:column;min-height:130px;justify-content:space-between}.catalog-card button{align-self:start}.small{color:#506256;font-size:11px}.hidden{display:none!important}
-    [data-merlin-selected=true]{outline:2px solid #2ba9ff!important;box-shadow:0 0 8px #2ba9ff77;outline-offset:4px;position:relative;z-index:2}.inspect [data-object]{cursor:crosshair}.inspect [data-object]:hover{outline:1px solid #bd7c47;outline-offset:3px}
-    .ink-layer{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483000;overflow:hidden}.ink-layer.armed{pointer-events:auto;touch-action:none;cursor:crosshair}.ink-layer:focus{outline:none}.ink-trace{fill:none;stroke:#74dcff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 5px #249dff)}.ink-haze{fill:none;stroke:#269cff;stroke-width:10;stroke-linecap:round;stroke-linejoin:round;opacity:.19;filter:blur(5px)}@media(prefers-reduced-motion:reduce){.ink-haze{display:none}}
+    [data-merlin-selected=true]{outline:1.5px solid #2ba9ff!important;box-shadow:0 0 16px #2ba9ff65;outline-offset:4px;position:relative;z-index:2}.inspect [data-object]{cursor:crosshair}.inspect [data-object]:hover{outline:1px solid #bd7c47;outline-offset:3px}
+    .ink-layer{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483000;overflow:hidden}.ink-layer.armed{pointer-events:auto;touch-action:none;cursor:crosshair}.ink-layer:focus{outline:none}.ink-trace{fill:none;stroke:#74dcff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 5px #249dff)}.ink-primer{fill:none;stroke:#74dcff;stroke-width:2;filter:drop-shadow(0 0 5px #159fff)}.direct-drawing{user-select:none;-webkit-touch-callout:none}.ink-haze{fill:none;stroke:#269cff;stroke-width:10;stroke-linecap:round;stroke-linejoin:round;opacity:.19;filter:blur(5px)}@media(prefers-reduced-motion:reduce){.ink-haze{display:none}}
     @media(max-width:500px){header{padding:18px 18px;gap:7px}.menu{gap:10px}.menu button,.bag{font-size:11px}.wordmark{font-size:24px}.hero{grid-template-columns:1fr;padding:24px 18px;gap:24px}.hero p{max-width:none}.product{height:220px}h1{font-size:46px}.vase{max-width:125px}footer{margin:0 18px}.subpage{padding:30px 18px}.catalog{grid-template-columns:1fr}}
   </style></head><body tabindex="-1">
   <header><span class="wordmark">forme.</span><nav class="menu" aria-label="Shop navigation"><button data-page="home">Home</button><button data-page="collection">Collection</button><button data-page="about">About</button></nav><button class="bag" data-action="reset" aria-label="Empty bag">Bag&nbsp;<span id="count">0</span></button></header>
@@ -28,7 +29,7 @@ function fixtureDocument(channel: string) {
     <section class="subpage hidden" data-screen="collection"><span class="eyebrow">Objects / Collection</span><h1>Considered essentials.</h1><div class="catalog"><div class="catalog-card"><div><strong>The Grove Vessel</strong><p class="small">Fictional object · $48</p></div><button class="cta" data-action="add">Add to bag <span>+</span></button></div><div class="catalog-card"><div><strong>The Studio Bowl</strong><p class="small">Fictional object · $32</p></div><button class="cta" data-action="add">Add to bag <span>+</span></button></div></div></section>
     <section class="subpage hidden" data-screen="about"><span class="eyebrow">Our studio</span><h1>Make less.<br>Keep better.</h1><p>Forme is a fictional design shop used to demonstrate an interactive canvas. All actions are local and no checkout or purchase exists.</p><button class="cta" data-page="home">Back to home <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 15 15 5M7 5h8v8"/></svg></button></section>
   </main><footer><span>01 — The everyday, considered.</span><span>FORME / STUDY</span></footer>
-  <svg class="ink-layer" tabindex="-1" aria-hidden="true" aria-label="Draw a circle to select an object"><polyline class="ink-haze"/><polyline class="ink-trace"/></svg>
+  <svg class="ink-layer" tabindex="-1" aria-hidden="true" aria-label="Draw a circle to select an object"><polyline class="ink-haze"/><polyline class="ink-trace"/><circle class="ink-primer" r="8" opacity="0"/></svg>
   <script nonce="${channel}">
     (() => {
       const channel = '${channel}'; let mode = 'inspect'; let selected = '';
@@ -45,6 +46,8 @@ function fixtureDocument(channel: string) {
       const ink=document.querySelector('.ink-layer'),lines=Array.from(ink.querySelectorAll('polyline'));
       const reduced=matchMedia('(prefers-reduced-motion: reduce)');
       let armed=false,revision=-1,inkToken='',consumedToken='',stroke=null,trail=[],fade=0;
+       let directToken='',directConsumed='',directStroke=null,suppressClickUntil=0,holdTimer=0;
+       const primer=ink.querySelector('.ink-primer');
       let choiceToken='',choiceIds=new Set();
       const path=points=>{const p=points.map(v=>v.x+','+v.y).join(' ');lines.forEach(l=>l.setAttribute('points',p));};
       const clear=()=>{clearTimeout(fade);stroke=null;trail=[];path([]);};
@@ -52,8 +55,47 @@ function fixtureDocument(channel: string) {
       const visible=()=>Array.from(document.querySelectorAll('[data-object]')).filter(el=>known.has(el.dataset.object)).map(el=>({el,rect:el.getBoundingClientRect()})).filter(({rect:r})=>r.width>0&&r.height>0&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight);
       const inside=(p,points)=>{let hit=false;for(let i=0,j=points.length-1;i<points.length;j=i++){const a=points[i],b=points[j];if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)hit=!hit;}return hit;};
       const point=e=>({x:e.clientX,y:e.clientY});
+       // Hold with one finger (or Shift-drag with mouse) to select. Normal taps
+       // and scrolling remain native; the gesture never requests mutations.
+       const directReady=()=>!armed&&!!directToken&&directToken!==directConsumed&&revision>=0;
+       const directTargets=()=>Array.from(document.querySelectorAll('[data-object]')).filter(el=>known.has(el.dataset.object)).map(el=>({el,rect:el.getBoundingClientRect()})).filter(({rect:r})=>r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight);
+       const showPrimer=p=>{primer.setAttribute('cx',p.x);primer.setAttribute('cy',p.y);primer.setAttribute('opacity','1');document.body.classList.add('direct-drawing');};
+       const startDirect=(p,id,active=false)=>{clear();clearTimeout(holdTimer);directStroke={id,startedAt:performance.now(),active,revision,token:directToken,points:[p],targets:directTargets()};if(active){showPrimer(p);path([p]);}else{const candidate=directStroke;holdTimer=setTimeout(()=>{if(directStroke===candidate&&directReady()){candidate.active=true;showPrimer(p);}},330);}};
+       const cancelDirect=(suppress=false)=>{clearTimeout(holdTimer);if(suppress)suppressClickUntil=performance.now()+500;directStroke=null;primer.setAttribute('opacity','0');document.body.classList.remove('direct-drawing');path([]);};
+       const moveDirect=p=>{
+         if(!directStroke)return false;
+         const s=directStroke;
+         if(!s.active){if(Math.hypot(p.x-s.points[0].x,p.y-s.points[0].y)>10&&performance.now()-s.startedAt<330){cancelDirect();return false;}if(performance.now()-s.startedAt<330)return false;s.active=true;}
+         if(s.points.length>=256){cancelDirect(true);return true;}
+         const last=s.points.at(-1);if(Math.hypot(p.x-last.x,p.y-last.y)>=2){primer.setAttribute('opacity','0');s.points.push(p);path(s.points);}
+         return true;
+       };
+       const endDirect=p=>{
+         const s=directStroke;if(!s)return;if(!s.active){cancelDirect();return;}
+         cancelDirect(true);
+         if(!directReady()||s.revision!==revision||s.token!==directToken)return;
+         const points=[...s.points,p],current=directTargets();
+         const stale=s.targets.length!==current.length||s.targets.some((t,i)=>t.el!==current[i].el||['left','top','width','height'].some(k=>Math.abs(t.rect[k]-current[i].rect[k])>1));
+         const closed=points.length>=9&&Math.hypot(points[0].x-points.at(-1).x,points[0].y-points.at(-1).y)<=32;
+         const hits=!closed||stale?[]:current.filter(({rect:r})=>inside({x:(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2},points));
+         directConsumed=directToken;
+         if(hits.length!==1){post('direct-ink-cancel',{revision,inkToken:directToken,status:stale?'stale':hits.length?'ambiguous':'incomplete'});return;}
+         const object=hits[0].el,key=object.getAttribute('data-object'),css=getComputedStyle(object);
+         post('direct-ink-select',{revision,inkToken:directToken,objectId:key,properties:{label:object.getAttribute('aria-label')||object.innerText.trim().slice(0,120),color:key==='hero.heading'?css.color:css.backgroundColor,radius:parseFloat(css.borderRadius)||0,role:object.tagName.toLowerCase()}});
+       };
+       document.addEventListener('touchstart',e=>{if(!directReady()||e.touches.length!==1){cancelDirect();return;}const t=e.changedTouches[0];startDirect(point(t),t.identifier);},{passive:true});
+       document.addEventListener('touchmove',e=>{if(!directStroke||e.touches.length!==1){cancelDirect();return;}const t=e.changedTouches[0];if(t.identifier!==directStroke.id)return;if(moveDirect(point(t))){if(e.cancelable)e.preventDefault();else cancelDirect(true);}},{passive:false});
+       document.addEventListener('touchend',e=>{const t=e.changedTouches[0];if(directStroke&&t.identifier===directStroke.id){const active=directStroke.active,held=performance.now()-directStroke.startedAt>=330;endDirect(point(t));if(!active&&held)cancelDirect(true);if((active||held)&&e.cancelable)e.preventDefault();}},{passive:false});
+       document.addEventListener('touchcancel',()=>cancelDirect());
+       document.addEventListener('contextmenu',e=>{if(directStroke&&performance.now()-directStroke.startedAt>=330)e.preventDefault();});
+       document.addEventListener('pointerdown',e=>{if(directReady()&&e.isPrimary&&e.pointerType==='mouse'&&e.button===0&&e.shiftKey){e.preventDefault();startDirect(point(e),e.pointerId,true);}});
+       document.addEventListener('pointermove',e=>{if(directStroke?.id===e.pointerId&&e.pointerType==='mouse'&&directStroke.active&&e.buttons===1){e.preventDefault();moveDirect(point(e));}});
+       document.addEventListener('pointerup',e=>{if(directStroke?.id===e.pointerId&&e.pointerType==='mouse'){e.preventDefault();endDirect(point(e));}});
+       document.addEventListener('pointercancel',e=>{if(e.pointerType==='mouse')cancelDirect();});
+       window.addEventListener('blur',()=>cancelDirect());
+
       document.addEventListener('pointermove',e=>{
-        if(armed||reduced.matches||!e.isPrimary)return;
+        if(armed||directStroke||reduced.matches||!e.isPrimary)return;
         if(e.pointerType==='touch'&&e.buttons===0)return;
         trail.push(point(e));trail=trail.slice(-14);path(trail);
         clearTimeout(fade);fade=setTimeout(()=>{trail=[];path([]);},125);
@@ -82,10 +124,11 @@ function fixtureDocument(channel: string) {
       });
       ink.addEventListener('pointercancel',()=>{if(armed)finish('cancelled');});
       ink.addEventListener('lostpointercapture',()=>{if(stroke)finish('cancelled');});
-      window.addEventListener('resize',()=>{if(stroke)finish('stale');});
-      document.addEventListener('scroll',()=>{if(stroke)finish('stale');},{passive:true,capture:true});
-      document.addEventListener('keydown',e=>{if(e.key==='Escape'&&armed){e.preventDefault();finish('cancelled');}});
+      window.addEventListener('resize',()=>{if(stroke)finish('stale');if(directStroke)cancelDirect(true);});
+      document.addEventListener('scroll',()=>{if(stroke)finish('stale');if(directStroke)cancelDirect();},{passive:true,capture:true});
+      document.addEventListener('keydown',e=>{if(e.key==='Escape'&&armed){e.preventDefault();finish('cancelled');}else if(e.key==='Escape'&&directStroke){e.preventDefault();cancelDirect(true);}});
       document.addEventListener('click',event=>{
+         if(performance.now()<suppressClickUntil){event.preventDefault();return;}
         const object=event.target.closest('[data-object]');
         if(mode==='inspect'&&object){event.preventDefault();select(object);return;}
         const button=event.target.closest('button');
@@ -117,6 +160,8 @@ function fixtureDocument(channel: string) {
         }
         if(event.data.type!=='render')return;
         const nextRevision=Number.isSafeInteger(data.revision)?data.revision:-1;
+         const nextDirect=typeof data.directToken==='string'?data.directToken:'';
+         if(nextDirect!==directToken||nextRevision!==revision){cancelDirect();directToken=nextDirect;}
         const nextToken=typeof data.inkToken==='string'?data.inkToken:'';
         const nextArmed=data.ink===true&&data.mode==='inspect'&&nextRevision>=0&&!!nextToken&&nextToken!==consumedToken;
         const entering=nextArmed&&(!armed||inkToken!==nextToken);
@@ -166,20 +211,25 @@ function safeProperties(raw: unknown): Data {
 type FixtureChoice={pin:InkPin;ids:string[]|null;chosen?:string};
 const choiceLabels:Record<string,string>={'hero.cta':'Explore collection button','hero.heading':'Objects for slow living heading','hero.card':'The Grove Vessel image'};
 export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSelection,localFixture=false}:{
-  surface:Surface; mode:PreviewMode; selection:Selection|null; onSelect:(selection:Selection)=>void;
+  surface:Surface; mode:PreviewMode; selection:Selection|null; onSelect:(selection:Selection,quiet?:boolean)=>void;
   onAction:(surface:Surface,actionId:string,input:Data)=>void; onClearSelection?:()=>void; localFixture?:boolean;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
+   const gestureHintId=useMemo(()=>`gesture-${crypto.randomUUID()}`,[]);
   const inkButton = useRef<HTMLButtonElement>(null);
   const [inkPin,setInkPinState]=useState<InkPin|null>(null);
   const activeInk=useRef<InkPin|null>(null);
   const setInkPin=(pin:InkPin|null)=>{activeInk.current=pin;setInkPinState(pin);};
   const scope={projectId:surface.projectId,surfaceId:surface.id,revision:surface.revision};
   const [inkStatus,setInkStatus]=useState('');
+   const [directGeneration,setDirectGeneration]=useState(0);
+   const directPin=useMemo(()=>QUIET_PREVIEW&&localFixture?pinInk(scope,crypto.randomUUID()):null,[surface.projectId,surface.id,surface.revision,localFixture,directGeneration]);
+   const directConsumed=useRef<string|null>(null);
   const [choices,setChoicesState]=useState<FixtureChoice|null>(null);
   const choicesRef=useRef<FixtureChoice|null>(null);
   const setChoices=(value:FixtureChoice|null)=>{choicesRef.current=value;setChoicesState(value);};
   const ink=localFixture&&mode==='inspect'&&sameInkScope(inkPin,scope);
+   useEffect(()=>{if(mode!=='interact'||!inkStatus)return;const timer=setTimeout(()=>setInkStatus(''),2400);return()=>clearTimeout(timer);},[mode,inkStatus]);
   useLayoutEffect(()=>{setInkPin(null);setChoices(null);setInkStatus('');},[surface.projectId,surface.id,surface.revision,mode,localFixture]);
   useEffect(()=>{
     if(!ink)return;
@@ -216,7 +266,7 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     if (!frame) return;
     if (localFixture) {
       frame.postMessage({merlin:channel,type:'render',payload:{
-        mode,revision:surface.revision,ink,inkToken:ink?inkPin?.token:'',selected:selection?.projectId===surface.projectId&&selection.surfaceId===surface.id&&selection.surfaceRevision===surface.revision?selection.objectId:'',
+        mode,revision:surface.revision,ink,inkToken:ink?inkPin?.token:'',directToken:directPin?.token??'',selected:selection?.projectId===surface.projectId&&selection.surfaceId===surface.id&&selection.surfaceRevision===surface.revision?selection.objectId:'',
         screen:surface.state.screen,count:surface.state.count,styles:surface.state.styles,
       }},'*');
     } else {
@@ -248,7 +298,14 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
         setInkStatus('Object selected. Review in the inspector.');
         onSelect({projectId:scope.projectId,surfaceId:scope.surfaceId,surfaceRevision:scope.revision,objectId:payload.objectId,properties:safeProperties(payload.properties)});return;
       }
-      if(localFixture&&data.type==='ink-cancel'&&ink&&acceptsInkReceipt(activeInk.current,scope,payload)){
+      if(localFixture&&(data.type==='direct-ink-select'||data.type==='direct-ink-cancel')){
+          if(ink||!acceptsInkReceipt(directPin,scope,payload)||directConsumed.current===directPin?.token)return;
+          directConsumed.current=directPin?.token??null;setDirectGeneration(n=>n+1);
+          if(data.type==='direct-ink-select'&&isFixtureInkObject(payload.objectId)){
+            setInkStatus('');onSelect({projectId:scope.projectId,surfaceId:scope.surfaceId,surfaceRevision:scope.revision,objectId:payload.objectId,properties:safeProperties(payload.properties)},true);
+          }else setInkStatus('Circle one object');return;
+       }
+       if(localFixture&&data.type==='ink-cancel'&&ink&&acceptsInkReceipt(activeInk.current,scope,payload)){
         setInkPin(null);inkButton.current?.focus({preventScroll:true});setInkStatus(payload.status==='ambiguous'?'Circle one visible object at a time.':payload.status==='stale'?'View changed; please draw again.':'No single object selected.');return;
       }
       if(localFixture&&data.type==='ink-select'){
@@ -274,9 +331,9 @@ export function PreviewFrame({surface,mode,selection,onSelect,onAction,onClearSe
     };
     window.addEventListener('message',listen); sync();
     return()=>window.removeEventListener('message',listen);
-  },[surface,mode,selection,channel,localFixture,onSelect,onAction,ink,inkPin?.token]);
+  },[surface,mode,selection,channel,localFixture,onSelect,onAction,ink,inkPin?.token,directPin?.token]);
   if(!document&&!path) return <div className="empty-surface"><span className="tiny-label">Preview unavailable</span><h3>Waiting for a trusted artifact.</h3><p>This surface needs an isolated, same-origin preview endpoint. No external URL is automatically opened.</p></div>;
-  const frame=<iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" sandbox="allow-scripts" referrerPolicy="no-referrer" onClick={localFixture&&mode==='inspect'?event=>{if(event.nativeEvent.isTrusted&&event.target===iframe.current&&!activeInk.current)requestChoices(true);}:undefined} srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
+  const frame=<iframe ref={iframe} title={surface.title+' — isolated preview'} className="preview-frame" aria-describedby={QUIET_PREVIEW&&localFixture&&mode==='interact'?gestureHintId:undefined} sandbox="allow-scripts" referrerPolicy="no-referrer" onClick={localFixture&&mode==='inspect'?event=>{if(event.nativeEvent.isTrusted&&event.target===iframe.current&&!activeInk.current)requestChoices(true);}:undefined} srcDoc={document} src={document?undefined:path} onLoad={sync}/>;
   if(!localFixture)return frame;
-  return <div className="fixture-ink-wrap" data-ink-active={ink} data-preview-dom-ready={fixtureDomReady}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" disabled={!fixtureDomReady} aria-pressed={ink} onClick={()=>{setChoices(null);if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button>{!ink&&<button type="button" disabled={!fixtureDomReady} onClick={()=>{if(choices){setChoices(null);setInkStatus('');}else requestChoices();}} aria-expanded={!!choices}>{choices?'Close choices':'Choose object'}</button>}<span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{!ink&&choices&&<div className="fixture-ink-choices" role="group" aria-label="Visible preview objects">{choices.ids===null?<span role="status">Finding visible objects…</span>:choices.ids.map(id=><button type="button" key={id} onClick={()=>pickChoice(id)} disabled={!!choices.chosen}>{choiceLabels[id]}</button>)}</div>}{frame}</div>;
+  return <div className="fixture-ink-wrap" data-ink-active={ink} data-preview-dom-ready={fixtureDomReady} data-quiet={QUIET_PREVIEW?'true':undefined}>{mode==='inspect'&&<div className="fixture-ink-tools"><button ref={inkButton} type="button" disabled={!fixtureDomReady} aria-pressed={ink} onClick={()=>{setChoices(null);if(!ink)onClearSelection?.();setInkPin(ink?null:pinInk(scope,crypto.randomUUID()));setInkStatus(ink?'Circle cancelled.':'Draw a closed circle around one object; Escape or this button cancels.');}}>{ink?'Cancel circle':'Circle object'}</button>{!ink&&<button type="button" disabled={!fixtureDomReady} onClick={()=>{if(choices){setChoices(null);setInkStatus('');}else requestChoices();}} aria-expanded={!!choices}>{choices?'Close choices':'Choose object'}</button>}<span role="status" className="fixture-ink-status">{inkStatus}</span></div>}{!ink&&choices&&<div className="fixture-ink-choices" role="group" aria-label="Visible preview objects">{choices.ids===null?<span role="status">Finding visible objects…</span>:choices.ids.map(id=><button type="button" key={id} onClick={()=>pickChoice(id)} disabled={!!choices.chosen}>{choiceLabels[id]}</button>)}</div>}{frame}{QUIET_PREVIEW&&mode==='interact'&&<span id={gestureHintId} className="gesture-helper"><span className="touch-gesture">Hold, then circle</span><span className="mouse-gesture">Shift-drag to circle</span></span>}{QUIET_PREVIEW&&mode==='interact'&&inkStatus&&<span role="status" className="direct-ink-message">{inkStatus}</span>}</div>;
 }

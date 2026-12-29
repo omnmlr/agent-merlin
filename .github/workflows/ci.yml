@@ -218,6 +218,24 @@ jobs:
           test -x "$CHROMIUM_PATH"
           npm run test:browser:voice-ui
 
+      - name: Browser QA for direct buffered conversation on mobile
+        id: buffered_call_browser
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node --experimental-strip-types apps/web/tests/buffered-call-browser.mjs
+
+      - name: Browser QA for direct owned project and contextual voice on desktop/mobile
+        if: ${{ always() && (steps.buffered_call_browser.outcome == 'success' || steps.buffered_call_browser.outcome == 'failure') }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export CHROMIUM_PATH="$MERLIN_SANDBOX_CHROMIUM"
+          test -x "$CHROMIUM_PATH"
+          node --experimental-strip-types apps/web/tests/owned-project-browser.mjs
+
       - name: Browser QA for exact protected preview client
         timeout-minutes: 5
         run: |

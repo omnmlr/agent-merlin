@@ -22,3 +22,5 @@ export type { ReplyScope,ReplyLimits,ReplyDraft,ReplyConfirmation,ReplyReceipt,R
 export { HttpVoiceHost as HttpReplyHost } from './host.ts';
 export { LoopbackCallFixtureSession, fixedCallFixtureSettings } from './call-fixture.ts';
 export type { CallFixturePhase, CallFixtureConfirmation, CallFixtureOptions, CallFixtureDraft, CallFixtureSnapshot } from './call-fixture.ts';
+export { BufferedCallSession,HttpBufferedCallHost,BrowserBufferedCallPlayback,pcmToCallWav } from './buffered-call.ts';
+export type { BufferedCallPhase,BufferedCallMode,BufferedCallConfirmation,BufferedCallSnapshot,BufferedCallCorrection,BufferedCallOptions,BufferedCallHost,BufferedCallPlayback } from './buffered-call.ts';

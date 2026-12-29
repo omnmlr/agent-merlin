@@ -35,3 +35,131 @@ This is **not** a complete hostile-code execution sandbox. A production operator
 - [Playwright v1.62.1 source](https://github.com/microsoft/playwright/tree/v1.62.1), [BrowserContext routing](https://playwright.dev/docs/api/class-browsercontext), [BrowserType sandbox](https://playwright.dev/docs/api/class-browsertype): actual pinned Apache-2.0 dependency and official API.
 - [Glimpse source design](https://github.com/YushengAuggie/glimpse/blob/9f6cb9207adb41150df8e8b93b96f0c4df889839/docs/DESIGN.md), MIT: inspected its real-render feedback approach, not copied.
 - [Agentation source README](https://github.com/benjitaylor/agentation/tree/f27a3d8975e28f2e7b4e4e1759645a6db7c2397b), PolyForm Shield: consulted product behavior for click annotation; no code/assets or implementation borrowed. Not treated as an open-source dependency.
+
+## Private real-project preview adapter
+
+The same evidence engine now accepts an **operator-approved project build**
+(including a real locally built website) through `admitProjectOutput` and
+`ProjectPreviewSession`. The host supplies the project/surface, source commit
+label, exact project and surface revisions, entrypoint, and an explicit list of
+file paths and SHA-256 digests; the adapter rejects missing, extra, changed or
+duplicate files before it builds a closed in-memory artifact. The source label
+must come from independently verified host provenance and is not proof of Git
+authenticity by itself. The operator must stage **only reviewed preview
+outputs**, not an entire checkout or its environment/configuration files.
+
+```ts
+const session = new ProjectPreviewSession({
+  approved: trustedHostBuildManifest, // not caller or agent input
+  assets: trustedHostOutputBytes,
+  viewport: { width: 390, height: 720 },
+  authorizeOwner: () => verifyCurrentOwnerOnHost(),
+});
+try {
+  const frame = await session.render();
+  // Render frame.png privately at its exact aspect ratio. Translate the
+  // pointer from displayed image coordinates to the frame's CSS viewport.
+  const result = await session.select({
+    frameDigest: frame.frameDigest, x: framePixelX, y: framePixelY,
+  });
+  // result.evidence and result.anchors feed the existing correction review.
+  // The result is an observation, not a source mutation or approval.
+} finally {
+  await session.close();
+}
+```
+
+Selection uses the actual Chromium DOM in the existing isolated measurement
+world, not selectors supplied by a client. A changed frame (including
+animation), ambiguous hit, incorrect scope, stale frame or revoked owner
+permission fails closed. Each frame authorizes at most a single selection
+before a fresh render. Rendered PNG bytes, frame digest and canonical
+observation remain private; the frame digest is not a credential. Caller must
+scope sessions to authenticated project ownership, impose time/resource limits,
+close sessions on project switches/revocation and validate any displayed frame
+is the exact returned bytes, then use the existing separately reviewed
+correction and candidate-verification paths. The adapter does not expose an
+HTTP endpoint or browse a production URL, perform source edits, execute
+arbitrary build commands, use model/provider credentials, deploy, or grant
+permission to publish an owner's private website. The workspace UI and
+live-agent application are still separate integration work.
+
+The protected browser suite contains a synthetic example with a real rendered
+mobile-sized control, exact image digest, actual selection geometry, stale
+frame refusal, and live owner revocation. A real app can replace that review
+output only once the operator has provided and authorized its exact local
+build bytes; running against a different website is not equivalent evidence.
+
+### Real site in a local Core
+
+An opt-in `createCoreServer({ ..., projectPreview: config })` mode registers
+one reviewed, owner-scoped local build from host-provided bytes. Its dedicated
+private staging directory must be separate from the Core checkout. The
+`GET /api/projects/:id/project-preview` capability is disabled by default.
+An authenticated owner can `POST /open` (empty object) to obtain a path-scoped
+cookie and immutable HTML artifact URI. The actual approved HTML, CSS and
+assets are served through the existing publisher/CSP; reviewed classic
+local scripts are opt-in, never same-origin privileged, and outbound fetch,
+forms and nested frames stay disabled. This is intended for trusted local
+reviewed app code only, not arbitrary external or hostile sites. The mode is
+deliberately loopback-only and separate from managed/executable worker and
+staging hosts. The owner may `POST /close` (empty object) to revoke the
+ticket and evidence session.
+
+The actual app supports its native viewport scrolling/interactions. To
+inspect a specific point, `POST /render` with bounded viewport dimensions
+and display the returned private PNG, then `POST /select` with its exact
+digest and CSS coordinates. This fresh evidence frame is **not** a capture of
+an already-scrolled or mutated opaque iframe. Don't use a point drawn over a
+different page state as verified evidence. The existing reviewed correction
+path must independently authorize and verify any resulting candidate;
+no model, source edit or deployment is granted by this host.
+
+For an owner-reviewed site with scripts explicitly enabled, the operator can
+also set `allowPointBridge: true`. The publisher keeps the original approved
+source immutable and derives a separate private HTML entry by inserting one
+fixed local read-only gesture script. The `/open` response records original
+and derived entry digests and the exact derivative pin plus a per-open nonce.
+The parent can arm the known sandboxed iframe; the visitor's ordinary scroll
+and tap behavior is retained, while Shift-drag (desktop) or a stationary
+touch hold followed by a closed stroke emits a bounded CSS point and current
+scroll/viewport/target **hint**.
+
+The parent validates frame window, opaque iframe origin, nonce, exact pin and
+request ID, and sends the hint to `POST /focus`. Core independently replays
+the original reviewed source at the exact initial scroll and viewport, checks
+the actual hit's identity/text and measured rectangle against the hint, and
+returns a private observation only if they match. A changed ticket, stale
+project, duplicate request, out-of-range viewport/scroll or mismatched target
+fails. The bridge emits invalidation when its outstanding hint's app DOM,
+scroll or viewport changes; parent must clear or abort focus accordingly.
+Dynamic state that the approved replay cannot reproduce is not qualified.
+A valid focus does **not** itself register a mutable surface, approve a
+source change, or authorize voice/provider work. A future integration must
+resolve those stages through explicit owner-scoped admission.
+
+The private focus response additionally exposes a short-lived opaque
+`privateFocus` handle. Only a separately authenticated, trusted local host
+integration can call `verifyPrivateFocus(projectId, principal, handle)`;
+it verifies current owner, current source/project revision, active exact
+ticket, token and expiry (maximum 30 seconds), then returns a sanitized
+read-only Selection without form value, href, checked/focus state or
+private transport details. It is not a stored canonical surface, public
+event, or correction plan. The trusted UI calls `POST /invalidate` with
+the same nonce/pin on an actual iframe invalidation event. This revokes the
+private handle and any outstanding focus request; new open, render, focus,
+close and expiry do likewise. A later private voice integration must
+revalidate this handle through the trusted callback at all provider stages
+and must never use it to approve a shared change.
+
+An opaque sandbox cannot rely on owner cookies for JS/CSS/image subrequests.
+The gesture-enabled derivative therefore folds only exact approved local
+classic body-end scripts, linked stylesheets and reviewed local image/poster
+resources into one self-contained HTML entry, with a restrictive intersecting
+meta CSP that permits only hashes of its exact inline script bodies. The
+original approved bundle remains unchanged for independent Chromium replay.
+External or missing script/style resources, module/async/head scripts,
+stylesheet imports, unreviewed URL resources and responsive srcset require
+an explicitly reviewed self-contained build instead of relaxing isolation.
+Fonts or audio/video playback are not admitted by this derivative, and
+non-fragment link navigation is suppressed in the single-entry frame.
