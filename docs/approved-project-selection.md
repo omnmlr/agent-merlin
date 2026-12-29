@@ -97,3 +97,18 @@ existing owner identity and safe manifest staging. The separate OpenChess
 hosted qualification remains unchanged; this is not a claim a second real user
 project is connected or that a hosted Sprite has been updated.
 
+
+Actual desktop and mobile picker qualification (sandbox-enabled browser, local
+HTTPS simulation) uses the exact separately approved OpenChess bundle and a
+benign self-contained sample; both old tickets must be revoked when switching.
+
+```sh
+npm run build:owner-review --workspace @merlin/web
+CHROMIUM_PATH=/path/to/sandbox-capable/chromium \
+MERLIN_REAL_OPENCHESS_APPROVED_DIR=/private/approved-openchess \
+MERLIN_REAL_OPENCHESS_MANIFEST_SHA256=<reviewed-manifest-digest> \
+node --experimental-strip-types apps/web/tests/approved-project-picker-browser.mjs
+```
+
+This verifies true browser navigation and UI state, not public or remote Fly
+qualification. No second actual user project is imported by the test.
