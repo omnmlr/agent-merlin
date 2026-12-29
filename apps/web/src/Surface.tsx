@@ -42,7 +42,7 @@ function ActionControl({action,onRun,busy}:{action:ActionDescriptor;onRun:(input
   </form>;
 }
 
-function Simulator({surface,onSelect,onAction,busy,selection}:{surface:Surface;onSelect:(selection:Selection)=>void;onAction:ActionFn;busy:boolean;selection:Selection|null}){
+function Simulator({surface,onSelect,onAction,busy,selection}:{surface:Surface;onSelect:(selection:Selection,quiet?:boolean)=>void;onAction:ActionFn;busy:boolean;selection:Selection|null}){
   const state=asData(surface.state); const turns=Array.isArray(state.turns)?state.turns.slice(-30):[];
   const report=asData(state.report); const checks=Array.isArray(report.checks)?report.checks:[];
   const [message,setMessage]=useState('');
@@ -77,7 +77,7 @@ function Simulator({surface,onSelect,onAction,busy,selection}:{surface:Surface;o
   </div>;
 }
 export function SurfaceContent({surface,mode,selection,onSelect,onAction,onClearSelection,busy,fixture=false}:{
-  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection)=>void;onAction:ActionFn;busy:boolean;fixture?:boolean;onClearSelection?:()=>void
+  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection,quiet?:boolean)=>void;onAction:ActionFn;busy:boolean;fixture?:boolean;onClearSelection?:()=>void
 }){
   if(surface.id===WORKSPACE_PREVIEW_ID)return <div className="empty-surface"><h3>Preview unavailable</h3><p>This publication requires the protected managed preview renderer.</p></div>;
   if(surface.kind==='preview')return <PreviewFrame surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} onClearSelection={onClearSelection} localFixture={fixture&&surface.state.mode==='local-fixture'}/>;
@@ -97,7 +97,7 @@ export function SurfaceContent({surface,mode,selection,onSelect,onAction,onClear
 
 export interface Position { x:number; y:number }
 export function SurfaceCard({surface,mode,selection,onSelect,onAction,onClearSelection,busy,fixture,focused,onFocus,position,onMove,content}:{
-  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection)=>void;onAction:ActionFn;busy:boolean;fixture:boolean;onClearSelection?:()=>void;focused:boolean;onFocus:()=>void;position:Position;onMove:(position:Position)=>void;content?:ReactNode;
+  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection,quiet?:boolean)=>void;onAction:ActionFn;busy:boolean;fixture:boolean;onClearSelection?:()=>void;focused:boolean;onFocus:()=>void;position:Position;onMove:(position:Position)=>void;content?:ReactNode;
 }){
   const [drag,setDrag]=useState<{x:number;y:number;originX:number;originY:number;minX:number;maxX:number;minY:number;maxY:number}|null>(null);
   const begin=(e:React.PointerEvent<HTMLButtonElement>)=>{

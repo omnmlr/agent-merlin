@@ -14,6 +14,7 @@ export type { WorkerCapability, WorkerRegistration, OwnerRequest } from './worke
 export type { WorkspaceStatus } from './orchestration-host.ts';
 import { SponsorHost } from './sponsor-host.ts';
 import { WorkspacePreviewHost } from './preview-host.ts';
+import { ProjectPreviewHost, type ProjectPreviewHostConfig } from './project-preview-host.ts';
 import type { WorkspacePreviewHostConfig } from './preview-host.ts';
 import { IntentEvidenceHost } from './intent-evidence-host.ts';
 import type { IntentEvidenceHostConfig } from './intent-evidence-host.ts';
@@ -43,6 +44,8 @@ export interface CoreServerOptions {
   sponsorHost?:SponsorHostConfig;
   /** Explicit scoped host-owned preview staging. Default disabled. */
   previewHost?:WorkspacePreviewHostConfig;
+  /** Dedicated local approved project preview; no arbitrary website or worker access. */
+  projectPreview?:ProjectPreviewHostConfig;
   /** Explicit controlled local browser evidence. Default disabled. */
   intentEvidence?:IntentEvidenceHostConfig;
   /** Explicit fixed local synthetic fixture only. Default disabled. */
@@ -140,7 +143,6 @@ export function createCoreServer(options:CoreServerOptions) {
   const bindings:ManagedAgentsConfig|undefined=!agents||!options.orchestration?agents:
     agents.mode==='fixture'?structuredClone(agents):{...agents,workers:structuredClone(agents.workers)};
   const managed=bindings?new ManagedAgentManager(store,auth,bindings):null;
-  const sponsors=options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost):null;
   const registry=new Map<string,RegisteredAction>();
   if(fixtureMode) for(const [key,handler] of [...counterFixtureActions, ...messageFixtureActions]) registry.set(key,handler);
   for(const [key,handler] of options.actions??[]) {
@@ -152,6 +154,10 @@ export function createCoreServer(options:CoreServerOptions) {
   const origins=new Set(options.allowedOrigins??(auth.browserOrigin?[auth.browserOrigin]:fixtureMode?['http://localhost:5173','http://127.0.0.1:5173']:[]));
   if(auth.browserOrigin&&(origins.size!==1||!origins.has(auth.browserOrigin)))throw new Error('Cookie authentication requires the exact configured same origin only');
   for(const o of origins) { const url=new URL(o); if(url.origin!==o||!['http:','https:'].includes(url.protocol)) throw new Error('allowedOrigins requires exact origins'); }
+  if(options.projectPreview&&(options.previewHost||options.stagingWebDirectory||options.intentEvidence||options.intelligenceFixture||options.managedAgents||options.orchestration||options.actions?.size))
+    throw Error('Approved project preview needs a separate local Core with no executable worker, design or fixture authority');
+  const projectPreview=options.projectPreview?new ProjectPreviewHost(store,auth,options.projectPreview):null;
+  const sponsors=(()=>{try{return options.sponsorHost?new SponsorHost(store,auth,options.sponsorHost,projectPreview?(projectId,who,raw)=>projectPreview.verifyPrivateFocus(projectId,who,raw):undefined):null;}catch(error){void projectPreview?.close();throw error;}})();
   const previews=options.previewHost?new WorkspacePreviewHost(store,auth,managed,options.previewHost):null;
   // Evidence uses only durable managed preview pins; no generic URL or file renderer.
   let intents:IntentEvidenceHost|null=null;
@@ -279,6 +285,12 @@ export function createCoreServer(options:CoreServerOptions) {
     try{
       stagingWeb?.assertIngress(req);
       if(previews&&await previews.serve(req,res))return;
+      if(projectPreview){
+        const addr=req.socket.remoteAddress,local=req.socket.localAddress;
+        if(![addr,local].every(value=>value==='127.0.0.1'||value==='::1'||value==='::ffff:127.0.0.1'))
+          fail(403,'project_preview_loopback_only','Approved local preview requires a loopback connection');
+        if(await projectPreview.serve(req,res))return;
+      }
       const url=parseTarget(req.url);const path=url.pathname;
       voiceUpload=isVoiceCaptureUpload(req.method,path);
       cors(req,res);
@@ -422,6 +434,32 @@ export function createCoreServer(options:CoreServerOptions) {
         };
         const result=await intents.handle(projectId,who,req.method??'',parts.slice(5).map(decodePath),req.method==='POST'?await bodyOnce():null,reauthorize);
         responseJSON(res,result.status,result.body);return;
+      }
+      if(parts[4]==='project-preview'){
+        requireProjectRole(projectId,who,['owner']);
+        if(url.search)fail(400,'invalid_query','Project preview does not accept query arguments');
+        if(req.method==='GET'&&parts.length===5){
+          responseJSON(res,200,projectPreview?projectPreview.capabilities(projectId,who):{enabled:false,mode:'disabled'});return;
+        }
+        if(!projectPreview)fail(503,'project_preview_disabled','No approved local project build configured');
+        if(req.method!=='POST'||parts.length!==6)fail(404,'not_found','Not found');
+        const reauthorize=async()=>{
+          const current=await authenticate(req.headers);
+          if(current.id!==who.id||current.authScope!==who.authScope)fail(401,'unauthenticated','Authentication identity changed');
+          requireProjectRole(projectId,current,['owner']);return current;
+        };
+        const raw=await bodyOnce(4096);
+        if(Buffer.byteLength(JSON.stringify(raw),'utf8')>4096)fail(413,'payload_too_large','Project preview requests limited to 4 KiB');
+        if(parts[5]==='open'){
+          const result=await projectPreview.open(projectId,who,raw,req.headers,reauthorize);
+          res.setHeader('Set-Cookie',result.cookie);responseJSON(res,200,result.body);return;
+        }
+        if(parts[5]==='render'){responseJSON(res,200,await projectPreview.render(projectId,who,raw,reauthorize));return;}
+        if(parts[5]==='select'){responseJSON(res,200,await projectPreview.select(projectId,who,raw,reauthorize));return;}
+        if(parts[5]==='focus'){responseJSON(res,200,await projectPreview.focus(projectId,who,raw,reauthorize));return;}
+        if(parts[5]==='invalidate'){responseJSON(res,200,await projectPreview.invalidateRequest(projectId,who,raw,reauthorize));return;}
+        if(parts[5]==='close'){responseJSON(res,200,await projectPreview.closeRequest(projectId,who,raw,reauthorize));return;}
+        fail(404,'not_found','Not found');
       }
       if(parts[4]==='previews'){
         requireProjectRole(projectId,who,['owner']);
@@ -648,9 +686,10 @@ export function createCoreServer(options:CoreServerOptions) {
   });
 
   return {
-    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,
+    server,registry:registry as ReadonlyMap<string,RegisteredAction>,store,registerSurface,managed,sponsors,previews,intents,projectPreview,
     async stop():Promise<void>{
       sponsors?.close();
+      await projectPreview?.close();
       await orchestration?.close();
       await intelligence?.close();
       await managed?.close();

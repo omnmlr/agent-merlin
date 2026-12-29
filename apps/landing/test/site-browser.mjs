@@ -55,6 +55,7 @@ try{
         await page.waitForTimeout(350);
         await page.screenshot({path:join(output,'site-mobile-visible-r0.png')});
       }
+      await page.getByRole('button',{name:'Workspace options',exact:true}).click();await page.getByRole('button',{name:'Inspect objects',exact:true}).click();
       await chosen.click();
       const inspector=page.getByRole('complementary',{name:'Selected object inspector'});await inspector.waitFor();
       assert.match(await inspector.innerText(),/hero\.cta/);

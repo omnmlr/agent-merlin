@@ -23,7 +23,7 @@ try{
  await page.goto(origin+'/?fixture=1');await page.getByRole('status',{name:'Local fixture',exact:true}).waitFor();
  const iframe=page.frameLocator('iframe[title="Website preview — isolated preview"]');
  const cta=iframe.getByRole('button',{name:'Explore collection'});
- await cta.waitFor();
+ await cta.waitFor();await page.getByRole('button',{name:'Workspace options',exact:true}).click();await page.getByRole('button',{name:'Inspect objects',exact:true}).click();
  const circle=page.getByRole('button',{name:'Circle object',exact:true});
  const trace=iframe.locator('.ink-trace');
  const center=async()=>{const b=await cta.boundingBox();assert(b);return b};

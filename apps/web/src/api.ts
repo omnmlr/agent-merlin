@@ -1,7 +1,8 @@
 import { parseAgent, parseAgentList, parseApproval, promptReceipt } from './managed.ts';
 import type { Agent, Operation, Decision } from './managed.ts';
-import { HttpVoiceHost,HttpReplyHost } from '@merlin/voice-runtime';
+import { HttpVoiceHost,HttpReplyHost,HttpBufferedCallHost } from '@merlin/voice-runtime';
 import { WorkspacePreviewClient } from './preview-client.ts';
+import {OwnedProjectPreviewClient} from './owned-project-client.ts';
 import {parseReplyCapability} from './reply-capability.ts';
 import { asData } from './types.ts';
 import { ProtocolError, parseProject, parseSurface, parseEvent, parseRequirement, parseRevision } from '@merlin/protocol';
@@ -83,6 +84,9 @@ export class HttpWorkspace implements WorkspaceClient {
     if (value === undefined) throw new ApiError('Core did not return JSON.', 502);
     return value;
   }
+  bufferedCallHost(projectId:string):HttpBufferedCallHost {
+    return new HttpBufferedCallHost({projectId,authToken:this.token,request:(input,init)=>this.request(input,{...init,redirect:'error'})});
+  }
   voiceHost(projectId:string):HttpVoiceHost {
     return new HttpVoiceHost(projectId,{token:this.token,request:this.request});
   }
@@ -92,6 +96,7 @@ export class HttpWorkspace implements WorkspaceClient {
   replyHost(projectId:string):HttpReplyHost {
     return new HttpReplyHost(projectId,{token:this.token,request:(input,init)=>this.request(input,{...init,redirect:'error'})});
   }
+  ownedProjectPreview():OwnedProjectPreviewClient {return new OwnedProjectPreviewClient(this.token,this.request);}
   workspacePreview():WorkspacePreviewClient {
     return new WorkspacePreviewClient(this.token,this.request);
   }

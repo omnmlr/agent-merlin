@@ -151,3 +151,26 @@ test('real repository web application, offline fixture UI and browser evidence',
   console.log(JSON.stringify({realApp:{bundleDigest:bundle.digest,object:button.fingerprint.name,width:selection.properties.width,height:selection.properties.height,viewport:[1280,800],mode:'existing local fixture UI (not live Core)'}}));
  });
 });
+
+test('approved project frame selects actual rendered control and rejects stale or revoked access',async()=>{
+  const {ProjectPreviewSession,sha256}=await import('@merlin/evidence-runtime');
+  const html=Buffer.from('<!doctype html><html><head><style>body{margin:0}button{position:absolute;left:20px;top:30px;width:180px;height:46px;border-radius:8px}</style></head><body><main aria-label="Opening practice"><button data-merlin-id="start">Start opening drill</button></main></body></html>');
+  const assets=[{path:'/index.html',bytes:html}];
+  const approved={projectId:'project-preview-test',surfaceId:'site-preview',title:'Opening practice',sourceCommit:'a'.repeat(40),entry:'/index.html',revision:1,projectRevision:9,files:[{path:'/index.html',sha256:sha256(html)}]};
+  let allowed=true;
+  const session=new ProjectPreviewSession({approved,assets,viewport:{width:390,height:720},authorizeOwner:()=>allowed});
+  try{
+    const frame=await session.render();
+    assert.equal(sha256(frame.png),frame.frameDigest);
+    assert.equal(frame.pin.projectRevision,9);
+    const result=await session.select({frameDigest:frame.frameDigest,x:60,y:50});
+    assert.equal(result.evidence.selection.properties.width,180);
+    assert.equal(result.evidence.selection.properties.text,'Start opening drill');
+    assert.equal(result.anchors[0].fingerprint.stableId,'start');
+    assert.equal(result.evidence.observation.payload.artifact.sha256,frame.pin.artifact.sha256);
+    await assert.rejects(()=>session.select({frameDigest:frame.frameDigest,x:60,y:50}),/Stale/);
+    const next=await session.render();
+    allowed=false;
+    await assert.rejects(()=>session.select({frameDigest:next.frameDigest,x:60,y:50}),/authorization/);
+  }finally{await session.close();}
+});
