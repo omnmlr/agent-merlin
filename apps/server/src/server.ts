@@ -40,7 +40,7 @@ export interface CoreServerOptions {
   actions?:ReadonlyMap<string,RegisteredAction>;
   allowedOrigins?:readonly string[];
   /** Explicit owner-only BYOK. No shared provider key. */
-  ownerModel?: {enabled:true;fetch?:typeof fetch};
+  ownerModel?: {enabled:true;fetch?:typeof fetch;localCpu?:boolean;localFetch?:typeof fetch;allowByok?:boolean};
   /** Explicit trusted operator configuration. Default OFF. */
   managedAgents?:ManagedAgentsConfig;
   /** Dedicated, opt-in owner scheduler. No generic prompt endpoints in this mode. */
@@ -146,7 +146,7 @@ export function createCoreServer(options:CoreServerOptions) {
     throw new Error('Owner structured design cannot coexist with executable/fixture/custom action authority');
   const design=options.ownerDesign?new OwnerDesignHost(store,auth,options.ownerDesign):null;
   const fixtureMode=auth.mode==='local-fixture';
-  const ownerModel=options.ownerModel?.enabled===true?new OwnerModelHost({fetch:options.ownerModel.fetch}):null;
+  const ownerModel=options.ownerModel?.enabled===true?new OwnerModelHost({fetch:options.ownerModel.fetch,localCpu:options.ownerModel.localCpu,localFetch:options.ownerModel.localFetch,allowByok:options.ownerModel.allowByok}):null;
   const agents=options.managedAgents;
   const bindings:ManagedAgentsConfig|undefined=!agents||!options.orchestration?agents:
     agents.mode==='fixture'?structuredClone(agents):{...agents,workers:structuredClone(agents.workers)};
@@ -410,7 +410,7 @@ export function createCoreServer(options:CoreServerOptions) {
           // boundary, or a local fixture's loopback connection.
           const isLoopback=[req.socket.remoteAddress,req.socket.localAddress].every(a=>a==='127.0.0.1'||a==='::1'||a==='::ffff:127.0.0.1');
           const secureOrigin=auth.browserOrigin?.startsWith('https://')===true;
-          if(!secureOrigin&&!(fixtureMode&&isLoopback))fail(403,'model_secure_transport_required','Model key entry requires HTTPS or a local loopback Core.');
+          if(!secureOrigin&&!(fixtureMode&&isLoopback))fail(403,'model_secure_transport_required','Model connection requires HTTPS or a local loopback Core.');
           responseJSON(res,200,ownerModel.configure(projectId,who,raw));return;
         }
         if(parts[5]==='disconnect'){responseJSON(res,200,ownerModel.disconnect(projectId,who,raw));return;}
