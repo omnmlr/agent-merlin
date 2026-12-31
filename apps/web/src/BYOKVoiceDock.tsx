@@ -78,7 +78,7 @@ export function BYOKVoiceDock(props:Props){
         <button className="button call-end" type="button" onClick={end}><Icon name="stop" size={14}/> End call</button>
       </div>
       {props.action}
-      {props.recordDirection&&state.transcript&&<div className="buffered-call-actions">
+      {props.recordDirection&&state.transcript&&<div className="buffered-call-actions voice-direction-controls">
         <button type="button" className="text-button" disabled={directionStatus==='saving'||directionStatus==='saved'} onClick={()=>void recordDirection()}>{directionStatus==='saving'?'Saving direction…':directionStatus==='saved'?'Direction recorded':directionStatus==='error'?'Retry recording direction':'Record spoken direction'}</button>
         <span className="fine-print">{directionStatus==='saved'?'Saved as a project note. No agent delivery or edit confirmed.':directionStatus==='error'?'Could not confirm saving. You can retry the same note.':'Save your last request as a project note, without object context.'}</span>
       </div>}

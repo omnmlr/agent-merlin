@@ -219,3 +219,19 @@ ready/verified model state, actual reviewed project response, session expiry,
 selection access isolation, and no external inference requests. The operator
 must still test actual private Fly ingress, model and approved connector
 operations on the Sprite before claiming a live hackathon demo.
+
+A December 31 local HTTPS regression with the same pinned Qwen model passed
+at 390×844 and 1440×900 using a synthetic approved static QA page and simulated
+microphone/speech playback events, not physical audio: two actual model replies
+per viewport, verified local source, persisted owner-confirmed project note,
+focus clearing/expiry, hangup and sign-out. The contextual answer was weak
+(metadata-oriented rather than summarizing the selected feedback); the second
+chess answer was correct. The first and second responses took 5.789s/0.745s
+(mobile viewport) and 4.045s/0.763s (desktop viewport) on the test host. These
+are measurements of this exact local CPU runtime, not guaranteed performance
+on Fly. No external browser requests or external inference requests occurred.
+To reproduce with pinned local llama-server already running and the built owner
+review bundle, invoke `MERLIN_REAL_LOCAL_CPU_TEST=1 CHROMIUM_PATH=<qualified-browser> node --experimental-strip-types apps/web/tests/hosted-owner-local-real-voice-browser.mjs`.
+The mobile layout was corrected so the spoken-note controls do not obscure
+focus clearing. This verifies transport and scoped interaction, not Codex,
+physical speech, or full autonomous code editing.
