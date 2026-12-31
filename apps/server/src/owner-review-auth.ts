@@ -8,6 +8,9 @@ const MAX_ATTEMPTS=5, MAX_CODE_BODY=256;
 const sha=(value:string)=>createHash('sha256').update(value).digest();
 const match=(a:Buffer,b:Buffer)=>a.length===b.length&&timingSafeEqual(a,b);
 type Headers=Readonly<Record<string,string|string[]|undefined>>;
+const hostedOwnerAuthorities=new WeakMap<Authenticator,Readonly<ReturnType<typeof hostedReviewIdentity>>>();
+/** Only the actual hosted owner authenticator factory can grant this identity. */
+export function hostedOwnerAuthority(auth:Authenticator){return hostedOwnerAuthorities.get(auth);}
 export function hostedReviewIdentity(reviewId:string){
   if(!/^[a-f0-9]{32}$/.test(reviewId))throw Error('Explicit random review identity required');
   const authScope='mreview:'+reviewId;
@@ -81,5 +84,7 @@ export function createHostedOwnerReviewAuthenticator(config:{origin:string;revie
     }
     fail(404,'not_found','Not found');
   }
-  return {mode:'external',provider:'private-owner-review',browserOrigin:config.origin,reauthorizeStreams:true,knownSubject:value=>value===principal.id,canGrantMember:async()=>false,authenticate,assertRequest,handleAuth,revoke};
+  const auth:Authenticator&{revoke():void}={mode:'external',provider:'private-owner-review',browserOrigin:config.origin,reauthorizeStreams:true,knownSubject:value=>value===principal.id,canGrantMember:async()=>false,authenticate,assertRequest,handleAuth,revoke};
+  hostedOwnerAuthorities.set(auth,Object.freeze({...principal}));
+  return Object.freeze(auth);
 }

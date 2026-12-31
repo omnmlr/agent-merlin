@@ -10,7 +10,7 @@ export type HostedApprovedProject={title:string;bundleDirectory:string;manifestS
 type Identity={id:string;authScope:string};
 const separate=(a:string,b:string)=>relative(a,b).startsWith('..'+sep)&&relative(b,a).startsWith('..'+sep);
 export function parseHostedApprovedProjects(descriptor:Record<string,unknown>,privateDirectory:(value:unknown)=>string){
-  const common=['version','origin','reviewId','stagingRoot','chromiumPath','enableByok'];
+  const common=['version','origin','reviewId','stagingRoot','chromiumPath','enableByok','enableLocalCpu'];
   if(descriptor.version===1)onlyKeys(descriptor,[...common,'bundleDirectory','manifestSha256']);
   else if(descriptor.version===2)onlyKeys(descriptor,[...common,'projects']);
   else throw Error('Unsupported hosted review descriptor version');
