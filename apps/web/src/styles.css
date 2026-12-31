@@ -2549,3 +2549,23 @@ button[hidden],div[hidden],aside[hidden] {
   .app-shell[data-hosted-owner-review=true] .header-actions .connection-chip {position:relative;min-width:18px;max-width:18px;gap:0;justify-content:center;padding-inline:0}
   .app-shell[data-hosted-owner-review=true] .header-actions .connection-chip span:nth-child(2){display:block;position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 }
+
+
+/* A spoken note adds an explicit second control row. Reserve that row in the
+   outer canvas layout so call controls never obscure the selected object's
+   clear/close buttons. Preserve the fixed iframe budget/viewport itself. */
+.buffered-call-dock.call-active .voice-direction-controls{
+  display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px;
+  margin:5px auto 0;width:100%;border-radius:14px;padding:3px 8px;
+}
+.voice-direction-controls .fine-print{font-size:11px;line-height:1.25;overflow-wrap:anywhere}
+.app-shell:has(.buffered-call-dock.call-active .voice-direction-controls){--dock-space:326px}
+.app-shell:has(.voice-direction-controls):has(.buffered-call-dock.call-active [aria-label="Suggested preview action"]){--dock-space:446px}
+.app-shell:has(.voice-direction-controls):has(.buffered-transcript[open]){--dock-space:452px}
+.app-shell:has(.voice-direction-controls):has(.buffered-call-dock.call-active [aria-label="Suggested preview action"]):has(.buffered-transcript[open]){--dock-space:496px}
+@media(max-height:570px){
+  .app-shell:has(.buffered-call-dock.call-active .voice-direction-controls){--dock-space:310px}
+  .app-shell:has(.voice-direction-controls):has(.buffered-call-dock.call-active [aria-label="Suggested preview action"]){--dock-space:412px}
+  .app-shell:has(.voice-direction-controls):has(.buffered-transcript[open]){--dock-space:387px}
+  .app-shell:has(.voice-direction-controls):has(.buffered-call-dock.call-active [aria-label="Suggested preview action"]):has(.buffered-transcript[open]){--dock-space:432px}
+}

@@ -1,5 +1,6 @@
 /** Explicit manual, bounded private Fly-admin owner review process. This is
- * not the local fixture CLI, WorkOS staging, a public app or sponsor host. */
+ * not the local fixture CLI, WorkOS staging or a public app. Optional Box
+ * checkpoints use a separate exact owner-bound operator authority. */
 import { constants,openSync,closeSync,fstatSync,lstatSync,realpathSync,readFileSync,writeFileSync,unlinkSync,type Stats } from 'node:fs';
 import { join,isAbsolute,relative,sep } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
@@ -8,6 +9,7 @@ import { CoreStore } from './store.ts';
 import { createCoreServer } from './server.ts';
 import { parseHostedApprovedProjects,enrollHostedApprovedProjects } from './owner-review-projects.ts';
 import { asObject } from './validation.ts';
+import { resolveHostedOwnerBox } from './hosted-owner-box.ts';
 const root=realpathSync(fileURLToPath(new URL('../../../',import.meta.url)));
 const privatePath=(s:Stats,directory:boolean)=>{if((directory?!s.isDirectory():!s.isFile()||s.nlink!==1)||s.isSymbolicLink()||(s.mode&0o077)!==0||(process.getuid&&s.uid!==process.getuid()))throw Error('Hosted review requires canonical private owned state');};
 function privateDirectory(value:unknown):string{
@@ -26,6 +28,9 @@ export async function runHostedOwnerReview(stateDirectory:string){
   try{
     const descriptor=asObject(JSON.parse(readPrivate(join(state,'review.json'),16_384)));
     if(typeof descriptor.origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{1,120}\.sprites\.app$/.test(descriptor.origin)||typeof descriptor.reviewId!=='string'||typeof descriptor.enableByok!=='boolean')throw Error('Invalid exact private Fly review descriptor');
+    const localConfirmation=process.env.MERLIN_HOSTED_REVIEW_LOCAL_CPU_CONFIRMED;
+    if((descriptor.enableLocalCpu!==undefined&&typeof descriptor.enableLocalCpu!=='boolean')|| (localConfirmation!==undefined&&localConfirmation!=='1') || (descriptor.enableLocalCpu===true)!==(localConfirmation==='1') || (descriptor.enableLocalCpu===true&&descriptor.enableByok))throw Error('Explicit local-only CPU model approval required');
+    const localCpu=descriptor.enableLocalCpu===true;
     const identity=hostedReviewIdentity(descriptor.reviewId), enrolled=parseHostedApprovedProjects(descriptor,privateDirectory);
     if(descriptor.chromiumPath!==undefined&&descriptor.chromiumPath!=='/usr/bin/chromium')throw Error('Only the approved installed Chromium path is permitted on a hosted Sprite');
     const loginPath=join(state,'login-code.sha256'),codeSha256=readPrivate(loginPath,80).trim();if(!/^[a-f0-9]{64}$/.test(codeSha256))throw Error('Invalid one-time review code hash');
@@ -36,9 +41,12 @@ export async function runHostedOwnerReview(stateDirectory:string){
     const db=join(state,'hosted-review.sqlite');for(const path of [db,db+'-wal',db+'-shm'])try{privatePath(lstatSync(path),false);}catch(error){if((error as NodeJS.ErrnoException)?.code!=='ENOENT')throw error;}
     store=new CoreStore(db);
     const projectPreviews=enrollHostedApprovedProjects({store,auth,owner:identity,projects:enrolled.projects,staging:enrolled.staging,origin:descriptor.origin,...(descriptor.chromiumPath?{chromiumPath:String(descriptor.chromiumPath)}:{})});
-    core=createCoreServer({store,auth,projectPreviews,stagingWebDirectory:fileURLToPath(new URL('../../web/dist-owner-review',import.meta.url)),...(descriptor.enableByok?{ownerModel:{enabled:true as const}}:{})});
+    const boxConfirmation=process.env.MERLIN_HOSTED_REVIEW_BOX_CONFIRMED;
+    if(boxConfirmation!==undefined&&boxConfirmation!=='1')throw Error('Explicit hosted Box approval required');
+    const sponsorHost=boxConfirmation==='1'?resolveHostedOwnerBox(JSON.parse(readPrivate(join(state,'box-checkpoints.json'),4096)),{store,auth,approved:projectPreviews,confirmed:true}):undefined;
+    core=createCoreServer({store,auth,projectPreviews,...(sponsorHost?{sponsorHost}:{}),stagingWebDirectory:fileURLToPath(new URL('../../web/dist-owner-review',import.meta.url)),...(localCpu?{ownerModel:{enabled:true as const,localCpu:true,allowByok:false}}:descriptor.enableByok?{ownerModel:{enabled:true as const}}:{})});
     await new Promise<void>((resolve,reject)=>{core!.server.once('error',reject);core!.server.listen(8080,'0.0.0.0',()=>resolve());});
-    console.log(JSON.stringify({mode:'private-owner-review',windowMinutes:10,ownerCodeRequired:true,privateFlyIngressMustBeVerified:true,byokEnabled:descriptor.enableByok,approvedPreviewConfigured:true,approvedProjectCount:projectPreviews.length,browserReplayConfigured:!!descriptor.chromiumPath,publicService:false,providerCalls:0}));
+    console.log(JSON.stringify({mode:'private-owner-review',windowMinutes:10,ownerCodeRequired:true,privateFlyIngressMustBeVerified:true,byokEnabled:descriptor.enableByok,localCpuEnabled:localCpu,approvedPreviewConfigured:true,approvedProjectCount:projectPreviews.length,boxCheckpointConfigured:!!sponsorHost,browserReplayConfigured:!!descriptor.chromiumPath,publicService:false,providerCalls:0}));
     process.once('SIGINT',()=>void shutdown());process.once('SIGTERM',()=>void shutdown());
     setTimeout(()=>void shutdown(),Math.max(1,expiresAt-Date.now())).unref();
   }catch(error){await shutdown();throw error;}

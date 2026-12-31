@@ -10,7 +10,7 @@ import { VoicePanel } from './VoicePanel';
 import { BufferedCallDock } from './BufferedCallDock';
 import {BYOKVoiceDock} from './BYOKVoiceDock';
 import {browserVoicePlatform} from './browser-voice-session';
-import type {ModelClient,ModelStatus,ModelActionProposal,ModelActionReceipt} from './model-client';
+import type {ModelClient,ModelStatus,ModelSource,ModelActionProposal,ModelActionReceipt} from './model-client';
 import {ModelActionConfirmation} from './ModelActionConfirmation';
 import {ModelSettings} from './ModelSettings';
 import type {HttpBufferedCallHost} from '@merlin/voice-runtime';
@@ -123,10 +123,10 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [voiceChecking,setVoiceChecking]=useState(false);
   const [bufferedCall,setBufferedCall]=useState<{host:HttpBufferedCallHost;mode:'live'|'fixture'}|null>(null);
   const [bufferedPresence,setBufferedPresence]=useState<PresenceState|null>(null);
-  const [byokVoice,setByokVoice]=useState<{client:ModelClient;mode:'provider'|'fixture'}|null>(null);
+  const [byokVoice,setByokVoice]=useState<{client:ModelClient;mode:ModelSource}|null>(null);
   const [modelOpen,setModelOpen]=useState(false);
   const [modelStatus,setModelStatus]=useState<ModelStatus|null>(null);
-  const [modelTextReply,setModelTextReply]=useState<{text:string;mode:'provider'|'fixture'}|null>(null);
+  const [modelTextReply,setModelTextReply]=useState<{text:string;mode:ModelSource}|null>(null);
   const [actionProposal,setActionProposal]=useState<{client:ModelClient;proposal:ModelActionProposal;focus:PrivateProjectFocus;epoch:number}|null>(null);
   const [highlightFocus,setHighlightFocus]=useState<PrivateProjectFocus|null>(null);
   const actionProposalRef=useRef(actionProposal);actionProposalRef.current=actionProposal;
@@ -194,7 +194,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const scopedCallValid=()=>{const p=scopedCallPin.current;return !!p&&p.client.mode==='fixture'&&latestClient.current===p.client&&epoch.current===p.epoch&&snapRef.current?.project.id===p.projectId&&scopedWorkspaceCallAllowed(import.meta.env.DEV,STAGING,PUBLIC_FIXTURE,import.meta.env.VITE_MERLIN_SCOPED_CALL_FIXTURE,window.location);};
   const closeScopedCall=()=>{scopedCallPin.current=null;scopedCallStop.current?.();scopedCallStop.current=null;setScopedCallOpen(false);setScopedCallPresence(null);};
   const openScopedCall=()=>{if(!scopedCallAllowed||!client||!snapshot||busy||snapshot.project.id!==snapRef.current?.project.id)return;scopedCallPin.current={client,projectId:snapshot.project.id,epoch:epoch.current,generation:++scopedCallGeneration.current};setScopedCallPresence(null);setComposerOpen(false);setScopedCallOpen(true);};
-  const modelMode=modelStatus?.enabled&&(modelStatus.state==='ready'||modelStatus.state==='configured')&&(modelStatus.source==='provider'||modelStatus.source==='fixture')?modelStatus.source:null;
+  const modelMode=modelStatus?.enabled&&(modelStatus.state==='ready'||modelStatus.state==='configured'||modelStatus.state==='error')&&(modelStatus.source==='provider'||modelStatus.source==='fixture'||modelStatus.source==='local-cpu')?modelStatus.source:null;
   const modelUsable=!!modelClient&&!!modelMode;
   const previewClient=useMemo(()=>client instanceof HttpWorkspace?client.workspacePreview():null,[client]);
   const ownedPreviewClient=useMemo(()=>client instanceof HttpWorkspace?client.ownedProjectPreview():null,[client]);
@@ -489,19 +489,36 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       setVoiceChecking(true);
       try{const host=client.bufferedCallHost(scope.projectId),capability=await host.capability();if(voiceScope.current!==scope||!currentBufferedScope())return;
         if(capability.available&&capability.mode==='live'){setComposerOpen(false);setBufferedPresence(null);setBufferedCall({host,mode:'live'});return;}
-        if(modelClient&&browserVoicePlatform()){
+        if(modelClient&&(browserVoicePlatform()||OWNER_REVIEW)){
           const model=await modelClient.status().catch(()=>null);
           if(voiceScope.current!==scope||!currentBufferedScope())return;
           if(model){setModelStatus(model);
-            if(model.enabled&&(model.state==='ready'||model.state==='configured')&&(model.source==='provider'||model.source==='fixture')){
-              setComposerOpen(false);setBufferedPresence(null);setByokVoice({client:modelClient,mode:model.source});return;
-            }}
+            const connected=model.enabled&&(model.state==='ready'||model.state==='configured'||model.state==='error')&&!!model.remainingAttempts;
+            if(connected&&browserVoicePlatform()&&(model.source==='provider'||model.source==='fixture'||model.source==='local-cpu')){
+              setComposerOpen(false);setBufferedPresence(null);setError('');setByokVoice({client:modelClient,mode:model.source});return;
+            }
+            // The private review cannot silently fall back to a local voice
+            // fixture or an unavailable transcription service. Explain the
+            // missing prerequisite before touching the microphone.
+            if(OWNER_REVIEW&&model.enabled&&!connected&&model.state!=='busy'){
+              closeVoice();setComposerOpen(false);setModelOpen(true);return;
+            }
+            if(OWNER_REVIEW&&model.enabled&&model.state==='busy'){
+              closeVoice();setError('Merlin is already replying. Wait for the current request to finish.');return;
+            }
+            if(OWNER_REVIEW&&connected){
+              closeVoice();setComposerOpen(true);setError('Browser voice is unavailable here. Try a browser with speech recognition and playback, or type your question below.');return;
+            }
+          }
         }
-        if(capability.available&&capability.mode==='fixture'){setComposerOpen(false);setBufferedPresence(null);setBufferedCall({host,mode:'fixture'});return;}
+        if(capability.available&&capability.mode==='fixture'&&!OWNER_REVIEW){setComposerOpen(false);setBufferedPresence(null);setBufferedCall({host,mode:'fixture'});return;}
       }catch{/* No live call is claimed when capability is unavailable. */}
       finally{if(voiceScope.current===scope)setVoiceChecking(false);}
     }
-    if(voiceScope.current===scope&&currentVoiceScope())setVoiceOpen(true);
+    if(voiceScope.current===scope&&currentVoiceScope()){
+      if(OWNER_REVIEW){closeVoice();setError('Voice conversation is not connected in this private review.');return;}
+      setVoiceOpen(true);
+    }
   };
   useEffect(()=>{if(composerOpen&&!voiceOpen&&!connectOpen&&!createOpen&&!modelOpen)requestAnimationFrame(()=>composer.current?.focus({preventScroll:true}));},[composerOpen,voiceOpen,connectOpen,createOpen,modelOpen]);
   useEffect(()=>{
@@ -618,22 +635,33 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           <textarea rows={2} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={modelUsable?'Ask Merlin':selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
           <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client||voiceChecking||modelSending} onClick={openVoiceInput}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label={modelUsable?'Ask Merlin':'Submit direction'} disabled={busy||modelSending||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
-          <div className="composer-foot">{modelUsable?modelSending?'Merlin is thinking…':modelMode==='fixture'?'Local rehearsal':'Model conversation':isFixture?'Preview only':'Not sent yet'}
+          <div className="composer-foot">{modelUsable?modelSending?'Merlin is thinking…':modelMode==='fixture'?'Local rehearsal':modelMode==='local-cpu'?'Local CPU test model':'Model conversation':isFixture?'Preview only':'Not sent yet'}
           {modelUsable&&modelSending?<button className="text-button" type="button" onClick={cancelModelText}>Cancel</button>:modelUsable&&direction.trim()&&<button className="text-button" type="button" disabled={busy} onClick={submitDirection}>Record direction</button>}</div>
           {actionAffordance}
-          {modelTextReply&&<div className="model-text-reply" role="status" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:8,padding:10,border:'1px solid #345263',borderRadius:12,maxHeight:128,overflowY:'auto',overflowWrap:'anywhere'}}><span>{modelTextReply.mode==='fixture'?'Rehearsal: ':''}{modelTextReply.text}</span><button className="icon-button" type="button" aria-label="Dismiss Merlin reply" onClick={()=>setModelTextReply(null)}><Icon name="close" size={13}/></button></div>}
+          {modelTextReply&&<div className="model-text-reply" role="status" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:8,padding:10,border:'1px solid #345263',borderRadius:12,maxHeight:128,overflowY:'auto',overflowWrap:'anywhere'}}><span>{modelTextReply.mode==='fixture'?'Rehearsal: ':modelTextReply.mode==='local-cpu'?'Local model: ':''}{modelTextReply.text}</span><button className="icon-button" type="button" aria-label="Dismiss Merlin reply" onClick={()=>setModelTextReply(null)}><Icon name="close" size={13}/></button></div>}
           {scopedCallAllowed?<button type="button" className="call-rehearsal-entry" onClick={openScopedCall}>Open local transport call</button>:callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
         {bufferedCall&&<BufferedCallDock host={bufferedCall.host} mode={bufferedCall.mode} valid={currentBufferedScope} selection={()=>ownedProjectCurrent()?privateFocus.current:voiceSelection.current} stopRef={bufferedStop} onPresence={setBufferedPresence} onCorrection={async()=>{const scope=voiceScope.current;if(!scope||!currentBufferedScope())return;await refreshWorkspace(scope.projectId);if(voiceScope.current===scope&&currentBufferedScope()){setInspectorOpen(false);setPanel('requirements');safeReceipt('Direction saved for review.');}}} onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}
         {byokVoice&&<BYOKVoiceDock mode={byokVoice.mode} valid={currentBufferedScope} action={actionAffordance}
           respond={async(text,signal)=>{if(!currentBufferedScope()||modelClient!==byokVoice.client)throw Error('Workspace changed.');
-            const focus=ownedProjectCurrent()?privateFocus.current:null,run=epoch.current;
+            const focus=ownedProjectCurrent()?privateFocus.current:null,run=epoch.current,scope=voiceScope.current;
+            const current=()=>voiceScope.current===scope&&currentBufferedScope();
             setActionProposal(null);
-            const response=await byokVoice.client.reply(text,focus??voiceSelection.current,signal).finally(()=>{void byokVoice.client.status().then(value=>{if(currentBufferedScope())setModelStatus(value);}).catch(()=>{});});
-            if(!currentBufferedScope()||signal.aborted||response.source!==byokVoice.mode)throw Error('Model session changed.');
+            const response=await byokVoice.client.reply(text,focus??voiceSelection.current,signal).finally(()=>{void byokVoice.client.status().then(value=>{if(current()&&!signal.aborted)setModelStatus(value);}).catch(()=>{});});
+            if(!current()||signal.aborted||response.source!==byokVoice.mode)throw Error('Model session changed.');
             presentAction(response.proposal,focus,byokVoice.client,run);
             return {reply:response.reply+(response.partial?' The answer was cut off.':'')};}}
-          cancel={signal=>byokVoice.client.cancel(signal)} stopRef={bufferedStop} onPresence={setBufferedPresence}
+          cancel={signal=>byokVoice.client.cancel(signal)}
+          recordDirection={OWNER_REVIEW?async(text,eventId)=>{
+            const scope=voiceScope.current;
+            if(!scope||!currentBufferedScope()||!(scope.client instanceof HttpWorkspace))throw Error('Workspace changed.');
+            const saved=await scope.client.appendEvent(scope.projectId,'user.direction',{text},eventId);
+            if(saved.payload.text!==text)throw Error('Direction receipt did not match.');
+            if(voiceScope.current!==scope||!currentBufferedScope())return;
+            setSnapshot(old=>old?.project.id===scope.projectId?evolve(old,saved):old);
+            setPanel('activity');safeReceipt('Direction recorded by Core; agent delivery is not yet confirmed.');
+          }:undefined}
+          stopRef={bufferedStop} onPresence={setBufferedPresence}
           onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}
         {simulatedCallActive&&<CallRehearsalControls call={call} send={sendCall} onEnd={endCall}/>}
         {scopedCallActive&&scopedCallPin.current&&<ScopedCallWorkspaceControls key={scopedCallPin.current.generation} projectId={scopedCallPin.current.projectId} generation={scopedCallPin.current.generation} valid={scopedCallValid} stopRef={scopedCallStop} onPresence={setScopedCallPresence} onEnd={endCall}/>}
