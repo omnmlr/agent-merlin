@@ -10,7 +10,8 @@ import { VoicePanel } from './VoicePanel';
 import { BufferedCallDock } from './BufferedCallDock';
 import {BYOKVoiceDock} from './BYOKVoiceDock';
 import {browserVoicePlatform} from './browser-voice-session';
-import type {ModelClient,ModelStatus,ModelSource,ModelActionProposal,ModelActionReceipt} from './model-client';
+import {ModelClient} from './model-client';
+import type {ModelStatus,ModelSource,ModelActionProposal,ModelActionReceipt} from './model-client';
 import {ModelActionConfirmation} from './ModelActionConfirmation';
 import {ModelSettings} from './ModelSettings';
 import type {HttpBufferedCallHost} from '@merlin/voice-runtime';
@@ -43,7 +44,8 @@ type Panel = 'activity'|'requirements'|'agents'|'design'|'checkpoints'|null;
 // Public static builds never probe Core or surface a local credential field.
 const OWNER_REVIEW=import.meta.env.MODE==='owner-review';
 const STAGING=import.meta.env.MODE==='staging'||OWNER_REVIEW;
-const PUBLIC_FIXTURE=!STAGING&&import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1';
+const PUBLIC_LIVE_DEMO=import.meta.env.MODE==='public-live-demo';
+const PUBLIC_FIXTURE=!STAGING&&(PUBLIC_LIVE_DEMO||import.meta.env.VITE_MERLIN_PUBLIC_FIXTURE==='1');
 function formatError(error: unknown) { return error instanceof Error?error.message:'Unexpected error. Try again.'; }
 function toHex(color:unknown):string{
   const text=stringOf(color);
@@ -183,7 +185,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const scopedCallActive=scopedCallAllowed&&scopedCallOpen;
   const simulatedCallActive=callAllowed&&!scopedCallAllowed&&call.phase!=='idle';
   const callActive=!!bufferedCall||!!byokVoice||scopedCallActive||simulatedCallActive;
-  const modelClient=useMemo(()=>client instanceof HttpWorkspace&&snapshot?.role==='owner'&&status==='live'?client.modelClient(snapshot.project.id):null,[client,snapshot?.project.id,snapshot?.role,status]);
+  const modelClient=useMemo(()=>client instanceof HttpWorkspace&&snapshot?.role==='owner'&&status==='live'?client.modelClient(snapshot.project.id):PUBLIC_LIVE_DEMO&&client?.mode==='fixture'&&snapshot?.project.id==='local-forme'?new ModelClient('local-forme','',(input,init)=>globalThis.fetch(input,init)):null,[client,snapshot?.project.id,snapshot?.role,status]);
   useEffect(()=>{
     setModelOpen(false);setModelStatus(null);setModelTextReply(null);setActionProposal(null);setHighlightFocus(null);cancelModelText();
     if(!modelClient)return;
@@ -254,10 +256,11 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const clearSelection=()=>{selectionEpoch.current++;setSelection(null);setInspectorOpen(false);setFeedback(undefined);};
   const closeVoice=()=>{voiceScope.current=null;bufferedStop.current?.();bufferedStop.current=null;setBufferedCall(null);setByokVoice(null);setActionProposal(null);setBufferedPresence(null);setVoiceChecking(false);setVoiceOpen(false);setVoicePresence(null);};
   const currentVoiceScope=()=>{const scope=voiceScope.current;return !!scope&&scope.epoch===epoch.current&&latestClient.current===scope.client&&snapRef.current?.project.id===scope.projectId&&snapRef.current?.role===scope.role;};
-  const currentBufferedScope=()=>currentVoiceScope()&&voiceScope.current?.role==='owner'&&voiceLink.current==='live';
+  const publicDemoScope=()=>PUBLIC_LIVE_DEMO&&voiceScope.current?.client.mode==='fixture'&&voiceScope.current?.projectId==='local-forme'&&voiceLink.current==='fixture';
+  const currentBufferedScope=()=>currentVoiceScope()&&((voiceScope.current?.role==='owner'&&voiceLink.current==='live')||publicDemoScope());
   useEffect(()=>{
     const scope=voiceScope.current;
-    if((voiceOpen||bufferedCall||byokVoice||voiceChecking)&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role||(!!bufferedCall||!!byokVoice)&&status!=='live'))closeVoice();
+    if((voiceOpen||bufferedCall||byokVoice||voiceChecking)&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role||(!!bufferedCall||!!byokVoice)&&status!=='live'&&!publicDemoScope()))closeVoice();
   },[voiceOpen,bufferedCall,byokVoice,voiceChecking,client,snapshot?.project.id,snapshot?.role,status]);
   const clearContext=()=>{setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();setModelOpen(false);cancelModelText();setModelTextReply(null);clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
@@ -277,7 +280,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const boot=async()=>{
       const wantsFixture=!STAGING&&(PUBLIC_FIXTURE||new URLSearchParams(window.location.search).get('fixture')==='1');
       if(!wantsFixture)try{await install(new HttpWorkspace());if(!cancelled)setInitialLoading(false);return;}catch(e){if(cancelled)return;if(STAGING){setError('The verified staging workspace is unavailable. Sign in again or reload.');setInitialLoading(false);return;}setReceipt(e instanceof ApiError&&e.status===401?'Core requires authentication. Showing a clearly local fixture.':'Core is not connected. Showing a clearly local fixture.');}
-      if(!cancelled&&fixture){try{await install(fixture,PUBLIC_FIXTURE&&new URLSearchParams(window.location.search).get('fixture')!=='1'?'local-empty':undefined);}catch(e){setError(formatError(e));}setInitialLoading(false);}
+      if(!cancelled&&fixture){try{await install(fixture,PUBLIC_LIVE_DEMO?'local-forme':PUBLIC_FIXTURE&&new URLSearchParams(window.location.search).get('fixture')!=='1'?'local-empty':undefined);}catch(e){setError(formatError(e));}setInitialLoading(false);}
     };
     void boot();return()=>{cancelled=true;epoch.current++;};
   },[]);
@@ -397,7 +400,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     if(!modelUsable||!modelClient||!modelMode||!client||!snapshot||busy||modelSending||callActive||!direction.trim())return;
     if(selection&&!selectedCurrent){setError('Select the current object again.');return;}
     const active=client,projectId=snapshot.project.id,run=epoch.current,role=snapshot.role,draft=direction;
-    const valid=()=>latestClient.current===active&&epoch.current===run&&snapRef.current?.project.id===projectId&&snapRef.current?.role===role&&role==='owner'&&voiceLink.current==='live';
+    const valid=()=>latestClient.current===active&&epoch.current===run&&snapRef.current?.project.id===projectId&&snapRef.current?.role===role&&((role==='owner'&&voiceLink.current==='live')||(PUBLIC_LIVE_DEMO&&active.mode==='fixture'&&projectId==='local-forme'&&voiceLink.current==='fixture'));
     const controller=new AbortController(),pending={controller,client:modelClient};
     modelPending.current=pending;setModelSending(true);setError('');setModelTextReply(null);setActionProposal(null);
     try{
@@ -485,6 +488,11 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const endCall=()=>{closeScopedCall();sendCall({type:'hangup'});requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));};
   const openComposer=()=>{if(callActive)return;setComposerOpen(true);setToolsOpen(false);setProjectMenu(false);};
   const openVoiceInput=async()=>{if(!snapshot||!client||voiceOpen||callActive||voiceChecking||modelSending)return;setToolsOpen(false);setProjectMenu(false);const scope={client,projectId:snapshot.project.id,epoch:epoch.current,role:snapshot.role};voiceScope.current=scope;
+    if(PUBLIC_LIVE_DEMO&&modelClient&&client.mode==='fixture'){
+      if(!browserVoicePlatform()){closeVoice();setComposerOpen(true);setError('Browser speech is unavailable. You can type instead.');return;}
+      setVoiceChecking(true);
+      try{const model=await modelClient.status();if(voiceScope.current!==scope||!currentBufferedScope())return;setModelStatus(model);if(model.remainingAttempts){setComposerOpen(false);setBufferedPresence(null);setByokVoice({client:modelClient,mode:'local-cpu'});}else{closeVoice();setError('The public model has reached its shared capacity. The workspace is still available.');}}catch{closeVoice();setError('The model is unavailable. Try again later.');}finally{setVoiceChecking(false);}return;
+    }
     if(client instanceof HttpWorkspace&&snapshot.role==='owner'&&status==='live'){
       setVoiceChecking(true);
       try{const host=client.bufferedCallHost(scope.projectId),capability=await host.capability();if(voiceScope.current!==scope||!currentBufferedScope())return;
@@ -572,8 +580,9 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const timer=setTimeout(()=>setCompletedTurn(null),1600);return()=>clearTimeout(timer);
   },[terminalEvent?.id,status,snapshot?.project.id]);
   const approvalWaiting=status==='live'&&!!observedWork(snapshot?.events||[])?.approvals.size;
-  const workPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy||modelSending,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
-  const presence:PresenceState=bufferedCall||byokVoice?(bufferedPresence??{phase:'idle',label:'Call ready',detail:bufferedCall?.mode==='live'||byokVoice?.mode==='provider'?'Voice conversation':'Local rehearsal'}):voiceChecking?{phase:'waiting' as const,label:'Checking voice',detail:'Microphone off'}:scopedCallActive?(scopedCallPresence??scopedWorkspaceCallPresence(null)):simulatedCallActive?callRehearsalPresence(call):workPresence;
+  const baseWorkPresence=presenceState({events:snapshot?.events||[],status,recording:false,voice:voicePresence,busy:busy||connectionBusy||designBusy||modelSending,confirmed:recentReceipt,fixture:isFixture,loading:initialLoading,managed:observedAgent,completed:completedTurn});
+  const workPresence:PresenceState=PUBLIC_LIVE_DEMO&&modelUsable?{...baseWorkPresence,detail:modelSending?'Local AI is thinking':'Sample workspace · local AI'}:baseWorkPresence;
+  const presence:PresenceState=bufferedCall||byokVoice?(bufferedPresence??{phase:'idle',label:'Call ready',detail:bufferedCall?.mode==='live'||byokVoice?.mode==='provider'||byokVoice?.mode==='local-cpu'?'Voice conversation':'Local rehearsal'}):voiceChecking?{phase:'waiting' as const,label:'Checking voice',detail:'Microphone off'}:scopedCallActive?(scopedCallPresence??scopedWorkspaceCallPresence(null)):simulatedCallActive?callRehearsalPresence(call):workPresence;
   const selectDesign=()=>{if(!designAvailable||!designScopeValid())return;clearSelection();setDesignSelected(true);setPanel('design');setToolsOpen(false);setComposerOpen(false);};
   const actionAffordance=actionProposal&&currentActionValid()?<ModelActionConfirmation key={actionProposal.proposal.id} client={actionProposal.client} proposal={actionProposal.proposal} valid={currentActionValid} onConfirmed={confirmHighlight} onDismiss={()=>setActionProposal(null)}/>:null;
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
@@ -586,7 +595,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           {projectMenu&&<div className="project-menu" role="menu" aria-label="Switch workspace"><div className="tiny-label">{OWNER_REVIEW?'Approved projects':'Workspaces'}</div>{projects.map(p=><button role="menuitem" key={p.id} onClick={()=>void switchProject(p.id)}>{p.title}{snapshot?.project.id===p.id&&<Icon name="check" size={15}/>}</button>)}{!OWNER_REVIEW&&stagingIdentity?.canCreateProject!==false&&<button role="menuitem" onClick={()=>{setProjectMenu(false);setCreateOpen(true);}}><Icon name="plus" size={15}/> New workspace</button>}</div>}
         </div>
       </div>
-      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={()=>{closeVoice();cancelModelText();if(modelClient&&modelStatus?.enabled)void modelClient.disconnect(AbortSignal.timeout(3000)).catch(()=>{}).finally(()=>onStagingSignOut?.());else onStagingSignOut?.();}}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label="Local fixture" title="Interactive example, not connected to an agent"><span className="connection-dot"/><span>Demo</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
+      <div className="header-actions">{STAGING?<><span className={'connection-chip '+status} role="status"><span className="connection-dot"/><span>{headerStatus}</span></span><button className="button secondary" type="button" aria-label="Sign out" onClick={()=>{closeVoice();cancelModelText();if(modelClient&&modelStatus?.enabled)void modelClient.disconnect(AbortSignal.timeout(3000)).catch(()=>{}).finally(()=>onStagingSignOut?.());else onStagingSignOut?.();}}>Sign out</button></>:PUBLIC_FIXTURE?<span className="connection-chip fixture public-fixture-status" role="status" aria-label={PUBLIC_LIVE_DEMO?'Public demo with local AI':'Local fixture'} title={PUBLIC_LIVE_DEMO?'Public sample workspace; real limited local AI, no managed agent':'Interactive example, not connected to an agent'}><span className="connection-dot"/><span>{PUBLIC_LIVE_DEMO?'Live demo':'Demo'}</span></span>:<button className={'connection-chip '+(isFixture?'fixture':status)} onClick={()=>{setToolsOpen(false);setError('');setConnectOpen(true);}} aria-label={'Connection settings: '+headerStatus}><span className="connection-dot"/><span>{headerStatus}</span></button>}
         <div className="workspace-tools" ref={toolsRef}><button ref={toolsButton} className="tool-trigger" aria-label="Workspace options" aria-expanded={toolsOpen} aria-controls="workspace-options" title="Workspace options" onClick={()=>{setProjectMenu(false);setToolsOpen(v=>!v);}}><Icon name="layers" size={19}/></button>
           <div id="workspace-options" className="workspace-menu" role="group" aria-label="Workspace options" hidden={!toolsOpen}>
             <span className="tiny-label">Workspace</span>
@@ -595,7 +604,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
             {boxMode&&<button className="workspace-option" aria-label="Show project checkpoints" aria-pressed={panel==='checkpoints'} onClick={()=>openPanel('checkpoints')}><Icon name="document"/><span>{boxMode==='live'?'Box checkpoints':'Checkpoint rehearsal'}</span></button>}
             <button className="workspace-option" aria-label="Show activity" aria-pressed={panel==='activity'} onClick={()=>openPanel('activity')}><Icon name="activity"/><span>Activity</span></button>
             <button className="workspace-option" aria-label="Show requirements" aria-pressed={panel==='requirements'} onClick={()=>openPanel('requirements')}><Icon name="lock"/><span>Requirements</span></button>
-            {modelClient&&modelStatus?.enabled&&<button className="workspace-option" aria-label="AI model settings" onClick={()=>{closeVoice();cancelModelText();setToolsOpen(false);setComposerOpen(false);setModelOpen(true);}}><Icon name="activity"/><span>AI model</span></button>}
+            {!PUBLIC_LIVE_DEMO&&modelClient&&modelStatus?.enabled&&<button className="workspace-option" aria-label="AI model settings" onClick={()=>{closeVoice();cancelModelText();setToolsOpen(false);setComposerOpen(false);setModelOpen(true);}}><Icon name="activity"/><span>AI model</span></button>}
             {designAvailable&&<button className="workspace-option" aria-label={designCap?.design?'Review structured design':'Create structured design'} aria-pressed={panel==='design'} onClick={()=>{clearSelection();setDesignSelected(false);setComposerOpen(false);openPanel('design');}}><Icon name="document" size={17}/><span>{designCap?.design?'Design':'Create design'}</span></button>}
             {ownedAvailable&&<button className="workspace-option" aria-label={ownedActive?'Close approved project':'Open approved project'} onClick={ownedActive?closeOwnedPreview:openOwnedPreview}><Icon name={ownedActive?'close':'document'}/><span>{ownedActive?'Close project':'Open project'}</span></button>}
             {ownedActive&&<button className="workspace-option" aria-label="Inspect project objects" onClick={()=>{setToolsOpen(false);safeReceipt(ownedBridge?'Hold and circle. On desktop, Shift-drag.':'Object selection is not connected to this preview.');}}><Icon name="pointer"/><span>Inspect objects</span></button>}
@@ -635,7 +644,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           <textarea rows={2} ref={composer} value={direction} maxLength={4000} aria-label="Direction for Merlin" placeholder={modelUsable?'Ask Merlin':selectedCurrent?'What should change here?':'What shall we work on?'} onChange={e=>setDirection(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
           <button type="button" className="icon-button mic-button" aria-label="Voice input" title="Voice input" disabled={!snapshot||!client||voiceChecking||modelSending} onClick={openVoiceInput}><Icon name="mic" size={22}/></button>
           <button type="submit" className="send-button" aria-label={modelUsable?'Ask Merlin':'Submit direction'} disabled={busy||modelSending||!direction.trim()||!snapshot}><Icon name="send" size={24}/></button></div>
-          <div className="composer-foot">{modelUsable?modelSending?'Merlin is thinking…':modelMode==='fixture'?'Local rehearsal':modelMode==='local-cpu'?'Local CPU test model':'Model conversation':isFixture?'Preview only':'Not sent yet'}
+          <div className="composer-foot">{modelUsable?modelSending?'Merlin is thinking…':modelMode==='fixture'?'Local rehearsal':modelMode==='local-cpu'?(PUBLIC_LIVE_DEMO?'Local AI · sample workspace':'Local CPU test model'):'Model conversation':isFixture?'Preview only':'Not sent yet'}
           {modelUsable&&modelSending?<button className="text-button" type="button" onClick={cancelModelText}>Cancel</button>:modelUsable&&direction.trim()&&<button className="text-button" type="button" disabled={busy} onClick={submitDirection}>Record direction</button>}</div>
           {actionAffordance}
           {modelTextReply&&<div className="model-text-reply" role="status" style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:8,padding:10,border:'1px solid #345263',borderRadius:12,maxHeight:128,overflowY:'auto',overflowWrap:'anywhere'}}><span>{modelTextReply.mode==='fixture'?'Rehearsal: ':modelTextReply.mode==='local-cpu'?'Local model: ':''}{modelTextReply.text}</span><button className="icon-button" type="button" aria-label="Dismiss Merlin reply" onClick={()=>setModelTextReply(null)}><Icon name="close" size={13}/></button></div>}

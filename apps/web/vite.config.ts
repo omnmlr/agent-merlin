@@ -12,7 +12,7 @@ export default defineConfig(({mode})=>({
     plugins:[{name:'merlin-staging-only',apply:'build' as const,
       configResolved(config){if(config.env.VITE_MERLIN_PUBLIC_FIXTURE==='1')throw Error('Do not mix public fixture and WorkOS staging builds');},
       transformIndexHtml(){return [{tag:'meta',attrs:{name:'merlin-build',content:mode==='owner-review'?'owner-review':'workos-staging'},injectTo:'head' as const}];}}]
-  }:{}),
+  }:mode==='public-live-demo'?{base:'/',build:{outDir:'dist-public-live-demo',emptyOutDir:true,assetsInlineLimit:0,sourcemap:false}}:{}),
   server: {
     proxy,
     host: '127.0.0.1',
