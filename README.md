@@ -10,6 +10,10 @@ The Hack-mas public workspace runs on a Fly Sprite, opens the actual public Open
 
 On January 2, 2027, an actual Sprite voice request using a non-sensitive synthetic recording returned the transcript “What is open chess?”, a generated OpenChess answer, and a 685,484-byte native Deepgram WAV reply. Browser minimization/restoration and the voice consent UI were independently verified. Physical microphones/speakers on a visitor's phone remain device-dependent. The public workspace does not expose private projects, credentials, live Codex execution, direct DOM inspection or editing of the external site. An earlier browser-local fixture is historical engineering evidence only, not the current public demo.
 
+**Hack-mas integrations:** Fly Sprites provides persistent compute. Native Deepgram performs speech recognition and spoken replies. Native Box was exercised on Merlin's private qualification Sprite on December 29: an actual checkpoint was archived, the process restarted, the checkpoint recovered, and the restored bytes verified against the originals. Box remains an owner-only archive workflow; the public guest demo does not expose private Box contents or credentials.
+
+**January 2 live build:** the public demo also opens a commit-pinned OpenChess workspace, with the original glowing Merlin brush available within the interactive local website view. Selecting or circling a navigation link and speaking an explicit rename/removal updates that isolated view without modifying the deployed external website.
+
 ## Why Merlin?
 
 Most agent workflows separate the conversation from the thing being built. Merlin brings them together, with three principles:
@@ -152,14 +156,7 @@ qualification.
 
 Short native Deepgram STT/TTS operations have been separately exercised on a
 private Fly Sprite with operator-observed private receipts. They are evidence of bounded connector operations, not
-a complete live agent call or model-driven workflow. Real WorkOS sign-in,
-actual model or managed-agent execution, Box archive/readback and Pinecone
-retrieval remain unqualified. An earlier Box OAuth exchange failed; a later
-operator dashboard review recorded a native Box grant restricted to the
-private qualification Sprite. That grant is control-plane evidence, not proof
-of data access: dedicated folder identity, live archive and byte-verified
-readback remain unproved. The richer managed-preview archive is explicitly
-fixture-only; it cannot be described as native recovery or historical rollback.
+a complete live agent call or model-driven workflow. Real WorkOS sign-in, live managed-agent execution and native Pinecone retrieval remain unqualified. The earlier Box OAuth failure was superseded by the December 29 native Box checkpoint archive/restart/byte-verified recovery test on Merlin's private qualification Sprite. The richer managed-preview archive is separately fixture-only; that fixture does not itself prove native recovery or historical rollback.
 Adapter tests and synthetic speech do not imply
 live provider access, eligibility for a partner prize or a completed submission.
 See the [qualification matrix](docs/judge-demo.md#3-hack-mas-qualification)
