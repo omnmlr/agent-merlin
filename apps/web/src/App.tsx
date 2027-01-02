@@ -10,6 +10,8 @@ import { VoicePanel } from './VoicePanel';
 import { BufferedCallDock } from './BufferedCallDock';
 import {BYOKVoiceDock} from './BYOKVoiceDock';
 import {PublicVoiceDock} from './PublicVoiceDock';
+import {PublicRepository} from './PublicRepository';
+import {parsePublicRepository,type PublicRepositoryAction} from './public-repository';
 import {browserVoicePlatform} from './browser-voice-session';
 import {ModelClient} from './model-client';
 import type {ModelStatus,ModelSource,ModelActionProposal,ModelActionReceipt} from './model-client';
@@ -118,6 +120,10 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const [selection,setSelection]=useState<Selection|null>(null);
   const [focused,setFocused]=useState<string|null>(null);
   const [publicCollapsed,setPublicCollapsed]=useState(false);
+  const [publicRepo,setPublicRepo]=useState<PublicRepositoryAction|null>(null);
+  const [publicRepoLoading,setPublicRepoLoading]=useState(false);
+  const openPublicAction=(value:unknown)=>{if(!PUBLIC_LIVE_DEMO)return false;const action=parsePublicRepository(value);if(!action)return false;setPublicRepo(action);setPublicCollapsed(false);setComposerOpen(false);setModelTextReply(null);return true;};
+  const openPublicManual=async()=>{if(!PUBLIC_LIVE_DEMO||publicRepoLoading)return;const run=epoch.current;setPublicRepoLoading(true);setError('');try{const response=await fetch('/api/public/openchess',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(10000)});const action=parsePublicRepository(await response.json());if(!response.ok||!action)throw Error();if(run===epoch.current)openPublicAction(action);}catch{if(run===epoch.current)setError('Could not open OpenChess. Try again.');}finally{setPublicRepoLoading(false);}};
   const [inspectorOpen,setInspectorOpen]=useState(false);
   const [panel,setPanel]=useState<Panel>(null);
   const [projectMenu,setProjectMenu]=useState(false);
@@ -264,7 +270,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     const scope=voiceScope.current;
     if((voiceOpen||bufferedCall||byokVoice||voiceChecking)&&(!scope||scope.epoch!==epoch.current||scope.client!==client||scope.projectId!==snapshot?.project.id||scope.role!==snapshot?.role||(!!bufferedCall||!!byokVoice)&&status!=='live'&&!publicDemoScope()))closeVoice();
   },[voiceOpen,bufferedCall,byokVoice,voiceChecking,client,snapshot?.project.id,snapshot?.role,status]);
-  const clearContext=()=>{setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();setModelOpen(false);cancelModelText();setModelTextReply(null);clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
+  const clearContext=()=>{setPublicRepo(null);setPublicCollapsed(false);setOwnedOpen(null);setOwnedBridge(false);privateFocus.current=null;setActionProposal(null);setHighlightFocus(null);closeScopedCall();setChristmas(false);setChristmasAnnouncement('');sendCall({type:'hangup'});closeVoice();setModelOpen(false);cancelModelText();setModelTextReply(null);clearSelection();setDesignSelected(false);setPanel(old=>old==='design'?null:old);setFocused(null);setProjectMenu(false);setToolsOpen(false);setComposerOpen(false);setReceipt('');setError('');};
   const install=async(next:WorkspaceClient,prefer?:string)=>{
     if(STAGING&&next.mode!=='api')throw new Error('WorkOS staging requires its authenticated Core session.');
     if(PUBLIC_FIXTURE&&next.mode!=='fixture')throw new Error('This public build is a standalone local demonstration.');
@@ -410,7 +416,8 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
       const answer=await modelClient.reply(draft.trim(),focus??selectedCurrent,controller.signal);
       if(modelPending.current!==pending||!valid()||controller.signal.aborted||answer.source!==modelMode)return;
       presentAction(answer.proposal,focus,modelClient,run);
-      setModelTextReply({text:answer.reply+(answer.partial?' (Response incomplete.)':''),mode:answer.source});setDirection(current=>current===draft?'':current);
+      const opened=PUBLIC_LIVE_DEMO&&openPublicAction(answer.workspaceAction);
+      if(!opened)setModelTextReply({text:answer.reply+(answer.partial?' (Response incomplete.)':''),mode:answer.source});setDirection(current=>current===draft?'':current);
       void modelClient.status().then(value=>{if(valid())setModelStatus(value);}).catch(()=>{});
     }catch{if(modelPending.current===pending&&valid()&&!controller.signal.aborted){setError('Merlin could not reply. Check the AI model connection.');void modelClient.status().then(value=>{if(valid())setModelStatus(value);}).catch(()=>{});}}
     finally{if(modelPending.current===pending){modelPending.current=null;setModelSending(false);}}
@@ -570,7 +577,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     }
   },[snapshot?.project.id,snapshot?.role,pin,client,status,workspaceChanging]);
   const allSurfaces=useMemo(()=>[...(snapshot?.surfaces||[])].sort((a,b)=>Number(b.id===WORKSPACE_PREVIEW_ID)-Number(a.id===WORKSPACE_PREVIEW_ID)),[snapshot?.surfaces]);
-  const visible=focused?allSurfaces.filter(s=>s.id===focused):PUBLIC_FIXTURE?allSurfaces.filter(s=>s.id!=='forme-notes'):allSurfaces;
+  const visible=PUBLIC_LIVE_DEMO?[]:focused?allSurfaces.filter(s=>s.id===focused):PUBLIC_FIXTURE?allSurfaces.filter(s=>s.id!=='forme-notes'):allSurfaces;
   useEffect(()=>{
     if(!receipt||error){setRecentReceipt(false);return;}
     setRecentReceipt(true);const timer=setTimeout(()=>setRecentReceipt(false),1900);return()=>clearTimeout(timer);
@@ -590,7 +597,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
   const actionAffordance=actionProposal&&currentActionValid()?<ModelActionConfirmation key={actionProposal.proposal.id} client={actionProposal.client} proposal={actionProposal.proposal} valid={currentActionValid} onConfirmed={confirmHighlight} onDismiss={()=>setActionProposal(null)}/>:null;
   const drawer=panel??(inspectorOpen&&selectedCurrent?'selection':'none');
   const headerStatus=isFixture?'Local fixture':status==='live'?'Core connected':status==='reconnecting'?'Reconnecting':status==='connecting'?'Connecting':'Offline';
-  return <div className="app-shell" data-hosted-owner-review={stagingIdentity?.canCreateProject===false?'true':undefined} data-canvas={visible.length===0&&!ownedActive?'idle':'active'} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall||byokVoice?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
+  return <div className="app-shell" data-hosted-owner-review={stagingIdentity?.canCreateProject===false?'true':undefined} data-canvas={visible.length===0&&!ownedActive&&!publicRepo?'idle':'active'} data-public-repository={publicRepo?'true':undefined} data-quiet-experience={PUBLIC_FIXTURE||STAGING||ownedActive?'true':undefined} data-drawer={drawer} data-presence={presence.phase} data-composer={composerOpen?'expanded':'compact'} data-input-mode={inputMode} data-call-rehearsal={scopedCallActive||simulatedCallActive?'true':undefined} data-buffered-call={bufferedCall||byokVoice?'true':undefined} data-scoped-call={scopedCallActive?'true':undefined} data-christmas={festive?'true':undefined}>
     <span className="sr-only" role="status">{christmasAnnouncement}</span>
     <header className="app-header">
       <div className="workspace-identity">
@@ -621,10 +628,11 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
     <main className="workspace">
       <MerlinBackground variant="field" active={presence.phase==='working'||presence.phase==='recording'}/>
       {festive&&<ChristmasDecor/>}
-      <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0&&!ownedActive?' empty':'')} aria-label="Merlin canvas">
+      <section className={'canvas-stage'+(focused?' focus-mode':'')+(visible.length===0&&!ownedActive&&!publicRepo?' empty':'')} aria-label="Merlin canvas">
         {initialLoading?<div className="empty-canvas"><h1 className="sr-only">Opening workspace.</h1></div>
         :ownedActive&&ownedOpen?<OwnedProjectPreviewFrame client={ownedOpen.client} projectId={ownedOpen.projectId} projectRevision={ownedOpen.revision} valid={ownedProjectCurrent} onClose={closeOwnedPreview} onBridgeAvailable={setOwnedBridge} highlightFocus={highlightFocus} onPrivateFocus={value=>{privateFocus.current=value;setHighlightFocus(null);setActionProposal(null);}}/>
-        :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{ownedAvailable&&<button type="button" className="example-link" onClick={openOwnedPreview}>Open project <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}{OWNER_REVIEW&&!ownedAvailable&&snapshot&&<span role="status" className="tiny-label">{ownedDiscovery?'No reviewed build available':'Opening workspace…'}</span>}{STAGING&&!OWNER_REVIEW&&stagingIdentity?.canCreateProject!==false&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{!PUBLIC_LIVE_DEMO&&isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
+        :PUBLIC_LIVE_DEMO&&publicRepo?<PublicRepository action={publicRepo} collapsed={publicCollapsed} onToggle={()=>setPublicCollapsed(v=>!v)} onClose={()=>setPublicRepo(null)}/>
+        :visible.length===0?<div className="empty-canvas"><h1 className="sr-only">Empty canvas</h1>{PUBLIC_LIVE_DEMO&&<button type="button" className="example-link" disabled={publicRepoLoading} onClick={()=>void openPublicManual()}>{publicRepoLoading?'Opening OpenChess…':'Open OpenChess'} <Icon name="arrow" size={15}/></button>}{ownedAvailable&&<button type="button" className="example-link" onClick={openOwnedPreview}>Open project <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}{OWNER_REVIEW&&!ownedAvailable&&snapshot&&<span role="status" className="tiny-label">{ownedDiscovery?'No reviewed build available':'Opening workspace…'}</span>}{STAGING&&!OWNER_REVIEW&&stagingIdentity?.canCreateProject!==false&&client&&projects.length===0&&<button className="button primary" onClick={()=>setCreateOpen(true)}>Create workspace</button>}{!PUBLIC_LIVE_DEMO&&isFixture&&projects.some(p=>p.id==='local-forme')&&<button className="example-link" onClick={()=>void switchProject('local-forme')}>Open interactive example <Icon name="arrow" size={15} style={{transform:'rotate(90deg)'}}/></button>}</div>
         : <div className="surface-layout">{visible.map(surface=><SurfaceCard key={surface.id} surface={surface} mode={mode} selection={selectedCurrent} onSelect={selectObject} onClearSelection={clearSelection} onAction={(s,a,i)=>void applyAction(s,a,i)} busy={busy} fixture={isFixture} focused={focused===surface.id} collapsed={PUBLIC_LIVE_DEMO&&surface.id==='openchess-public-website'?publicCollapsed:undefined} onFocus={()=>PUBLIC_LIVE_DEMO&&surface.id==='openchess-public-website'?setPublicCollapsed(v=>!v):setFocused(v=>v===surface.id?null:surface.id)} position={positions[surface.id]||{x:0,y:0}} onMove={position=>move(surface.id,position)} content={PUBLIC_LIVE_DEMO&&surface.id==='openchess-public-website'?<iframe title="OpenChess live public website" className="preview-frame" src="https://openchess.omnmlr.me/" sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'"/>:STAGING&&surface.id===OWNER_DESIGN_SURFACE?<StructuredDesignSurface surface={surface} selectable={designAvailable&&designCap?.design?.pin.surfaceRevision===surface.revision&&designCap?.design?.pin.artifact.sha256===surface.artifact?.sha256} selected={designSelected&&panel==='design'} onSelect={selectDesign}/>:surface.id===WORKSPACE_PREVIEW_ID&&snapshot?<WorkspacePreviewFrame client={previewClient} snapshot={snapshot} status={scopedStatus}/>:undefined}/>)}</div>}
       </section>
       {inspectorOpen&&selectedCurrent&&selectedSurface&&<Inspector selection={selectedCurrent} surface={selectedSurface} busy={busy} feedback={boundFeedback?feedback:undefined} onClear={clearSelection} onClose={closeInspector} onApply={input=>void applyAction(selectedSurface,'preview.set-style',input)} onPropose={()=>void propose()}/>}
@@ -654,7 +662,7 @@ export function App({onStagingSignOut,stagingIdentity}:{onStagingSignOut?:()=>vo
           {scopedCallAllowed?<button type="button" className="call-rehearsal-entry" onClick={openScopedCall}>Open local transport call</button>:callAllowed&&<button type="button" className="call-rehearsal-entry" onClick={()=>{setComposerOpen(false);sendCall({type:'join'});}}>Start local call rehearsal</button>}
         </form>}
         {bufferedCall&&<BufferedCallDock host={bufferedCall.host} mode={bufferedCall.mode} valid={currentBufferedScope} selection={()=>ownedProjectCurrent()?privateFocus.current:voiceSelection.current} stopRef={bufferedStop} onPresence={setBufferedPresence} onCorrection={async()=>{const scope=voiceScope.current;if(!scope||!currentBufferedScope())return;await refreshWorkspace(scope.projectId);if(voiceScope.current===scope&&currentBufferedScope()){setInspectorOpen(false);setPanel('requirements');safeReceipt('Direction saved for review.');}}} onEnd={()=>{closeVoice();requestAnimationFrame(()=>presenceButton.current?.focus({preventScroll:true}));}}/>}
-        {byokVoice&&PUBLIC_LIVE_DEMO&&<PublicVoiceDock projectId={byokVoice.client.projectId} valid={currentBufferedScope} stopRef={bufferedStop} onPresence={setBufferedPresence} onCapacity={()=>{void byokVoice.client.status().then(setModelStatus).catch(()=>{});}} onEnd={closeVoice}/>}
+        {byokVoice&&PUBLIC_LIVE_DEMO&&<PublicVoiceDock projectId={byokVoice.client.projectId} valid={currentBufferedScope} stopRef={bufferedStop} onPresence={setBufferedPresence} onWorkspaceOpen={openPublicAction} onCapacity={()=>{void byokVoice.client.status().then(setModelStatus).catch(()=>{});}} onEnd={closeVoice}/>}
         {byokVoice&&!PUBLIC_LIVE_DEMO&&<BYOKVoiceDock mode={byokVoice.mode} valid={currentBufferedScope} action={actionAffordance}
           respond={async(text,signal)=>{if(!currentBufferedScope()||modelClient!==byokVoice.client)throw Error('Workspace changed.');
             const focus=ownedProjectCurrent()?privateFocus.current:null,run=epoch.current,scope=voiceScope.current;

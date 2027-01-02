@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync,readdirSync,lstatSync,renameSync} from 'node:
 import {resolve,join,relative,extname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {createOpenChessReader,requestsOpenChess,openChessReply} from './openchess-repository.mjs';
 
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.woff':'font/woff','.json':'application/json','.txt':'text/plain','.ico':'image/x-icon','.mp3':'audio/mpeg','.glb':'model/gltf-binary'};
 const BASES=['/api/projects/public-openchess/model/','/api/projects/public-demo/model/'];
@@ -15,7 +16,7 @@ export function validVoiceWav(b){
     b.readUInt32LE(24)===16000&&b.readUInt32LE(28)===32000&&b.readUInt16LE(32)===2&&b.readUInt16LE(34)===16&&
     b.toString('ascii',36,40)==='data'&&b.readUInt32LE(40)===b.length-44;
 }
-export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit=MAX_REQUESTS}){
+export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit=MAX_REQUESTS,readOpenChess=createOpenChessReader()}){
   const host=new URL(origin).host,root=resolve(staticRoot),files=new Map();
   // Enumerate only the dedicated published build; no dynamic filesystem access or symlinks.
   function walk(dir){
@@ -35,6 +36,13 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
   const state=()=>({enabled:true,mode:'owner-byok',state:busy?'busy':remain()?'ready':'error',verified,source:'local-cpu',provider:'local-cpu',localAvailable:true,byokAvailable:false,model:'merlin-local',expiresAt:Date.now()+365*86400000,remainingAttempts:Math.min(20,remain())});
   function contextFor(base){return base===BASES[0]?'The open public project is OpenChess (github.com/omnmlr/open-chess), tagline Give your AI a chess brain. It is a free open-source chess connector for supported AI assistants. Stockfish analyzes completed games, practice positions, and legal moves; assistants explain results. It offers game reviews, public chess history, practice, lessons, and opening/endgame study. The user can view its actual public website at openchess.omnmlr.me. You have project documentation context only; cannot inspect live page elements, modify the website, call Stockfish, or access accounts.':'The user is in their own workspace. You have no access to external files, websites or tools unless explicitly provided as text.';}
   const answerFor=(base,text,signal)=>complete([{role:'system',content:'You are Merlin, a helpful AI workspace assistant. '+contextFor(base)+' Answer in 1-2 short sentences. Be honest about limitations. Do not claim to perform actions.'},{role:'user',content:text}],signal);
+  const respond=async(base,text,signal)=>{
+    if(requestsOpenChess(text)){
+      try{const workspaceAction=await readOpenChess();return {reply:openChessReply(workspaceAction),workspaceAction};}
+      catch{return {reply:'I could not retrieve the public OpenChess repository. Please try again.'};}
+    }
+    return answerFor(base,text,signal);
+  };
   const server=createServer(async(req,res)=>{
     const json=(code,data)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data));};
     const err=(code,message)=>json(code,{error:{message}});
@@ -45,6 +53,7 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
       res.setHeader('Permissions-Policy','microphone=(self), camera=(), geolocation=()');
       if(req.headers.host!==host||req.headers.authorization)return err(403,'Use the public demo URL.');
       if(req.headers.origin&&req.headers.origin!==origin)return err(403,'Same-origin request required.');
+      if(req.url==='/api/public/openchess'&&req.method==='GET'){try{return json(200,await readOpenChess());}catch{return err(503,'Could not open OpenChess. Try again.');}}
       const BASE=BASES.find(base=>req.url?.startsWith(base));
       if(BASE&&req.url===BASE+'status'&&req.method==='GET')return json(200,state());
       if(BASE&&req.url===BASE+'cancel'&&req.method==='POST'&&req.headers.origin===origin)return json(200,state()); // Client disconnect handles its own active request; never cancels another visitor.
@@ -66,12 +75,12 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
           const transcript=(await speech.transcribe(bytes)).trim().slice(0,2000);bytes.fill(0);
           if(controller.signal.aborted)return;
           if(!transcript)return json(200,{status:'no-speech',remainingAttempts:remain()});
-          const answer=await answerFor(BASE,transcript,controller.signal);
+          const answer=await respond(BASE,transcript,controller.signal);
           if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
           const reply=answer.reply.trim().slice(0,1000);if(controller.signal.aborted)return;
           let audioBase64=null;
           try{const audio=await speech.speak(reply);if(audio.length<=2*1024*1024)audioBase64=audio.toString('base64');audio.fill(0);}catch{/* retain the genuine text if synthesis is unavailable */}
-          verified=true;if(!res.destroyed)json(200,{status:'reply',transcript,reply,audioBase64,remainingAttempts:remain(),transcription:'deepgram',speech:audioBase64?'deepgram':'unavailable'});
+          verified=true;if(!res.destroyed)json(200,{status:'reply',transcript,reply,audioBase64,remainingAttempts:remain(),transcription:'deepgram',speech:audioBase64?'deepgram':'unavailable',...(answer.workspaceAction?{workspaceAction:answer.workspaceAction}:{})});
         }catch{if(!res.destroyed)err(503,'Voice turn failed. Try again.');}
         finally{bytes.fill(0);res.off('close',abort);busy=false;}
         return;
@@ -88,9 +97,9 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
         busy=true;
         const controller=new AbortController();const abort=()=>controller.abort();res.once('close',abort);
         try{
-          const answer=await answerFor(BASE,data.message.trim(),controller.signal);
+          const answer=await respond(BASE,data.message.trim(),controller.signal);
           if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
-          verified=true;if(!res.destroyed)json(200,{reply:answer.reply,partial:!!answer.partial,provider:'local-cpu',source:'local-cpu',model:'merlin-local',remainingAttempts:Math.min(20,remain())});
+          verified=true;if(!res.destroyed)json(200,{reply:answer.reply,partial:!!answer.partial,provider:'local-cpu',source:'local-cpu',model:'merlin-local',remainingAttempts:Math.min(20,remain()),...(answer.workspaceAction?{workspaceAction:answer.workspaceAction}:{})});
         }catch{if(!res.destroyed)err(503,'The local model could not answer. Please try again later.');}
         finally{res.off('close',abort);busy=false;}return;
       }

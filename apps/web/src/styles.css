@@ -2573,3 +2573,19 @@ button[hidden],div[hidden],aside[hidden] {
 /* Public website minimization is an actual collapse, preserving iframe state. */
 .surface-card.preview.collapsed {min-height:0!important;height:auto!important;max-height:none!important;}
 .surface-card.collapsed .surface-content[hidden]{display:none!important;}
+
+/* Public live voice feedback is driven by actual microphone samples. */
+.public-voice-dock.call-active .buffered-call-actions{gap:6px;padding:4px 6px;border-color:#334654;border-radius:24px;background:#111b22f5}
+.public-voice-dock .public-voice-meter{width:34px;height:24px;display:flex;align-items:center;justify-content:center;gap:2px;padding:0 3px}
+.public-voice-meter span{display:block;width:3px;height:5px;background:#465765;border-radius:3px;transition:height 80ms linear,background 80ms linear}
+.public-voice-meter span:nth-child(2),.public-voice-meter span:nth-child(6){--bar:10px}
+.public-voice-meter span:nth-child(3),.public-voice-meter span:nth-child(5){--bar:15px}
+.public-voice-meter span:nth-child(4){--bar:21px}
+.public-voice-meter span[data-on=true]{height:var(--bar,7px);background:#85d9ff}
+@media(prefers-reduced-motion:reduce){.public-voice-meter span{transition:none}}
+.app-shell:has(.public-voice-dock.call-active) .presence-caption{background:transparent;border-color:transparent;box-shadow:none}
+.public-voice-dock .buffered-transcript:not([open]){width:max-content;max-width:100%;margin:6px auto 0;background:transparent;border-color:transparent}
+.public-voice-dock.call-active .public-stop-turn{background:#25323c;color:#f2f6f9}
+.public-voice-dock.call-active .public-end-call{background:#bd293d;color:#fff;border:1px solid #f0465b;border-radius:50%;width:40px;height:40px;min-width:44px}
+.public-voice-dock.call-active .public-end-call:hover{background:#d63448}
+.public-voice-dock .call-save-error{font-size:11px;line-height:1.35;max-width:250px;margin:6px auto 0}

@@ -1,0 +1,25 @@
+.public-repository{width:min(100%,1180px);min-width:0;margin:auto;position:relative}
+.public-repository-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 2px;color:#dce6ef;font-size:12px}
+.public-repository-name,.public-repository-tools,.public-repository-tabs{display:flex;gap:9px;align-items:center;min-width:0}
+.public-repository-name strong{font-size:13px}
+.public-repository-name a,.public-repository-source a{color:#94b8d3;text-decoration:none}
+.public-repository-dot{width:5px;height:5px;border-radius:50%;background:#a6d9ff;box-shadow:0 0 9px #a6d9ff70}
+.public-repository-tabs{gap:2px;background:#111820;border:1px solid #354655;border-radius:20px;padding:3px}
+.public-repository-tabs button{font-size:11px;border-radius:17px;padding:6px 8px;color:#8a9cad;background:transparent}
+.public-repository-tabs button[aria-pressed=true]{color:#e9f4ff;background:#2a3948}
+.public-repository-content{border-radius:12px;overflow:hidden;background:#0c1015;box-shadow:0 22px 65px #0009}
+.public-repository-content iframe[hidden]{display:none}
+.public-repository-content .preview-frame{height:clamp(380px,calc(100dvh - 300px),800px);border:0}
+.public-repository-source{height:clamp(380px,calc(100dvh - 300px),800px);overflow:auto;padding:20px;color:#bfcddd}
+.public-repository-source-heading{display:flex;gap:10px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #354655;padding-bottom:12px;font-size:12px}
+.public-repository-source-heading a{margin-left:auto}.public-repository-source pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;margin:20px 0}
+@media(max-width:550px){.public-repository-header{flex-wrap:wrap;gap:5px}.public-repository-name a{font-size:10px}.public-repository-tabs button{padding:5px}.public-repository-tools{gap:4px}.public-repository-content .preview-frame,.public-repository-source{height:clamp(370px,calc(100dvh - 300px),740px)}.public-repository-source{padding:12px}}
+
+/* Keep the repository controls and actual preview below the live presence, not behind it. */
+.app-shell[data-public-repository=true] .canvas-stage {align-items:flex-start;overflow:auto}
+.public-repository{margin:0 auto;display:flex;flex-direction:column;max-height:100%}
+.public-repository-header{flex:none}
+.public-repository-content{flex:1;min-height:0;display:flex;flex-direction:column}
+.public-repository-content .preview-frame,.public-repository-source{height:max(220px,calc(100dvh - var(--dock-space) - 65px));min-height:0;flex:1;max-height:calc(100dvh - var(--dock-space) - 65px)}
+.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:380px}
+@media(max-width:640px){.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:405px}}
