@@ -1,0 +1,86 @@
+/* Obsidian shell. Strong contrast, one horizon, native navigation when JS is unavailable. */
+.nav{position:relative;z-index:3;grid-template-columns:1fr auto 1fr}
+.wide-links,.nav-actions{align-items:center}.nav-actions{display:flex;gap:8px;justify-self:end}
+.nav a[aria-current="page"]{color:var(--ink)}.nav .wide-links>a{min-height:44px;display:inline-flex;align-items:center}
+.nav a:not(.pill):hover,.footer a:hover,.arena h2 a:hover{text-decoration:none;color:#fff}
+.nav-gh,.gh-cta,.foot-group a:has(.gh-mark){display:inline-flex;align-items:center;gap:8px}
+.gh-mark{width:18px;height:18px;filter:invert(1);opacity:.94}
+.mobile-menu{display:none}.wordmark{min-height:44px}.hero .pill{min-width:142px}
+.media.wrap{max-width:1120px}.film{border-radius:2px;isolation:isolate}
+.film:before{content:"";pointer-events:none;position:absolute;z-index:1;inset:0;box-shadow:inset 0 0 34px 7px #0003}
+.film-buttons{z-index:2}.media-meta{font-variant-numeric:tabular-nums;letter-spacing:.035em;margin-top:14px}
+.compat{padding-block:clamp(46px,7vw,94px)}.compat .logo-track img[src*="chatgpt"]{transform:scale(1.19)}
+.compat .logo-track ul[aria-hidden="true"]{pointer-events:none}
+.open>div{max-width:40rem}.arena{display:flex;align-items:flex-end;justify-content:space-between;gap:28px}
+.arena .st-textlink{flex-shrink:0}
+.footer{border-top:1px solid #ffffff18}.footer-inner{padding:clamp(50px,7vw,95px) 0 26px}
+.footer h2{position:relative;max-width:12em}.footer nav.foot-directory{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:clamp(20px,5vw,90px);justify-content:start;align-items:start;max-width:880px;margin:38px 0 62px}
+.foot-group{display:grid;align-content:start;justify-items:start;gap:1px}
+.foot-group h3{font-size:12px;font-weight:700;margin:0 0 9px;color:#f0f1f1}
+.foot-group a{min-height:36px;display:inline-flex;align-items:center;font-size:14px;line-height:1.5;color:#c4c7cb}
+.foot-colophon{display:flex;gap:12px;align-items:center;justify-content:space-between;border-top:1px solid #ffffff22;padding-top:18px}
+.foot-colophon>div{display:flex;gap:20px}.foot-colophon a{display:inline-flex;align-items:center;min-height:44px;font-size:13px;color:#bbbebf}
+.footer::before{background-position:center 48%}.page strong,.page a{overflow-wrap:anywhere}
+@media(max-width:760px){
+ .nav{display:flex;align-items:center;justify-content:space-between;height:67px}
+ .nav .wide-links{display:none}.nav .nav-connect{display:inline-flex;min-height:44px;padding:0 16px;font-size:13px}
+ .mobile-menu{display:block;position:relative}.mobile-menu>summary{list-style:none;display:grid;place-items:center;border-radius:50%;height:44px;width:44px;cursor:pointer}
+ .mobile-menu>summary::-webkit-details-marker{display:none}.mobile-menu[open]>summary{background:#171719}
+ .mobile-menu nav{position:absolute;z-index:4;right:0;top:calc(100% + 5px);width:196px;padding:8px;background:#111214;border:1px solid #303034;border-radius:17px;box-shadow:0 10px 40px #000b;display:grid;justify-content:stretch;gap:1px}
+ .mobile-menu nav a{display:flex;align-items:center;min-height:44px;padding:8px 14px;border-radius:10px;font-size:14px}
+ .mobile-menu nav a:focus-visible,.mobile-menu nav a:hover{background:#232427}.media.wrap{width:100%}
+ .media-meta,.film-error{margin-inline:var(--edge)}.film{border-radius:0}.film:before{box-shadow:inset 0 0 15px 3px #0002}
+ .compat{padding-block:44px}.foot-group a{min-height:44px}
+ .footer nav.foot-directory{grid-template-columns:1fr 1fr;gap:22px 16px;margin:28px 0 32px}.foot-group:last-child{grid-column:1/-1}
+ .foot-group:last-child a{overflow-wrap:anywhere}.footer-inner{padding-bottom:16px}.foot-colophon>div{gap:15px}
+ .arena{align-items:flex-start;flex-direction:column;gap:18px}
+}
+@media(max-width:375px){.foot-colophon{align-items:flex-start;flex-direction:column;gap:0}.hero h1{letter-spacing:-.067em}}
+
+/* On phones, playback never covers typography baked into the film. */
+@media(max-width:500px){
+ .film{aspect-ratio:auto;overflow:visible}
+ .film video{aspect-ratio:16/9;height:auto}
+ .film:before{display:none}
+ .film-buttons{position:static;min-height:44px;justify-content:flex-end;gap:4px;margin:3px var(--edge) 0}
+ .film-buttons button{background:transparent;border-color:transparent;color:#e1e2e4}
+ .film-buttons button:focus-visible{outline-offset:-3px}
+ .film-buttons button:hover{background:#18191b;border-color:#36373a}
+ .media-meta{margin-top:3px}
+ .compat[data-oc-ready]{grid-template-columns:minmax(0,1fr) 44px;grid-template-rows:auto auto;gap:0}
+ .compat[data-oc-ready]>p{grid-area:1/1/2/3;justify-self:center;margin:0;padding-inline:40px;font-size:13px}
+ .compat[data-oc-ready] .motion-toggle{grid-area:1/2;justify-self:end}
+ .compat[data-oc-ready] .marquee{grid-area:2/1/3/3;width:100%}
+ .compat[data-oc-ready] .logo-track ul{width:34rem}
+}
+
+/* The mountain rook returns as a still horizon after the last product exhibit. */
+.arena.wrap{position:relative;isolation:isolate;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:16px;min-height:clamp(246px,25vw,352px);padding-right:min(42%,510px)}
+.arena.wrap::before{content:"";position:absolute;z-index:-1;inset:0 0 0 33%;background:url("./rook-film-clean.jpg") 62% 45%/cover no-repeat;opacity:.61;mask-image:linear-gradient(90deg,transparent,#000 39%);-webkit-mask-image:linear-gradient(90deg,transparent,#000 39%)}
+.arena.wrap::after{content:"";pointer-events:none;position:absolute;z-index:-1;inset:0;background:linear-gradient(180deg,#000 0%,#0003 18%,#0000 48%,#0006 83%,#000 100%),linear-gradient(90deg,#000 3%,#0005 35%,transparent 75%,#0007 100%)}
+@media(max-width:700px){
+ .arena.wrap{min-height:288px;padding-right:14%;justify-content:flex-end;padding-block:60px 32px}
+ .arena.wrap::before{inset:0 -1px 0 14%;opacity:.55;background-position:68% 48%}
+ .arena.wrap::after{background:linear-gradient(180deg,#000 0%,#0003 15%,#0001 31%,#000b 60%,#000f 100%),linear-gradient(90deg,#000 0%,#0004 32%,transparent 75%,#0008 100%)}
+}
+
+/* A slow script never changes the control row's size or presents duplicate players. */
+.film:not([data-film-enhanced]) .film-buttons{visibility:hidden}
+.film-signal{display:inline-flex;gap:.7em;align-items:center;margin-inline:auto;font-size:12px;text-align:center}
+.film-signal button,.film-signal a{color:var(--ink);font:inherit;background:none;border:none;text-decoration:underline;text-underline-offset:.2em}
+.film-signal button{padding:.35em;cursor:pointer}
+.film-signal [hidden]{display:none}
+@media(prefers-reduced-motion:reduce){
+.compat[data-oc-ready]{display:block}.compat[data-oc-ready] .marquee{mask-image:none;-webkit-mask-image:none;overflow:visible}
+.compat[data-oc-ready] .logo-track{animation:none;width:100%}.compat[data-oc-ready] .logo-track ul{width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.compat[data-oc-ready] .logo-track ul[aria-hidden]{display:none}.compat[data-oc-ready] .motion-toggle{display:none}}
+@media(prefers-reduced-motion:reduce) and (max-width:700px){.compat[data-oc-ready] .logo-track ul{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Keep duration, caption and picture stable in loading / failure / native-control states. */
+.media-meta{white-space:nowrap}
+.film-signal{display:flex;align-items:center;justify-content:flex-start;gap:12px;width:100%;min-height:44px;margin:0;text-align:start;color:var(--muted)}
+.film-signal a:not([hidden]),.film-signal button:not([hidden]){display:inline-flex;min-height:44px;align-items:center;padding:0 3px}
+.media+.compat{padding-top:10px}
+@media(max-width:700px){.media+.compat{padding-top:0}.film-signal{padding-inline:var(--edge)}}
+
+@media(max-width:500px) and (prefers-reduced-motion:no-preference){.compat[data-oc-ready] .oc-ambient-toggle{grid-area:1/2;justify-self:end}}

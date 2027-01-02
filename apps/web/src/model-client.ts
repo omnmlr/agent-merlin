@@ -1,14 +1,14 @@
 import type { Selection } from './types.ts';
-import {parsePublicRepository,type PublicRepositoryAction} from './public-repository.ts';
+import {parsePublicWorkspaceAction,type PublicWorkspaceAction,type PublicPreviewSelection} from './public-repository.ts';
 import type { PrivateProjectFocus } from './owned-project-client.ts';
 export type RemoteModelProvider='openrouter'|'openai'|'gemini';
 export type ModelProvider=RemoteModelProvider|'local-cpu';
 export type ModelSource='provider'|'fixture'|'local-cpu';
-export type ModelSelection=Selection|PrivateProjectFocus;
+export type ModelSelection=Selection|PrivateProjectFocus|PublicPreviewSelection;
 export type ModelStatus={enabled:boolean;mode:'owner-byok'|'disabled';state:'disconnected'|'configured'|'ready'|'busy'|'error';verified:boolean;source?:ModelSource;provider?:ModelProvider;localAvailable:boolean;byokAvailable:boolean;model?:string;expiresAt?:number;remainingAttempts?:number;reason?:string};
 export type ModelActionProposal={id:string;kind:'highlight-selection';label:string;expiresAt:number};
 export type ModelActionReceipt={id:string;kind:'highlight-selection';label:string;focusRequestId:string;manifestSha:string;revision:number;nonce:string};
-export type ModelReply={reply:string;partial:boolean;provider:ModelProvider;model:string;remainingAttempts:number;source:ModelSource;proposal?:ModelActionProposal;workspaceAction?:PublicRepositoryAction};
+export type ModelReply={reply:string;partial:boolean;provider:ModelProvider;model:string;remainingAttempts:number;source:ModelSource;proposal?:ModelActionProposal;workspaceAction?:PublicWorkspaceAction};
 export type ModelConfig={provider:RemoteModelProvider;model:string;apiKey:string;confirmDataShare:true;confirmCharges:true}|{provider:'local-cpu';model:'merlin-local';confirmLocalCompute:true};
 const obj=(v:unknown):Record<string,unknown>=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const provider=(v:unknown):v is ModelProvider=>v==='openrouter'||v==='openai'||v==='gemini'||v==='local-cpu';
@@ -48,7 +48,7 @@ export function parseModelReply(value:unknown):ModelReply{
   if(typeof r.reply!=='string'||!r.reply.trim()||r.reply.length>8000||typeof r.partial!=='boolean'||!provider(r.provider)||
     typeof r.model!=='string'||r.model.length>180||!validCount(r.remainingAttempts)||!source(r.source))throw Error('The model returned an invalid reply.');
   if(r.provider==='local-cpu'?(r.source!=='local-cpu'&&r.source!=='fixture'||r.model!=='merlin-local'):r.source==='local-cpu')throw Error('The model returned an invalid source.');
-  return {reply:r.reply,partial:r.partial,provider:r.provider,model:r.model,remainingAttempts:r.remainingAttempts,source:r.source,...(r.proposal===undefined?{}:{proposal:parseModelActionProposal(r.proposal)}),...(parsePublicRepository(r.workspaceAction)?{workspaceAction:parsePublicRepository(r.workspaceAction)!}:{})};
+  return {reply:r.reply,partial:r.partial,provider:r.provider,model:r.model,remainingAttempts:r.remainingAttempts,source:r.source,...(r.proposal===undefined?{}:{proposal:parseModelActionProposal(r.proposal)}),...(parsePublicWorkspaceAction(r.workspaceAction)?{workspaceAction:parsePublicWorkspaceAction(r.workspaceAction)!}:{})};
 }
 export class ModelClient{
   readonly projectId:string;

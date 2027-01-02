@@ -24,3 +24,9 @@
 .public-repository-content .preview-frame[hidden]{display:none}
 .app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:307px}
 @media(max-width:640px){.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:340px}}
+.public-repository-content[data-editable=true]{grid-template-rows:auto minmax(0,1fr)}
+.public-preview-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 12px;border-bottom:1px solid #31404e;background:#17212a;font-size:11px;color:#b6c8d7;min-height:36px}
+.public-preview-tools button{display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border:1px solid #435b6c;border-radius:8px;background:#1d2c39;color:#b9d9ed;min-height:28px}
+.public-preview-tools button[aria-pressed=true]{background:#294757;color:#d9f3ff}
+.public-preview-notice{color:#d5e9f7;flex:1;min-width:100px}
+@media(max-width:640px){.public-preview-tools{gap:6px;padding:5px 7px}.public-preview-notice{flex-basis:100%}}

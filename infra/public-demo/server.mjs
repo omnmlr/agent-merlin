@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync,readdirSync,lstatSync,renameSync} from 'node:
 import {resolve,join,relative,extname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {parsePreviewSelection,previewEditResponse} from './public-preview-edit.mjs';
 import {createOpenChessReader,requestsOpenChess,openChessReply} from './openchess-repository.mjs';
 
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.woff':'font/woff','.json':'application/json','.txt':'text/plain','.ico':'image/x-icon','.mp3':'audio/mpeg','.glb':'model/gltf-binary'};
@@ -36,7 +37,8 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
   const state=()=>({enabled:true,mode:'owner-byok',state:busy?'busy':remain()?'ready':'error',verified,source:'local-cpu',provider:'local-cpu',localAvailable:true,byokAvailable:false,model:'merlin-local',expiresAt:Date.now()+365*86400000,remainingAttempts:Math.min(20,remain())});
   function contextFor(base){return base===BASES[0]?'The open public project is OpenChess (github.com/omnmlr/open-chess), tagline Give your AI a chess brain. It is a free open-source chess connector for supported AI assistants. Stockfish analyzes completed games, practice positions, and legal moves; assistants explain results. It offers game reviews, public chess history, practice, lessons, and opening/endgame study. The user can view its actual public website at openchess.omnmlr.me. You have project documentation context only; cannot inspect live page elements, modify the website, call Stockfish, or access accounts.':'The user is in their own workspace. You have no access to external files, websites or tools unless explicitly provided as text.';}
   const answerFor=(base,text,signal)=>complete([{role:'system',content:'You are Merlin, a helpful AI workspace assistant. '+contextFor(base)+' Answer in 1-2 short sentences. Be honest about limitations. Do not claim to perform actions.'},{role:'user',content:text}],signal);
-  const respond=async(base,text,signal)=>{
+  const respond=async(base,text,signal,selection)=>{
+    const edit=previewEditResponse(text,selection);if(edit)return edit;
     if(requestsOpenChess(text)){
       try{const workspaceAction=await readOpenChess();return {reply:openChessReply(workspaceAction),workspaceAction};}
       catch{return {reply:'I could not retrieve the public OpenChess repository. Please try again.'};}
@@ -75,7 +77,8 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
           const transcript=(await speech.transcribe(bytes)).trim().slice(0,2000);bytes.fill(0);
           if(controller.signal.aborted)return;
           if(!transcript)return json(200,{status:'no-speech',remainingAttempts:remain()});
-          const answer=await respond(BASE,transcript,controller.signal);
+          let selection=null;try{selection=parsePreviewSelection(JSON.parse(decodeURIComponent(req.headers['x-merlin-preview-selection']||'null')));}catch{}
+          const answer=await respond(BASE,transcript,controller.signal,selection);
           if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
           const reply=answer.reply.trim().slice(0,1000);if(controller.signal.aborted)return;
           let audioBase64=null;
@@ -97,7 +100,7 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
         busy=true;
         const controller=new AbortController();const abort=()=>controller.abort();res.once('close',abort);
         try{
-          const answer=await respond(BASE,data.message.trim(),controller.signal);
+          const answer=await respond(BASE,data.message.trim(),controller.signal,data.selection);
           if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
           verified=true;if(!res.destroyed)json(200,{reply:answer.reply,partial:!!answer.partial,provider:'local-cpu',source:'local-cpu',model:'merlin-local',remainingAttempts:Math.min(20,remain()),...(answer.workspaceAction?{workspaceAction:answer.workspaceAction}:{})});
         }catch{if(!res.destroyed)err(503,'The local model could not answer. Please try again later.');}
@@ -106,7 +109,12 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit
       if(!['GET','HEAD'].includes(req.method))return err(404,'Not found.');
       const requestPath=req.url?.split('?')[0];const path=requestPath==='/'?'/index.html':requestPath;const entry=files.get(path);
       if(!entry)return err(404,'Not found.');
-      const bytes=readFileSync(entry[0]);res.writeHead(200,{'content-type':entry[1],'content-length':bytes.length,'cache-control':path==='/index.html'?'no-cache':'public, max-age=3600'});res.end(req.method==='HEAD'?undefined:bytes);
+      const bytes=readFileSync(entry[0]);
+      if(path==='/openchess-preview/index.html'){
+        res.setHeader('X-Frame-Options','SAMEORIGIN');
+        res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'");
+      }
+      res.writeHead(200,{'content-type':entry[1],'content-length':bytes.length,'cache-control':path==='/index.html'?'no-cache':'public, max-age=3600'});res.end(req.method==='HEAD'?undefined:bytes);
     }catch{if(!res.headersSent&&!res.destroyed)err(503,'Public demo temporarily unavailable.');else res.end();}
   });
   server.requestTimeout=45000;server.headersTimeout=10000;server.maxRequestsPerSocket=50;

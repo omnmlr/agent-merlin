@@ -3,9 +3,10 @@ import {encodePcm16,resampleMono} from '@merlin/voice-runtime';
 import {Icon} from './icons';
 import {decodePublicVoiceAudio} from './public-voice-audio';
 import type {PresenceState} from './presence';
+import type {PublicPreviewSelection} from './public-repository';
 
 type Phase='ready'|'connecting'|'listening'|'thinking'|'speaking'|'error'|'exhausted';
-type Props={projectId:string;valid:()=>boolean;stopRef:React.MutableRefObject<(()=>void)|null>;onPresence:(s:PresenceState|null)=>void;onEnd:()=>void;onCapacity:()=>void;onWorkspaceOpen?:(action:unknown)=>void};
+type Props={projectId:string;valid:()=>boolean;stopRef:React.MutableRefObject<(()=>void)|null>;onPresence:(s:PresenceState|null)=>void;onEnd:()=>void;onCapacity:()=>void;onWorkspaceOpen?:(action:unknown)=>void;previewSelection?:()=>PublicPreviewSelection|null};
 type Run={context:AudioContext;stream?:MediaStream;source?:MediaStreamAudioSourceNode;processor?:ScriptProcessorNode;gain?:GainNode;player?:AudioBufferSourceNode;controller?:AbortController;phase:Phase;muted:boolean;stopped:boolean;pre:Float32Array[];frames:Float32Array[];total:number;quiet:number;loud:number;generation:number;lastMeter:number;capturing:boolean};
 const level=(a:Float32Array)=>{let power=0;for(const v of a)power+=v*v;return Math.sqrt(power/a.length);};
 const MAX_TURN_SECONDS=30;
@@ -34,7 +35,8 @@ export function PublicVoiceDock(props:Props){
     const valid=()=>current(r)&&generation===r.generation&&!c.signal.aborted;
     try{
       const wav=encodePcm16(resampleMono(samples,r.context.sampleRate));samples.fill(0);
-      const response=await fetch('/api/projects/'+encodeURIComponent(latest.current.projectId)+'/model/voice',{method:'POST',headers:{'Content-Type':'audio/wav','X-Merlin-Voice-Consent':'own-voice-v1'},body:new Uint8Array(wav),signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store'});wav.fill(0);
+      const selection=latest.current.previewSelection?.();
+      const response=await fetch('/api/projects/'+encodeURIComponent(latest.current.projectId)+'/model/voice',{method:'POST',headers:{'Content-Type':'audio/wav','X-Merlin-Voice-Consent':'own-voice-v1',...(selection?{'X-Merlin-Preview-Selection':encodeURIComponent(JSON.stringify(selection))}:{})},body:new Uint8Array(wav),signal:c.signal,credentials:'same-origin',redirect:'error',cache:'no-store'});wav.fill(0);
       if(!valid())return;
       const value=await response.json();
       if(!valid())return;
