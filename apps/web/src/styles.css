@@ -2569,3 +2569,7 @@ button[hidden],div[hidden],aside[hidden] {
   .app-shell:has(.voice-direction-controls):has(.buffered-transcript[open]){--dock-space:387px}
   .app-shell:has(.voice-direction-controls):has(.buffered-call-dock.call-active [aria-label="Suggested preview action"]):has(.buffered-transcript[open]){--dock-space:432px}
 }
+
+/* Public website minimization is an actual collapse, preserving iframe state. */
+.surface-card.preview.collapsed {min-height:0!important;height:auto!important;max-height:none!important;}
+.surface-card.collapsed .surface-content[hidden]{display:none!important;}

@@ -7,7 +7,15 @@ import {pathToFileURL} from 'node:url';
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.woff':'font/woff','.json':'application/json','.txt':'text/plain','.ico':'image/x-icon','.mp3':'audio/mpeg','.glb':'model/gltf-binary'};
 const BASES=['/api/projects/public-openchess/model/','/api/projects/public-demo/model/'];
 const MAX_REQUESTS=24;
-export function makeDemo({origin,staticRoot,budgetFile,complete,limit=MAX_REQUESTS}){
+const MAX_VOICE_BYTES=960044;
+export function validVoiceWav(b){
+  return Buffer.isBuffer(b)&&b.length>=46&&b.length<=MAX_VOICE_BYTES&&b.length%2===0&&
+    b.toString('ascii',0,4)==='RIFF'&&b.readUInt32LE(4)===b.length-8&&
+    b.toString('ascii',8,16)==='WAVEfmt '&&b.readUInt32LE(16)===16&&b.readUInt16LE(20)===1&&b.readUInt16LE(22)===1&&
+    b.readUInt32LE(24)===16000&&b.readUInt32LE(28)===32000&&b.readUInt16LE(32)===2&&b.readUInt16LE(34)===16&&
+    b.toString('ascii',36,40)==='data'&&b.readUInt32LE(40)===b.length-44;
+}
+export function makeDemo({origin,staticRoot,budgetFile,complete,voice=null,limit=MAX_REQUESTS}){
   const host=new URL(origin).host,root=resolve(staticRoot),files=new Map();
   // Enumerate only the dedicated published build; no dynamic filesystem access or symlinks.
   function walk(dir){
@@ -25,6 +33,8 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,limit=MAX_REQUES
   function remain(){return Math.max(0,limit-used());}
   function reserve(){const n=used();if(n>=limit)return false;const temp=budgetFile+'.next';writeFileSync(temp,String(n+1)+'\n',{mode:0o600});renameSync(temp,budgetFile);return true;}
   const state=()=>({enabled:true,mode:'owner-byok',state:busy?'busy':remain()?'ready':'error',verified,source:'local-cpu',provider:'local-cpu',localAvailable:true,byokAvailable:false,model:'merlin-local',expiresAt:Date.now()+365*86400000,remainingAttempts:Math.min(20,remain())});
+  function contextFor(base){return base===BASES[0]?'The open public project is OpenChess (github.com/omnmlr/open-chess), tagline Give your AI a chess brain. It is a free open-source chess connector for supported AI assistants. Stockfish analyzes completed games, practice positions, and legal moves; assistants explain results. It offers game reviews, public chess history, practice, lessons, and opening/endgame study. The user can view its actual public website at openchess.omnmlr.me. You have project documentation context only; cannot inspect live page elements, modify the website, call Stockfish, or access accounts.':'The user is in their own workspace. You have no access to external files, websites or tools unless explicitly provided as text.';}
+  const answerFor=(base,text,signal)=>complete([{role:'system',content:'You are Merlin, a helpful AI workspace assistant. '+contextFor(base)+' Answer in 1-2 short sentences. Be honest about limitations. Do not claim to perform actions.'},{role:'user',content:text}],signal);
   const server=createServer(async(req,res)=>{
     const json=(code,data)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(data));};
     const err=(code,message)=>json(code,{error:{message}});
@@ -38,6 +48,34 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,limit=MAX_REQUES
       const BASE=BASES.find(base=>req.url?.startsWith(base));
       if(BASE&&req.url===BASE+'status'&&req.method==='GET')return json(200,state());
       if(BASE&&req.url===BASE+'cancel'&&req.method==='POST'&&req.headers.origin===origin)return json(200,state()); // Client disconnect handles its own active request; never cancels another visitor.
+      if(BASE&&req.url===BASE+'voice-status'&&req.method==='GET')return json(200,{available:!!voice,remainingAttempts:remain()});
+      if(BASE&&req.url===BASE+'voice'&&req.method==='POST'){
+        if(!voice)return err(503,'Voice service is unavailable.');
+        if(req.headers.origin!==origin||req.headers['content-type']!=='audio/wav'||req.headers['x-merlin-voice-consent']!=='own-voice-v1'||req.headers['content-encoding'])return err(403,'Microphone consent and same-origin WAV are required.');
+        if(req.headers['content-length']&&Number(req.headers['content-length'])>MAX_VOICE_BYTES)return err(413,'Voice turn is too long.');
+        if(busy)return err(409,'Merlin is answering a request. Try again shortly.');
+        const chunks=[];let size=0;
+        for await(const part of req){size+=part.length;if(size>MAX_VOICE_BYTES)return err(413,'Voice turn is too long.');chunks.push(part);}
+        const bytes=Buffer.concat(chunks);
+        if(!validVoiceWav(bytes))return err(400,'Invalid microphone audio.');
+        if(busy)return err(409,'Merlin is answering a request. Try again shortly.');
+        if(!reserve())return err(429,'Public AI capacity is used up.');
+        busy=true;const controller=new AbortController();const abort=()=>controller.abort();res.once('close',abort);
+        try{
+          const speech=await voice.open();if(controller.signal.aborted)return;
+          const transcript=(await speech.transcribe(bytes)).trim().slice(0,2000);bytes.fill(0);
+          if(controller.signal.aborted)return;
+          if(!transcript)return json(200,{status:'no-speech',remainingAttempts:remain()});
+          const answer=await answerFor(BASE,transcript,controller.signal);
+          if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
+          const reply=answer.reply.trim().slice(0,1000);if(controller.signal.aborted)return;
+          let audioBase64=null;
+          try{const audio=await speech.speak(reply);if(audio.length<=2*1024*1024)audioBase64=audio.toString('base64');audio.fill(0);}catch{/* retain the genuine text if synthesis is unavailable */}
+          verified=true;if(!res.destroyed)json(200,{status:'reply',transcript,reply,audioBase64,remainingAttempts:remain(),transcription:'deepgram',speech:audioBase64?'deepgram':'unavailable'});
+        }catch{if(!res.destroyed)err(503,'Voice turn failed. Try again.');}
+        finally{bytes.fill(0);res.off('close',abort);busy=false;}
+        return;
+      }
       if(BASE&&req.url===BASE+'reply'&&req.method==='POST'){
         if(req.headers.origin!==origin||req.headers['content-type']!=='application/json'||req.headers['content-encoding'])return err(403,'Same-origin JSON required.');
         if(req.headers['content-length']&&Number(req.headers['content-length'])>4096)return err(413,'Message is too long.');
@@ -50,8 +88,7 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,limit=MAX_REQUES
         busy=true;
         const controller=new AbortController();const abort=()=>controller.abort();res.once('close',abort);
         try{
-          const context=BASE===BASES[0]?'The open public project is OpenChess (github.com/omnmlr/open-chess), tagline Give your AI a chess brain. It is a free open-source chess connector for supported AI assistants. Stockfish analyzes completed games, practice positions, and legal moves; assistants explain results. It offers game reviews, public chess history, practice, lessons, and opening/endgame study. The user can view its actual public website at openchess.omnmlr.me. You have project documentation context only; cannot inspect live page elements, modify the website, call Stockfish, or access accounts.':'The user is in their own empty workspace. You have no access to external files, websites or tools unless explicitly provided as text.';
-          const answer=await complete([{role:'system',content:'You are Merlin, a helpful AI workspace assistant. '+context+' Answer in 1-2 short sentences. Be honest about limitations. Do not claim to perform actions.'},{role:'user',content:data.message.trim()}],controller.signal);
+          const answer=await answerFor(BASE,data.message.trim(),controller.signal);
           if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
           verified=true;if(!res.destroyed)json(200,{reply:answer.reply,partial:!!answer.partial,provider:'local-cpu',source:'local-cpu',model:'merlin-local',remainingAttempts:Math.min(20,remain())});
         }catch{if(!res.destroyed)err(503,'The local model could not answer. Please try again later.');}
@@ -95,7 +132,14 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const [origin,staticRoot,budgetFile,binary,model,libdir]=process.argv.slice(2);
   if(!origin||!staticRoot||!budgetFile||!binary||!model||!libdir)throw Error('Explicit isolated public demo config required');
   const runtime=localCompletion({binary,model,libdir});
-  const server=makeDemo({origin,staticRoot,budgetFile,complete:runtime.complete});
+  // Native voice is deliberately opt-in by an operator-provisioned marker on
+  // this isolated service, not a public configuration or provider-key route.
+  let voice=null;
+  try{if(readFileSync(join(resolve(staticRoot),'..','native-voice-enabled'),'utf8').trim()==='approved-existing-credits'){
+    const adapter=await import('./native-voice.bundle.mjs');voice=await adapter.nativeVoice();
+  }}catch{/* unavailable; no provider fallback */}
+  const server=makeDemo({origin,staticRoot,budgetFile,complete:runtime.complete,voice});
+
   server.listen(8081,'0.0.0.0',()=>console.log('Public sample workspace online; local CPU budget enforced.'));
   const end=()=>{runtime.stop();server.closeAllConnections();server.close(()=>process.exit(0));};
   process.on('SIGTERM',end);process.on('SIGINT',end);

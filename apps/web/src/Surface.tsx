@@ -96,8 +96,8 @@ export function SurfaceContent({surface,mode,selection,onSelect,onAction,onClear
 }
 
 export interface Position { x:number; y:number }
-export function SurfaceCard({surface,mode,selection,onSelect,onAction,onClearSelection,busy,fixture,focused,onFocus,position,onMove,content}:{
-  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection,quiet?:boolean)=>void;onAction:ActionFn;busy:boolean;fixture:boolean;onClearSelection?:()=>void;focused:boolean;onFocus:()=>void;position:Position;onMove:(position:Position)=>void;content?:ReactNode;
+export function SurfaceCard({surface,mode,selection,onSelect,onAction,onClearSelection,busy,fixture,focused,onFocus,position,onMove,content,collapsed}:{
+  surface:Surface;mode:PreviewMode;selection:Selection|null;onSelect:(selection:Selection,quiet?:boolean)=>void;onAction:ActionFn;busy:boolean;fixture:boolean;onClearSelection?:()=>void;focused:boolean;onFocus:()=>void;position:Position;onMove:(position:Position)=>void;content?:ReactNode;collapsed?:boolean;
 }){
   const [drag,setDrag]=useState<{x:number;y:number;originX:number;originY:number;minX:number;maxX:number;minY:number;maxY:number}|null>(null);
   const begin=(e:React.PointerEvent<HTMLButtonElement>)=>{
@@ -119,12 +119,12 @@ export function SurfaceCard({surface,mode,selection,onSelect,onAction,onClearSel
     onMove({x:position.x+dx,y:position.y+dy});
   };
   const isSelected=selection?.surfaceId===surface.id;
-  return <article className={'surface-card '+surface.kind+(focused?' focused':'')+(isSelected?' active':'')+(drag?' dragging':'')} data-surface={surface.id} style={focused?undefined:{transform:'translate('+position.x+'px,'+position.y+'px)'}}>
+  return <article className={'surface-card '+surface.kind+(focused?' focused':'')+(isSelected?' active':'')+(drag?' dragging':'')+(collapsed?' collapsed':'')} data-surface={surface.id} style={focused?undefined:{transform:'translate('+position.x+'px,'+position.y+'px)'}}>
     <header className="surface-header">
       <button className="surface-drag" aria-label={'Move '+surface.title+' with pointer or arrow keys'} onPointerDown={begin} onPointerMove={move} onPointerUp={()=>setDrag(null)} onPointerCancel={()=>setDrag(null)} onLostPointerCapture={()=>setDrag(null)} onKeyDown={keyboardMove} title="Move surface (drag or arrow keys)"><span className="surface-dot"/><span>{surface.title}</span></button>
       <span className="surface-revision" title={'Surface revision '+surface.revision}>r{surface.revision}</span>
-      <button className="icon-button focus-button" onClick={onFocus} aria-label={focused?'Exit surface focus':'Focus '+surface.title} title={focused?'Exit focus':'Focus surface'}><Icon name={focused?'collapse':'focus'} size={15}/></button>
+      <button className="icon-button focus-button" onClick={onFocus} aria-label={collapsed!==undefined?(collapsed?'Restore website':'Minimize website'):focused?'Exit surface focus':'Focus '+surface.title} aria-expanded={collapsed!==undefined?!collapsed:undefined} title={collapsed!==undefined?(collapsed?'Restore website':'Minimize website'):focused?'Exit focus':'Focus surface'}><Icon name={collapsed!==undefined?(collapsed?'focus':'minus'):focused?'collapse':'focus'} size={15}/></button>
     </header>
-    <div className="surface-content">{content??<SurfaceContent surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} onClearSelection={onClearSelection} busy={busy} fixture={fixture}/>}</div>
+    <div className="surface-content" hidden={collapsed===true}>{content??<SurfaceContent surface={surface} mode={mode} selection={selection} onSelect={onSelect} onAction={onAction} onClearSelection={onClearSelection} busy={busy} fixture={fixture}/>}</div>
   </article>;
 }

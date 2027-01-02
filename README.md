@@ -4,9 +4,11 @@
 
 Imagine pointing at something an agent is building, explaining what should change, and watching the next version take shape. Merlin is an open-source project that brings an agent's work, your instructions and the evidence of what changed onto one shared visual canvas.
 
-[**Try the interactive preview**](https://agent-merlin-preview.astute-flute-3078.chatgpt.site) · [Judge/demo guide](docs/judge-demo.md) · [Verified source quality gates](https://github.com/omnmlr/agent-merlin/actions/runs/52411461894) · [Hack-mas release gate](docs/hackmas-release-gate.md)
+[**Try the live Merlin workspace**](https://demo--agent-merlin-qualify--default--francis-343.sprites.app/) · [Public demo implementation](infra/public-demo/README.md) · [Judge/demo guide](docs/judge-demo.md)
 
-The public preview is a **browser-local fixture**, not a live agent endpoint. Its v2 behavior was independently exercised on 28 December. On 29 December at 01:03 WAT, an independent Chrome session also verified the active v3: Try Merlin opened `/workspace/?fixture=1`, a Forme button correction changed its actual rendered radius from 16px to 24px and advanced r2 to r3, and reload retained the edit. See the [release gate](docs/hackmas-release-gate.md#public-preview-publication-record) for the observed evidence and limits. Published bytes and correspondence to this repository are not established by the browser observation.
+The Hack-mas public workspace runs on a Fly Sprite, opens the actual public OpenChess website, and offers typed or spoken conversation in every workspace. A local CPU model answers the visitor; the Fly native Deepgram connector transcribes microphone turns and synthesizes replies. The prototype does not require a login or review code.
+
+On January 2, 2027, an actual Sprite voice request using a non-sensitive synthetic recording returned the transcript “What is open chess?”, a generated OpenChess answer, and a 685,484-byte native Deepgram WAV reply. Browser minimization/restoration and the voice consent UI were independently verified. Physical microphones/speakers on a visitor's phone remain device-dependent. The public workspace does not expose private projects, credentials, live Codex execution, direct DOM inspection or editing of the external site. An earlier browser-local fixture is historical engineering evidence only, not the current public demo.
 
 ## Why Merlin?
 
