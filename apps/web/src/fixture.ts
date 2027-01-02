@@ -35,6 +35,9 @@ function seedStore(): Store {
   const note: Surface = {id:'forme-notes',projectId:p.id,kind:'document',title:'Design notes',revision:0,state:{mode:'local-fixture',text:'An editorial homepage for a fictional design object. Use Inspect to select an element. Use Interact to navigate or add to the bag. Change the selected button to compare actual rendering.'},actions:[]};
   return {snapshots:[{project:p,surfaces:[s,note],events:[],requirements:[],latestSeq:0},{project:{id:'local-empty',title:'Untitled workspace',revision:0},surfaces:[],events:[],requirements:[],latestSeq:0}]};
 }
+export const PUBLIC_OPENCHESS_ID='public-openchess';
+export const PUBLIC_EMPTY_ID='public-empty';
+const publicStore=():Store=>({snapshots:[{project:{id:PUBLIC_OPENCHESS_ID,title:'OpenChess',revision:0},surfaces:[{id:'openchess-public-website',projectId:PUBLIC_OPENCHESS_ID,kind:'preview',title:'OpenChess · live public website',revision:0,state:{mode:'public-project'},actions:[]}],events:[],requirements:[],latestSeq:0},{project:{id:PUBLIC_EMPTY_ID,title:'Untitled workspace',revision:0},surfaces:[],events:[],requirements:[],latestSeq:0}]});
 function usableStore(value: unknown): value is Store {
   const data = asData(value);
   return Array.isArray(data.snapshots) && data.snapshots.length > 0 && data.snapshots.length <= 30 &&
@@ -52,12 +55,14 @@ export class FixtureWorkspace implements WorkspaceClient {
   private listeners = new Map<string, Set<(event: WorkspaceEvent) => void>>();
   private receipts = new Map<string, { request: ActionRequest; surface: Surface }>();
   private readonly storage?: StorageLike;
-  constructor(storage?: StorageLike) {
+  private readonly publicDemo:boolean;
+  constructor(storage?: StorageLike, publicDemo=false) {
+    this.publicDemo=publicDemo;
     this.storage=storage;
-    this.store = seedStore();
-    try { const raw = storage?.getItem(STORAGE_KEY); if (raw) { const parsed: unknown = JSON.parse(raw); if (usableStore(parsed)) this.store = parsed; } } catch { /* unavailable local storage */ }
+    this.store = publicDemo?publicStore():seedStore();
+    try { const raw = storage?.getItem(publicDemo?'merlin-public-workspaces-v2':STORAGE_KEY); if (raw) { const parsed: unknown = JSON.parse(raw); if (usableStore(parsed) && (!publicDemo || parsed.snapshots.some(s=>s.project.id===PUBLIC_OPENCHESS_ID) && parsed.snapshots.every(s=>s.project.id!=='local-forme'))) this.store = parsed; } } catch { /* unavailable local storage */ }
   }
-  private save() { try { this.storage?.setItem(STORAGE_KEY, JSON.stringify(this.store)); } catch { /* session still works in memory */ } }
+  private save() { try { this.storage?.setItem(this.publicDemo?'merlin-public-workspaces-v2':STORAGE_KEY, JSON.stringify(this.store)); } catch { /* session still works in memory */ } }
   private snapshot(id: string) {
     const found = this.store.snapshots.find(s => s.project.id === id);
     if (!found) throw new ApiError('Local project not found.', 404);

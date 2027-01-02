@@ -98,3 +98,18 @@ test('local fixture denies reserved state forgery and mismatched or stale uncomp
   assert.equal(approved.status,'approved');
   assert.deepEqual(approved.spec,spec);
 });
+
+test('public workspace starts with the real OpenChess surface, excludes Forme and preserves visitor-created workspaces',async()=>{
+  const values=new Map<string,string>();
+  const storage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>{values.set(key,value);}};
+  const classic=new FixtureWorkspace(storage);
+  assert.ok((await classic.listProjects()).some(p=>p.id==='local-forme'));
+  const live=new FixtureWorkspace(storage,true);
+  assert.deepEqual((await live.listProjects()).map(p=>p.id),['public-openchess','public-empty']);
+  const project=await live.getProject('public-openchess');
+  assert.equal(project.surfaces[0].id,'openchess-public-website');
+  assert.equal(project.surfaces[0].actions.length,0);
+  const created=await live.createProject('My workspace');
+  assert.ok((await new FixtureWorkspace(storage,true).listProjects()).some(p=>p.id===created.id));
+  assert.ok((await new FixtureWorkspace(storage).listProjects()).some(p=>p.id==='local-forme'));
+});

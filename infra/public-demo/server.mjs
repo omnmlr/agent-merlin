@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.woff':'font/woff','.json':'application/json','.txt':'text/plain','.ico':'image/x-icon','.mp3':'audio/mpeg','.glb':'model/gltf-binary'};
-const BASE='/api/projects/local-forme/model/';
+const BASES=['/api/projects/public-openchess/model/','/api/projects/public-demo/model/'];
 const MAX_REQUESTS=24;
 export function makeDemo({origin,staticRoot,budgetFile,complete,limit=MAX_REQUESTS}){
   const host=new URL(origin).host,root=resolve(staticRoot),files=new Map();
@@ -31,35 +31,34 @@ export function makeDemo({origin,staticRoot,budgetFile,complete,limit=MAX_REQUES
     try{
       res.setHeader('X-Content-Type-Options','nosniff');
       res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
-      res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+      res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' https://openchess.omnmlr.me; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
       res.setHeader('Permissions-Policy','microphone=(self), camera=(), geolocation=()');
       if(req.headers.host!==host||req.headers.authorization)return err(403,'Use the public demo URL.');
       if(req.headers.origin&&req.headers.origin!==origin)return err(403,'Same-origin request required.');
-      if(req.url===BASE+'status'&&req.method==='GET')return json(200,state());
-      if(req.url===BASE+'cancel'&&req.method==='POST'&&req.headers.origin===origin)return json(200,state()); // Client disconnect handles its own active request; never cancels another visitor.
-      if(req.url===BASE+'reply'&&req.method==='POST'){
+      const BASE=BASES.find(base=>req.url?.startsWith(base));
+      if(BASE&&req.url===BASE+'status'&&req.method==='GET')return json(200,state());
+      if(BASE&&req.url===BASE+'cancel'&&req.method==='POST'&&req.headers.origin===origin)return json(200,state()); // Client disconnect handles its own active request; never cancels another visitor.
+      if(BASE&&req.url===BASE+'reply'&&req.method==='POST'){
         if(req.headers.origin!==origin||req.headers['content-type']!=='application/json'||req.headers['content-encoding'])return err(403,'Same-origin JSON required.');
         if(req.headers['content-length']&&Number(req.headers['content-length'])>4096)return err(413,'Message is too long.');
         if(busy)return err(409,'Merlin is answering someone else. Try again shortly.');
         const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>4096)return err(413,'Message is too long.');chunks.push(c);}
         let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return err(400,'Invalid message.');}
         if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).some(k=>!['message','selection'].includes(k))||typeof data.message!=='string'||!data.message.trim()||data.message.length>2000)return err(400,'Enter a message up to 2,000 characters.');
-        const objectId=data.selection?.objectId;
-        const labels={'hero.cta':'the primary call-to-action button','hero.heading':'the hero heading','hero.card':'the product card'};
-        const focus=typeof objectId==='string'&&Object.hasOwn(labels,objectId)?labels[objectId]:'no specific element';
         if(busy)return err(409,'Merlin is answering someone else. Try again shortly.');
         if(!reserve())return err(429,'Public AI capacity is used up. You can still explore the interactive workspace.');
         busy=true;
         const controller=new AbortController();const abort=()=>controller.abort();res.once('close',abort);
         try{
-          const answer=await complete([{role:'system',content:'You are Merlin, an AI assistant in a public demonstration of an interactive fictional website called Forme. The sample page contains a hero heading, a product card and a call-to-action button. The visitor selected '+focus+'. Answer in 1-2 short sentences. You cannot change a website or access private projects or tools. Do not claim that you did.'},{role:'user',content:data.message.trim()}],controller.signal);
+          const context=BASE===BASES[0]?'The open public project is OpenChess (github.com/omnmlr/open-chess), tagline Give your AI a chess brain. It is a free open-source chess connector for supported AI assistants. Stockfish analyzes completed games, practice positions, and legal moves; assistants explain results. It offers game reviews, public chess history, practice, lessons, and opening/endgame study. The user can view its actual public website at openchess.omnmlr.me. You have project documentation context only; cannot inspect live page elements, modify the website, call Stockfish, or access accounts.':'The user is in their own empty workspace. You have no access to external files, websites or tools unless explicitly provided as text.';
+          const answer=await complete([{role:'system',content:'You are Merlin, a helpful AI workspace assistant. '+context+' Answer in 1-2 short sentences. Be honest about limitations. Do not claim to perform actions.'},{role:'user',content:data.message.trim()}],controller.signal);
           if(typeof answer.reply!=='string'||!answer.reply.trim()||answer.reply.length>8000)throw Error('Invalid response');
           verified=true;if(!res.destroyed)json(200,{reply:answer.reply,partial:!!answer.partial,provider:'local-cpu',source:'local-cpu',model:'merlin-local',remainingAttempts:Math.min(20,remain())});
         }catch{if(!res.destroyed)err(503,'The local model could not answer. Please try again later.');}
         finally{res.off('close',abort);busy=false;}return;
       }
       if(!['GET','HEAD'].includes(req.method))return err(404,'Not found.');
-      const path=req.url==='/'?'/index.html':req.url?.split('?')[0];const entry=files.get(path);
+      const requestPath=req.url?.split('?')[0];const path=requestPath==='/'?'/index.html':requestPath;const entry=files.get(path);
       if(!entry)return err(404,'Not found.');
       const bytes=readFileSync(entry[0]);res.writeHead(200,{'content-type':entry[1],'content-length':bytes.length,'cache-control':path==='/index.html'?'no-cache':'public, max-age=3600'});res.end(req.method==='HEAD'?undefined:bytes);
     }catch{if(!res.headersSent&&!res.destroyed)err(503,'Public demo temporarily unavailable.');else res.end();}
