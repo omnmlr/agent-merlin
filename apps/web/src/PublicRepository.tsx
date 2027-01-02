@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import type {PublicRepositoryAction,PublicPreviewSelection,PublicPreviewEdit,PreviewID} from './public-repository';
 import {Icon} from './icons';
+import {attachPreviewBrush} from './preview-brush';
 import './public-repository.css';
 const selector='[data-preview-id]',ids=['explore','research','arena','connect'];
 type Point={x:number;y:number};
@@ -28,15 +29,16 @@ export function PublicRepository({action,edit,onSelection,collapsed,onToggle,onC
  paint(doc);if(!doc.querySelector(selector)){setNotice('Editable source unavailable. Open the live site instead.');return;}
  const svg=doc.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('style','position:fixed;inset:0;width:100%;height:100%;z-index:2147483647;pointer-events:none;overflow:visible');
  const line=doc.createElementNS('http://www.w3.org/2000/svg','polyline');line.setAttribute('stroke','#72dfff');line.setAttribute('stroke-width','3');line.setAttribute('fill','none');line.setAttribute('stroke-linecap','round');line.setAttribute('stroke-linejoin','round');svg.append(line);doc.body.append(svg);
+ const brush=attachPreviewBrush(doc);
  let points:Point[]=[],active:number|null=null;const point=(e:PointerEvent)=>({x:e.clientX,y:e.clientY});
- const down=(e:PointerEvent)=>{if(!enabled.current||e.button!==0)return;active=e.pointerId;points=[point(e)];line.setAttribute('points','');if(e.pointerType==='mouse')e.preventDefault();try{doc.body.setPointerCapture(active);}catch{}};
- const move=(e:PointerEvent)=>{if(e.pointerId!==active)return;points.push(point(e));line.setAttribute('points',points.map(p=>p.x+','+p.y).join(' '));if(e.pointerType==='mouse')e.preventDefault();};
- const up=(e:PointerEvent)=>{if(e.pointerId!==active)return;points.push(point(e));const t=hit(doc,points);active=null;points=[];line.setAttribute('points','');const id=t?.dataset.previewId as PreviewID,label=t?.textContent?.trim();if(t&&ids.includes(id)&&label){update({kind:'public-preview-selection',id,label,nonce:crypto.randomUUID()});setNotice('Selected '+label+'. Say what you want to change.');}else{update(null);setNotice('Circle or tap a navigation link.');}paint(doc);};
- const cancel=()=>{active=null;points=[];line.setAttribute('points','');};
+ const down=(e:PointerEvent)=>{if(!enabled.current||e.button!==0)return;active=e.pointerId;points=[point(e)];line.setAttribute('points','');brush?.begin();brush?.draw(point(e));if(e.pointerType==='mouse')e.preventDefault();try{doc.body.setPointerCapture(active);}catch{}};
+ const move=(e:PointerEvent)=>{if(e.pointerId!==active){if(enabled.current&&e.pointerType==='mouse'&&brush?.enabled())brush.draw(point(e));return;}points.push(point(e));if(brush?.enabled()){brush.draw(point(e));line.setAttribute('points','');}else line.setAttribute('points',points.map(p=>p.x+','+p.y).join(' '));if(e.pointerType==='mouse')e.preventDefault();};
+ const up=(e:PointerEvent)=>{if(e.pointerId!==active)return;points.push(point(e));const t=hit(doc,points);active=null;points=[];line.setAttribute('points','');brush?.end();const id=t?.dataset.previewId as PreviewID,label=t?.textContent?.trim();if(t&&ids.includes(id)&&label){update({kind:'public-preview-selection',id,label,nonce:crypto.randomUUID()});setNotice('Selected '+label+'. Say what you want to change.');}else{update(null);setNotice('Circle or tap a navigation link.');}paint(doc);};
+ const cancel=()=>{active=null;points=[];line.setAttribute('points','');brush?.end();};
  const click=(e:MouseEvent)=>{if(e.target instanceof doc.defaultView!.Element&&(e.target as Element).closest('a'))e.preventDefault();};
- doc.addEventListener('pointerdown',down,true);doc.addEventListener('pointermove',move,true);doc.addEventListener('pointerup',up,true);doc.addEventListener('pointercancel',cancel,true);doc.addEventListener('click',click,true);
+ const leave=()=>brush?.end();doc.addEventListener('pointerleave',leave,true);doc.addEventListener('pointerdown',down,true);doc.addEventListener('pointermove',move,true);doc.addEventListener('pointerup',up,true);doc.addEventListener('pointercancel',cancel,true);doc.addEventListener('click',click,true);
  if(enabled.current)doc.body.style.touchAction='none';
- cleanup.current=()=>{doc.removeEventListener('pointerdown',down,true);doc.removeEventListener('pointermove',move,true);doc.removeEventListener('pointerup',up,true);doc.removeEventListener('pointercancel',cancel,true);doc.removeEventListener('click',click,true);svg.remove();};
+ cleanup.current=()=>{doc.removeEventListener('pointerleave',leave,true);doc.removeEventListener('pointerdown',down,true);doc.removeEventListener('pointermove',move,true);doc.removeEventListener('pointerup',up,true);doc.removeEventListener('pointercancel',cancel,true);doc.removeEventListener('click',click,true);svg.remove();brush?.dispose();};
  };
  useEffect(()=>()=>cleanup.current?.(),[]);
  useEffect(()=>{const doc=frame.current?.contentDocument;if(doc?.body)doc.body.style.touchAction=selectEnabled?'none':'auto';},[selectEnabled]);
