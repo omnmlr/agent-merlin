@@ -4,7 +4,7 @@ import {Icon} from './icons';
 import {decodePublicVoiceAudio} from './public-voice-audio';
 import type {PresenceState} from './presence';
 
-type Phase='ready'|'connecting'|'listening'|'thinking'|'speaking'|'error';
+type Phase='ready'|'connecting'|'listening'|'thinking'|'speaking'|'error'|'exhausted';
 type Props={projectId:string;valid:()=>boolean;stopRef:React.MutableRefObject<(()=>void)|null>;onPresence:(s:PresenceState|null)=>void;onEnd:()=>void;onCapacity:()=>void;onWorkspaceOpen?:(action:unknown)=>void};
 type Run={context:AudioContext;stream?:MediaStream;source?:MediaStreamAudioSourceNode;processor?:ScriptProcessorNode;gain?:GainNode;player?:AudioBufferSourceNode;controller?:AbortController;phase:Phase;muted:boolean;stopped:boolean;pre:Float32Array[];frames:Float32Array[];total:number;quiet:number;loud:number;generation:number;lastMeter:number;capturing:boolean};
 const level=(a:Float32Array)=>{let power=0;for(const v of a)power+=v*v;return Math.sqrt(power/a.length);};
@@ -18,7 +18,7 @@ export function PublicVoiceDock(props:Props){
   const run=useRef<Run|null>(null);const mounted=useRef(true);
   const [phase,setPhase]=useState<Phase>('ready'),[muted,setMuted]=useState(false),[message,setMessage]=useState(''),[transcript,setTranscript]=useState(''),[reply,setReply]=useState(''),[meter,setMeter]=useState(0),[capturing,setCapturing]=useState(false);
   const current=(r:Run)=>mounted.current&&run.current===r&&!r.stopped&&latest.current.valid();
-  const show=(r:Run,p:Phase)=>{if(!current(r))return;r.phase=p;setPhase(p);if(p!=='listening'||r.muted){r.capturing=false;r.lastMeter=0;setCapturing(false);setMeter(0);}latest.current.onPresence({phase:p==='listening'&&!r.muted?'recording':p==='thinking'||p==='speaking'?'working':p==='connecting'||p==='error'?'waiting':'idle',label:r.muted&&p==='listening'?'Muted':p==='listening'&&r.capturing?'Hearing you':({ready:'Call ready',connecting:'Connecting',listening:'Listening',thinking:'Thinking',speaking:'Speaking',error:'Voice paused'})[p],detail:p==='listening'&&!r.muted?(r.capturing?'Voice detected':'Microphone active'):'Voice conversation'});};
+  const show=(r:Run,p:Phase)=>{if(!current(r))return;r.phase=p;setPhase(p);if(p!=='listening'||r.muted){r.capturing=false;r.lastMeter=0;setCapturing(false);setMeter(0);}latest.current.onPresence({phase:p==='listening'&&!r.muted?'recording':p==='thinking'||p==='speaking'?'working':p==='connecting'||p==='error'?'waiting':'idle',label:r.muted&&p==='listening'?'Muted':p==='listening'&&r.capturing?'Hearing you':({ready:'Call ready',connecting:'Connecting',listening:'Listening',thinking:'Thinking',speaking:'Speaking',error:'Voice paused',exhausted:'Microphone off'})[p],detail:p==='listening'&&!r.muted?(r.capturing?'Voice detected':'Microphone active'):'Voice conversation'});};
   const updateMeter=(r:Run,rms:number,detected:boolean)=>{
     const next=meterLevels(rms);if(next!==r.lastMeter){r.lastMeter=next;setMeter(next);}
     if(r.capturing!==detected){r.capturing=detected;setCapturing(detected);show(r,'listening');}
@@ -39,7 +39,7 @@ export function PublicVoiceDock(props:Props){
       const value=await response.json();
       if(!valid())return;
       latest.current.onCapacity();
-      if(!response.ok){if(response.status===429){stop();setPhase('error');setMessage('Voice allowance used up.');latest.current.onPresence({phase:'waiting',label:'Microphone off',detail:'Voice paused'});return;}throw Error(typeof value?.error?.message==='string'?value.error.message:'Voice turn failed.');}
+      if(!response.ok){if(response.status===429){stop();setPhase('exhausted');setMessage('Voice is at capacity. You can still open OpenChess.');latest.current.onPresence({phase:'waiting',label:'Microphone off',detail:'Voice paused'});return;}throw Error(typeof value?.error?.message==='string'?value.error.message:'Voice turn failed.');}
       if(value.status==='no-speech'){setMessage('Didn’t catch that. Try again.');release(r);return;}
       if(value.status!=='reply'||typeof value.transcript!=='string'||typeof value.reply!=='string')throw Error('Could not read the reply.');
       setTranscript(value.transcript);setReply(value.reply);
@@ -57,7 +57,7 @@ export function PublicVoiceDock(props:Props){
     setMessage('');setMuted(false);setPhase('connecting');latest.current.onPresence({phase:'waiting',label:'Connecting',detail:'Microphone permission'});
     let r:Run|undefined;
     try{
-      if(!navigator.mediaDevices?.getUserMedia||typeof AudioContext==='undefined')throw Error('Open this page in Chrome to use your microphone.');
+      if(!navigator.mediaDevices?.getUserMedia||typeof AudioContext==='undefined')throw Error('Open this page in a browser with microphone access.');
       const context=new AudioContext();
       r={context,phase:'connecting',muted:false,stopped:false,pre:[],frames:[],total:0,quiet:0,loud:0,generation:0,lastMeter:0,capturing:false};run.current=r;
       // Both calls originate from the explicit Start call gesture. No Web
@@ -89,16 +89,19 @@ export function PublicVoiceDock(props:Props){
     }catch(e){
       if(r&&!current(r))return;
       stop();
-      if(mounted.current&&latest.current.valid()){setPhase('error');const name=e instanceof Error?e.name:'';setMessage(name==='NotAllowedError'||name==='SecurityError'?'Microphone blocked. Allow it in browser settings or open in Chrome.':e instanceof Error&&e.message.startsWith('Open this')?e.message:'Microphone is unavailable. Try again.');latest.current.onPresence({phase:'waiting',label:'Microphone off',detail:'Voice paused'});}
+      if(mounted.current&&latest.current.valid()){setPhase('error');const name=e instanceof Error?e.name:'';setMessage(name==='NotAllowedError'||name==='SecurityError'?'Microphone is blocked. Allow it in this site’s browser permissions, then retry.':e instanceof Error&&e.message.startsWith('Open this')?e.message:'Microphone is unavailable. Try again.');latest.current.onPresence({phase:'waiting',label:'Microphone off',detail:'Voice paused'});}
     }
   };
   const toggle=()=>{const r=run.current;if(!r||!current(r))return;r.muted=!r.muted;setMuted(r.muted);for(const t of r.stream?.getAudioTracks()??[])t.enabled=!r.muted;clear(r);show(r,r.phase);};
   const interrupt=()=>{const r=run.current;if(!r||!current(r))return;r.generation++;r.controller?.abort();r.controller=undefined;stopPlayer(r);release(r);};
   const end=()=>{stop();latest.current.onEnd();};
-  return <section className={'buffered-call-dock public-voice-dock'+(phase==='ready'?'':' call-active')} aria-label="Voice conversation">
-    {phase==='ready'?<div className="buffered-call-consent"><strong>Talk to Merlin</strong><p>Your voice is transcribed by Deepgram; Merlin replies aloud. Use your own voice.</p><div className="buffered-call-actions"><button className="button primary" onClick={()=>void start()}><Icon name="mic" size={16}/> Start call</button><button className="text-button" onClick={end}>Not now</button></div></div>
+  return <section className={'buffered-call-dock public-voice-dock'+(phase==='ready'?'':' call-active')} aria-label="Voice conversation" data-turn={phase}>
+    {phase==='ready'?<div className="public-consent-inline"><span>Voice transcribed by Deepgram.</span><div className="buffered-call-actions"><button className="button primary" onClick={()=>void start()}><Icon name="mic" size={16}/> Start call</button><button type="button" className="icon-button" onClick={end} title="Not now" aria-label="Not now"><Icon name="close" size={15}/></button></div></div>
     :<><div className="buffered-call-actions">
-      {phase==='listening'&&!muted&&<div className="public-voice-meter" aria-label={capturing?'Voice detected':'Microphone active'} title={capturing?'Voice detected':'Microphone active'}>{Array.from({length:7},(_,i)=><span key={i} data-on={i<meter}/>)}</div>}{phase==='error'?<button className="button secondary" onClick={()=>{stop();void start();}}>Try again</button>:<button className="icon-button call-mute" aria-label={muted?'Unmute microphone':'Mute microphone'} aria-pressed={muted} disabled={phase==='connecting'} onClick={toggle}><Icon name="mic" size={18}/></button>}{(phase==='thinking'||phase==='speaking')&&<button type="button" className="icon-button public-stop-turn" aria-label="Interrupt reply" title="Interrupt reply" onClick={interrupt}><Icon name="stop" size={15}/></button>}<button type="button" className="icon-button call-end public-end-call" aria-label="End call" title="End call" onClick={end}><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 13c0-4.2 3.8-6.6 9-6.6s9 2.4 9 6.6v2a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-2.5a13 13 0 0 0-8 0V15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg></button></div>
+      <div className="public-meter-slot">{phase==='listening'&&!muted&&<div className="public-voice-meter" aria-label={capturing?'Voice detected':'Microphone active'} title={capturing?'Voice detected':'Microphone active'}>{Array.from({length:7},(_,i)=><span key={i} data-on={i<meter}/>)}</div>}</div>
+      {phase==='error'?<button className="button secondary" onClick={()=>{stop();void start();}}>Try again</button>:<button type="button" className="icon-button call-mute" aria-label={muted?'Unmute microphone':'Mute microphone'} title={muted?'Unmute microphone':'Mute microphone'} aria-pressed={muted} disabled={phase==='connecting'||phase==='exhausted'} onClick={toggle}><Icon name="mic" size={18}/>{muted&&<span className="public-mute-slash" aria-hidden="true"/>}</button>}
+      <button type="button" className="public-stop-turn" disabled={phase!=='thinking'&&phase!=='speaking'} onClick={interrupt}><Icon name="stop" size={13}/>Stop reply</button>
+      <button type="button" className="icon-button call-end public-end-call" aria-label="End call" title="End call" onClick={end}><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 13c0-4.2 3.8-6.6 9-6.6s9 2.4 9 6.6v2a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-2.5a13 13 0 0 0-8 0V15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg></button></div>
     {message&&<span className="call-save-error" role="status">{message}</span>}{(transcript||reply)&&<details className="buffered-transcript"><summary>Conversation</summary><p><strong>You</strong> {transcript}</p><p><strong>Merlin</strong> {reply}</p></details>}</>}
   </section>;
 }

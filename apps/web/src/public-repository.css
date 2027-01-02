@@ -15,11 +15,12 @@
 .public-repository-source-heading a{margin-left:auto}.public-repository-source pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;margin:20px 0}
 @media(max-width:550px){.public-repository-header{flex-wrap:wrap;gap:5px}.public-repository-name a{font-size:10px}.public-repository-tabs button{padding:5px}.public-repository-tools{gap:4px}.public-repository-content .preview-frame,.public-repository-source{height:clamp(370px,calc(100dvh - 300px),740px)}.public-repository-source{padding:12px}}
 
-/* Keep the repository controls and actual preview below the live presence, not behind it. */
-.app-shell[data-public-repository=true] .canvas-stage {align-items:flex-start;overflow:auto}
-.public-repository{margin:0 auto;display:flex;flex-direction:column;max-height:100%}
-.public-repository-header{flex:none}
-.public-repository-content{flex:1;min-height:0;display:flex;flex-direction:column}
-.public-repository-content .preview-frame,.public-repository-source{height:max(220px,calc(100dvh - var(--dock-space) - 65px));min-height:0;flex:1;max-height:calc(100dvh - var(--dock-space) - 65px)}
-.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:380px}
-@media(max-width:640px){.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:405px}}
+/* An absolutely inset canvas has a definite available block size. Stretch its
+   grid and both child rows, rather than sizing an iframe from intrinsic 150px. */
+.app-shell[data-public-repository=true] .canvas-stage{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);align-content:stretch;align-items:stretch;justify-items:center;overflow:hidden}
+.public-repository{margin:0;height:100%;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);align-self:stretch}
+.public-repository-content{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);height:100%;min-height:0}
+.public-repository-content .preview-frame,.public-repository-content .public-repository-source{box-sizing:border-box;display:block;width:100%;height:100%;max-height:none;min-height:0}
+.public-repository-content .preview-frame[hidden]{display:none}
+.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:307px}
+@media(max-width:640px){.app-shell[data-public-repository=true][data-composer=expanded]{--dock-space:340px}}

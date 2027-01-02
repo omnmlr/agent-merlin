@@ -21,14 +21,14 @@ const budget=join(tmp,'budget');writeFileSync(budget,'0');
 const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');const port=probe.address().port;await new Promise((resolve,reject)=>probe.close(e=>e?reject(e):resolve()));
 const origin='http://127.0.0.1:'+port;
 let captures=0, responses=0;
-const server=makeDemo({origin,staticRoot:fileURLToPath(new URL('../dist-public-live-demo',import.meta.url)),budgetFile:budget,limit:8,voice:{open:async()=>({transcribe:async wav=>{assert(validVoiceWav(wav));assert(wav.some((v,i)=>i>44&&v!==0));captures++;await new Promise(r=>setTimeout(r,450));return 'Synthetic voice test.'},speak:async text=>{assert.equal(text,'Fixture reply for browser decoding.');responses++;return outputWav();}})},complete:async()=>({reply:'Fixture reply for browser decoding.'})});
+const server=makeDemo({origin,staticRoot:fileURLToPath(new URL('../dist-public-live-demo',import.meta.url)),budgetFile:budget,limit:8,voice:{open:async()=>({transcribe:async wav=>{assert(validVoiceWav(wav));assert(wav.some((v,i)=>i>44&&v!==0));captures++;await new Promise(r=>setTimeout(r,450));return 'Synthetic voice test.'},speak:async text=>{assert.equal(text,'Fixture reply for browser decoding.');responses++;return outputWav();}})},complete:async()=>({reply:'Fixture reply for browser decoding.'}),readOpenChess:async()=>({kind:'open-public-repository',repository:'omnmlr/open-chess',commit:'a'.repeat(40),readme:'# Local browser fixture',freshness:'snapshot'})});
 server.listen(port,'127.0.0.1');await once(server,'listening');
 let browser;
 try {
  browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox','--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required','--use-gl=angle','--use-angle=swiftshader']});
  for (const [name, viewport] of [['desktop',{width:1440,height:900}],['mobile',{width:390,height:844}]]) {
   const ctx=await browser.newContext({viewport,hasTouch:name==='mobile',isMobile:name==='mobile'});
-  await ctx.route('https://openchess.omnmlr.me/**',r=>r.abort());
+  await ctx.route('https://openchess.omnmlr.me/**',r=>r.fulfill({status:200,contentType:'text/html',body:'<h1>Local layout fixture</h1>'}));
   await ctx.addInitScript(()=>{
     if(window.top!==window)return;
     const observation={getUserMediaCount:0,detached:null,started:0,ended:0};
@@ -53,6 +53,8 @@ try {
   const page=await ctx.newPage();
   const errs=[];page.on('pageerror',e=>errs.push(e.message));
   await page.goto(origin);
+  await page.getByText('Try saying “Open OpenChess”',{exact:true}).waitFor();
+  if(process.env.MERLIN_QA_SHOTS)await page.screenshot({path:join(process.env.MERLIN_QA_SHOTS,name+'-welcome.png')});
   await page.getByRole('button',{name:'Voice input',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__voiceObservation.getUserMediaCount),0);
   const dock=page.getByRole('region',{name:'Voice conversation'});
@@ -61,11 +63,31 @@ try {
   assert(await page.locator('.public-voice-meter span[data-on=true]').count()>0);
   try{await page.locator('[data-state="Thinking"]').waitFor({timeout:10000});}catch(e){console.log('DEBUG',await page.locator('body').innerText(),captures,responses,await page.evaluate(()=>window.__voiceObservation));throw e;}
   await page.locator('[data-state="Speaking"]').waitFor({timeout:10000});
+  const stopReply=dock.getByRole('button',{name:'Stop reply',exact:true});
+  assert(await stopReply.isEnabled(),'Stop reply is labeled and actionable while speaking');
+  const endCall=dock.getByRole('button',{name:'End call',exact:true});
+  const before=await endCall.boundingBox();
   const state=await page.evaluate(()=>window.__voiceObservation);
   assert.equal(state.detached,true,'real decodeAudioData detached the input');
   assert.equal(state.started,1,'actual AudioBufferSource playback started');
   await page.locator('[data-state="Listening"]').waitFor({timeout:10000});
   assert.equal((await page.evaluate(()=>window.__voiceObservation)).ended,1,'playback ended');
+  assert(await stopReply.isDisabled(),'No reply to interrupt while listening');
+  await page.getByRole('button',{name:'Open OpenChess',exact:true}).click();
+  const frame=page.locator('iframe[title="OpenChess live public website"]');
+  await frame.waitFor();
+  await dock.getByText('Conversation',{exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.buffered-transcript[open]')&&document.querySelector('.public-repository iframe')?.getBoundingClientRect().height>=300);
+  await page.waitForTimeout(400); // wait for canvas position transition to settle
+  const transcriptHeight=Math.round((await frame.boundingBox()).height);
+  assert(transcriptHeight>=300,'full website remains visible alongside open transcript: '+transcriptHeight);
+  console.log(name,'active call with open transcript iframe:',transcriptHeight);
+  await dock.getByText('Conversation',{exact:true}).click();
+  const after=await endCall.boundingBox();assert(before&&after&&Math.abs(before.x-after.x)<2,'End call stays anchored across speaking and listening');
+  await dock.getByRole('button',{name:'Mute microphone',exact:true}).click();
+  assert(await dock.locator('.public-mute-slash').isVisible());
+  if(process.env.MERLIN_QA_SHOTS)await page.screenshot({path:join(process.env.MERLIN_QA_SHOTS,name+'-muted.png')});
+  await dock.getByRole('button',{name:'Unmute microphone',exact:true}).click();
   assert.equal(await page.locator('.call-save-error').count(),0,'no false playback error');
   await dock.getByRole('button',{name:'End call',exact:true}).click();
   await dock.waitFor({state:'hidden'});
